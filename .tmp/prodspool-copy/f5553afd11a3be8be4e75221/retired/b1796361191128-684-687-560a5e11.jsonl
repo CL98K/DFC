@@ -1,4 +1,0 @@
-{"e":{"level":"INFO","logger":"tornado.access","msg":"200 GET /api/v1/nodes?page=1&size=200 (127.0.0.1) 11.65ms","sequence":684,"truncated":false,"ts":"2026-12-04T09:05:08.454Z"},"h":"dbf865c4ee9853ad0f7fba6fec7537486fabab4b3c18c58b986fcbdb381db6a3"}
-{"e":{"level":"INFO","logger":"tornado.access","msg":"200 GET /api/v1/nodes/node_1ce34517f46f/components/status (127.0.0.1) 8.26ms","sequence":685,"truncated":false,"ts":"2026-12-04T09:05:08.487Z"},"h":"c9b20abe032579aaf630eafac404d0740311d5af6c3dd342c5f579758ed12248"}
-{"e":{"level":"INFO","logger":"tornado.access","msg":"101 GET /api/v1/ws (127.0.0.1) 1.07ms","sequence":686,"truncated":false,"ts":"2026-12-04T09:05:08.518Z"},"h":"e17d5779f8f6d796b509c2396e0b34e89284ebe2ab4fadb93888639ef66eae08"}
-{"e":{"level":"INFO","logger":"dfc.app","msg":"节点删除收尾：完成 0 台，仍阻塞 1 台（共 1 台登记了删除意图）","sequence":687,"truncated":false,"ts":"2026-12-04T09:05:08.855Z"},"h":"96ab1171545da4b4ce77997dcd8d6567ae1836f27460a12be4e0c4b9d2139c39"}

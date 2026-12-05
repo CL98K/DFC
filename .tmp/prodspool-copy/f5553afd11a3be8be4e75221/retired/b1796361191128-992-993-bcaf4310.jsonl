@@ -1,2 +1,0 @@
-{"e":{"level":"INFO","logger":"tornado.access","msg":"200 POST /api/v1/auth/login (127.0.0.1) 65.15ms","sequence":992,"truncated":false,"ts":"2026-12-04T09:14:39.933Z"},"h":"dae08a34d5ba881ad0d5c513363184378e2bf9e5b55bf93f60dea7f7308adb9f"}
-{"e":{"level":"INFO","logger":"dfc.app","msg":"节点删除收尾：完成 0 台，仍阻塞 1 台（共 1 台登记了删除意图）","sequence":993,"truncated":false,"ts":"2026-12-04T09:14:40.028Z"},"h":"0a4c4c1a518f113afb79f4c5f2c345183d11062226f9662635bc3a0cf9330647"}

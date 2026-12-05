@@ -1,2 +1,0 @@
-{"e":{"level":"INFO","logger":"dfc.app","msg":"节点删除收尾：完成 0 台，仍阻塞 1 台（共 1 台登记了删除意图）","sequence":5670,"truncated":false,"ts":"2026-12-04T09:30:42.881Z"},"h":"d78ff478b1cd008c26e9de0aa825027a5849553dc25c84b00f19bf5208fa0256"}
-{"e":{"level":"INFO","logger":"tornado.access","msg":"200 GET /permissions (127.0.0.1) 4.68ms","sequence":5671,"truncated":false,"ts":"2026-12-04T09:30:42.892Z"},"h":"785210fc274d30bf1947ec993b8d25fd7fc920329fd6d8c6bce18de1e91fdc68"}

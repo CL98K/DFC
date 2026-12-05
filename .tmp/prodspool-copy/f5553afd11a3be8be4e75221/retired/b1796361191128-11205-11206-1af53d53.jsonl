@@ -1,2 +1,0 @@
-{"e":{"level":"INFO","logger":"tornado.access","msg":"200 GET /api/v1/overview (127.0.0.1) 27.08ms","sequence":11205,"truncated":false,"ts":"2026-12-04T09:57:59.906Z"},"h":"c0d399815a2932e1512435abde0f2d7dc1247b374a464eb5272a7839a025aaf8"}
-{"e":{"level":"INFO","logger":"tornado.access","msg":"304 GET /favicon.svg (127.0.0.1) 2.23ms","sequence":11206,"truncated":false,"ts":"2026-12-04T09:57:59.910Z"},"h":"ed1e489c0241c35da5bab3d432d0d0896e843580b8a6f815f89739900f748b93"}

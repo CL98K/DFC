@@ -1,6 +1,0 @@
-dropdown item count: 3
-== onboard dialog ==
-接入指引 | 这台节点：lead-smoke-1 node_0c0b0d6aa082 | 1 | 登记平台与地址 | 平台：未知。不确定就先留空，节点自报后会补上；人工登记的值优先。 | 2 | 签发节点令牌 | 令牌只显示一次，请立刻复制到机器上的配置里；丢掉只能重新签发。 | 签发新令牌 | 当前令牌集版本号：1 | 3 | 按平台给的安装元数据准备机器 | 这台节点还没登记平台与架构：先在「新增节点」里补上，或等节点自报心跳后再看安装元数据。 | 4 | 等待上线 | 执行器启动并连上平台后，节点会自动变成「在线」；心跳超过 180 秒没来会变「失联」。 到「维护操作」里可以登记部署、停止、卸载，进度和每一步的时间都在那里看。 | 刷新指引 | 关闭
-checks: {"has_install_dir_hint": false, "has_bundle_section": false, "has_platform": true, "has_console_check": false}
-console errors: 1
-[error] Failed to load resource: the server responded with a status of 409 (Conflict)

@@ -1,2 +1,0 @@
-{"e":{"level":"INFO","logger":"tornado.access","msg":"200 GET /api/v1/workspaces?page=1&size=20 (127.0.0.1) 25.19ms","sequence":952,"truncated":false,"ts":"2026-12-04T09:11:18.121Z"},"h":"1e37831ac27c06ea8239970d0c04f45252c76491ca9beaaf82f42b5e33327ffb"}
-{"e":{"level":"INFO","logger":"tornado.access","msg":"200 GET /api/v1/permissions (127.0.0.1) 31.12ms","sequence":953,"truncated":false,"ts":"2026-12-04T09:11:18.126Z"},"h":"88867a8eee93869a052884557fecf4a0b15e0e2bbfe4956d7d1ea289ca6b0bab"}

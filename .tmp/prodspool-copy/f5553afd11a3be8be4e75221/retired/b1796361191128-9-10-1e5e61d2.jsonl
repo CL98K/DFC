@@ -1,2 +1,0 @@
-{"e":{"level":"INFO","logger":"tornado.access","msg":"200 GET /permissions (127.0.0.1) 4.57ms","sequence":9,"truncated":false,"ts":"2026-12-04T08:53:09.319Z"},"h":"9aa3812c2d7dc323e92711da915b37c949d8f6ad797ee981cc5653f5c6cb59a2"}
-{"e":{"level":"INFO","logger":"tornado.access","msg":"200 GET /assets/index-Di8Q8PJ7.js (127.0.0.1) 7.98ms","sequence":10,"truncated":false,"ts":"2026-12-04T08:53:09.364Z"},"h":"da20cdded7656e801bd99e075708384596e86c4b65867bb49caaff9553a6f734"}

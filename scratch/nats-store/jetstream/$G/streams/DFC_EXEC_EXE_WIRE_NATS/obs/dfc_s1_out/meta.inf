@@ -1,1 +1,0 @@
-{"Created":"2026-12-05T07:30:16.9492056Z","Name":"dfc_s1_out","durable_name":"dfc_s1_out","name":"dfc_s1_out","deliver_policy":"all","ack_policy":"explicit","ack_wait":300000000000,"max_deliver":5,"filter_subject":"dfc.exec.exe_wire_nats.s1.out","replay_policy":"instant","max_waiting":512,"max_ack_pending":1000,"num_replicas":0,"metadata":{"_nats.req.level":"0"}}

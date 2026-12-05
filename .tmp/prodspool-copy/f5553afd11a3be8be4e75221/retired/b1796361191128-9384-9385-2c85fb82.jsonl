@@ -1,2 +1,0 @@
-{"e":{"level":"INFO","logger":"dfc.app","msg":"节点删除收尾：完成 0 台，仍阻塞 1 台（共 1 台登记了删除意图）","sequence":9384,"truncated":false,"ts":"2026-12-04T09:52:37.035Z"},"h":"960593469b6316a551d4566f9517d48a04672bed39437154828a194928700e19"}
-{"e":{"level":"INFO","logger":"dfc.app","msg":"清理完成：过期会话 2 条，登录记录 0 条，幂等缓存 0 条","sequence":9385,"truncated":false,"ts":"2026-12-04T09:52:37.219Z"},"h":"72b1e4cd7b68b4bb8103267e85536068e43d00da29482c02356b2f85cc68a33e"}

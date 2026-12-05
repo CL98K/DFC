@@ -1,2 +1,0 @@
-{"e":{"level":"INFO","logger":"tornado.access","msg":"200 GET /api/v1/models?workspace_id=ws_16c02db6ec01 (127.0.0.1) 7.64ms","sequence":1911,"truncated":false,"ts":"2026-12-04T09:17:05.926Z"},"h":"2f673b63dabfd705cf87e219ed2120d681db6dbd78c4161d09fb0ea7a25b018e"}
-{"e":{"level":"INFO","logger":"tornado.access","msg":"200 GET /api/v1/workspaces/ws_16c02db6ec01/categories?page=1&size=200 (127.0.0.1) 10.99ms","sequence":1912,"truncated":false,"ts":"2026-12-04T09:17:05.930Z"},"h":"2e4a9e61d5ddc305d70764b6f2b367a36df93d8ded7dfceccaec4e3604af452e"}

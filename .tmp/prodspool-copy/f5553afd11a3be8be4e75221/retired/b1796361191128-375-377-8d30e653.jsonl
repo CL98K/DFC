@@ -1,3 +1,0 @@
-{"e":{"level":"INFO","logger":"tornado.access","msg":"200 GET /api/v1/nodes?page=1&size=200 (127.0.0.1) 7.01ms","sequence":375,"truncated":false,"ts":"2026-12-04T08:54:32.844Z"},"h":"d5c209fbed12b3b5a55b1e126ab42727b1cb0191af084a70b5aee0be5043ca4f"}
-{"e":{"level":"INFO","logger":"tornado.access","msg":"200 GET /api/v1/nodes/node_1ce34517f46f/components/status (127.0.0.1) 12.64ms","sequence":376,"truncated":false,"ts":"2026-12-04T08:54:32.865Z"},"h":"7976613cf26169ef8fb16e3a48de4a5eeda06db216e51eab90e416a8636b746c"}
-{"e":{"level":"INFO","logger":"tornado.access","msg":"101 GET /api/v1/ws (127.0.0.1) 0.64ms","sequence":377,"truncated":false,"ts":"2026-12-04T08:54:32.872Z"},"h":"49ed1f46e28351c379cd8f2031119b3d9a9f30003469dce3e036032f61285b44"}

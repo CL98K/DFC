@@ -1,2 +1,0 @@
-{"e":{"level":"INFO","logger":"dfc.web.handlers.base","msg":"业务拒绝 POST /api/v1/auth/login status=401 err=auth.bad_credentials trace_id=ed5cbacd38ce4a010e07aeeff4e5e698","sequence":4,"truncated":false,"ts":"2026-12-04T10:02:48.528Z"},"h":"bdf6bbe78db4da4a572c8ac23aed4a7fb340164b5210d5e27c3495b8d8c1a149"}
-{"e":{"level":"WARNING","logger":"tornado.access","msg":"401 POST /api/v1/auth/login (127.0.0.1) 104.80ms","sequence":5,"truncated":false,"ts":"2026-12-04T10:02:48.529Z"},"h":"f89c790e3c5ac9d2741a486ff9a06026113118269cd73a7dccdb0871f2e46b95"}

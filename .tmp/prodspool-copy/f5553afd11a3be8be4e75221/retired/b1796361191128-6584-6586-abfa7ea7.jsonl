@@ -1,3 +1,0 @@
-{"e":{"level":"INFO","logger":"tornado.access","msg":"200 GET /assets/LoginPage-DZSGXynN.js (127.0.0.1) 3.54ms","sequence":6584,"truncated":false,"ts":"2026-12-04T09:31:24.447Z"},"h":"64e90e1e61b0744d6d399e95989c7371902994790d4f8cf42130c135e933566f"}
-{"e":{"level":"INFO","logger":"tornado.access","msg":"200 GET /assets/LoginPage-BZrzlX-o.css (127.0.0.1) 2.63ms","sequence":6585,"truncated":false,"ts":"2026-12-04T09:31:24.451Z"},"h":"8a89efc162b5b13d88accd8686179cf792bfbb66f848ebc10091d40a6d13e96d"}
-{"e":{"level":"INFO","logger":"tornado.access","msg":"200 GET /favicon.svg (127.0.0.1) 2.75ms","sequence":6586,"truncated":false,"ts":"2026-12-04T09:31:24.522Z"},"h":"c36abdf3cc702649778fc74306f8ed15098b5620a061fa8443bdd961d2f12486"}

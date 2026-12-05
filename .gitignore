@@ -12,3 +12,22 @@ web/dist/
 .DS_Store
 .idea/
 .vscode/
+
+# 临时/调试/构建产物（2026-12 清理，勿再提交）
+.tmp/
+.tmp-*
+.tmp_*
+/tmp/
+/tmp-*/
+/tmp_*
+*.tmp
+scratch/
+/build/
+/dist/
+*.egg-info/
+.pytest_cache/
+pytest-of-*/
+.dfc_journal/
+agent-charter-*
+web/.tmp/
+web/.tmp-*/
