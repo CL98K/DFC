@@ -163,6 +163,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         argv=argv,
         extra_handlers=((common.LeaseHeldError, common.EXIT_LEASE),),
         role="resource",
+        # 控制面自报（§9.17.4）：资源刷新进程也按合同自报 alive/ready。
+        self_report=True,
     )
 
 

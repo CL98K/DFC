@@ -29,8 +29,10 @@ from typing import Any, Awaitable, Callable, Sequence
 
 from dfc import config
 from dfc.common import logging as logconf
+from dfc.common import tempdir
 from dfc.common import timeutil
 from dfc.services.system import control_log
+from dfc.services.system import self_status
 from dfc.services.system.service_log import CONTROL_COMPONENTS as _CONTROL_LOG_COMPONENTS
 from dfc.store.pg import Database
 
@@ -211,15 +213,21 @@ def launch(
     extra_handlers: Sequence[tuple[type[BaseException], int]] = (),
     role: str | None = None,
     preflight: Callable[[argparse.Namespace], None] | None = None,
+    self_report: bool = False,
 ) -> int:
     """统一的入口骨架：解析 → 日志 → 配置校验 → 门禁 → 信号 → 跑 → 收敛退出码。
 
     `role` 触发 `dfc.cli.preflight.check_role_secrets`（缺 secret 拒启）；
+    `self_report` 让本进程按 `dfc.services.system.self_status` 的合同自报组件状态
+    （`dfc_component_status` 一行：alive/ready + instance_id，关闭写 exited）。它只
+    自报**自己**，不探测其它角色；与 `dfc.app` 给 `dfc-api` 接线的方式一致。
     `preflight` 给角色特有门禁（如 node 的节点身份、上传暂存目录）。
     缺 `DFC_DB_DSN` 之类配置错误只打一行可读错误并返回 2，绝不抛 traceback：
     运维要看得懂，而不是拿一屏栈去猜（任务书 §5 第 6 步）。
     """
+    # 与 `dfc.app.main` 同口径：五个常驻进程的临时文件都属于项目产物
     parser = build_parser()
+    tempdir.configure()
     args = parser.parse_args(argv)
     try:
         # `DFC_ENV` 闭集先于日志/门禁校验：拼错的环境不得静默当 production
@@ -247,8 +255,34 @@ def launch(
     shutdown = Shutdown()
     install_signal_handlers(shutdown)
 
+    # 组件自报（契约 §9.17.4）：`self_status` 的合同本来就是「每个角色进程自报
+    # 自己」，但此前只有 `dfc.app` 给 `dfc-api` 接过线；`scheduler`/`resource`/
+    # `node` 真跑起来，系统状态页仍然是「无心跳」——那不是页面说对了，而是写入
+    # 方缺失。这里补上：独立 1 连接小池（不与角色业务池互相拖累），关闭写 exited。
+    # 只自报自己，不探测其它角色，也不改变任何角色的业务语义。
+    reporter: self_status.SelfStatusReporter | None = None
+    status_db: Database | None = None
+
     async def _runner() -> None:
-        await service_main(args, dsn, shutdown)
+        nonlocal reporter, status_db
+        if self_report:
+            status_db = await open_database(dsn, role="selfstatus", min_size=1, max_size=1)
+            reporter = self_status.SelfStatusReporter(
+                status_db,
+                service,
+                probe=self_status.db_probe_for(status_db),
+            )
+            reporter.start()
+        try:
+            await service_main(args, dsn, shutdown)
+        finally:
+            if reporter is not None:
+                # 先停心跳再写 exited，避免退出事实被下一拍 alive 覆盖。
+                await reporter.stop()
+                reporter = None
+            if status_db is not None:
+                await status_db.close()
+                status_db = None
 
     log.info(
         "%s 启动：dsn=%s interval=%s once=%s",

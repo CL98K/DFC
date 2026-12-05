@@ -91,8 +91,8 @@
                 <el-table-column label="操作" width="88" align="right" fixed="right">
                   <template #default="{ row }">
                     <div class="row-actions">
-                      <el-button link size="small" @click="$router.push(`/flows/${encodeURIComponent(row.id)}`)">打开</el-button>
-                      <el-button link size="small" :disabled="!workspaceId || !categories.length" @click="openMove(row)">
+                      <el-button type="primary" link size="small" @click="$router.push(`/flows/${encodeURIComponent(row.id)}`)">打开</el-button>
+                      <el-button type="primary" link size="small" :disabled="!workspaceId || !categories.length" @click="openMove(row)">
                         移动
                       </el-button>
                     </div>

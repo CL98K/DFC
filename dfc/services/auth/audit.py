@@ -7,8 +7,8 @@
 from __future__ import annotations
 
 import json
-from datetime import datetime
-from typing import Any
+from datetime import datetime, timedelta
+from typing import Any, Sequence
 
 from psycopg.types.json import Jsonb
 
@@ -20,8 +20,22 @@ from dfc.common.paging import paged
 RESULT_OK = "ok"
 RESULT_DENIED = "denied"
 RESULT_ERROR = "error"
+RESULT_DENIED = "denied"
+RESULT_ERROR = "error"
 
 RESULT_LABELS = {"ok": "成功", "denied": "拒绝", "error": "失败"}
+
+#: 统计端点的桶粒度（契约 §9.8 追加端点）。`auto` 只出现在入参，不是输出取值。
+GRANULARITIES = ("hour", "day")
+#: `result` 过滤值：表内枚举原样匹配，`fail` 是派生的聚合口径（非 `ok` 即失败）。
+RESULT_FILTERS = frozenset(RESULT_LABELS) | {"fail"}
+#: `buckets` 上限：超出按更粗粒度并附 `coarsened`（仅此时出现的追加字段）。
+BUCKET_LIMIT = 400
+#: 统计默认窗口 = 最近 24 小时；自动粒度阈值 = 48 小时（以内按小时）。
+STATS_WINDOW = timedelta(hours=24)
+AUTO_HOUR_MAX = timedelta(hours=48)
+#: `top_actions` / `top_accounts` 各取前 N 条。
+TOP_N = 8
 
 #: `masked_summary` 允许出现的字段名（白名单；白名单之外的键一律丢弃）。
 SUMMARY_FIELDS = frozenset(
@@ -488,6 +502,63 @@ def _time_bound(value: Any, field: str) -> datetime:
         raise bad_param(field, "时间格式应为 YYYY-MM-DD HH:MM:SS") from exc
 
 
+def _result_clause(value: str) -> tuple[str, list[Any]]:
+    """把 `result` 过滤值翻成 where 片段：表内枚举原样匹配，`fail` = denied ∪ error。
+
+    `dfc_audit.result` 只有 ok / denied / error 三个取值，没有 `fail`；前端「成功 /
+    失败 / 全部」三元开关要的是聚合口径，所以 `fail` 在这里翻成
+    `result IN ('denied','error')`（接口契约 §9.8 明确 `fail` = denied ∪ error），
+    不往表里塞新枚举值，也不改列上的语义。用 IN 而不是 `<> ok`：将来若新增
+    结果枚举，`fail` 不会把它悄悄算进失败。
+    """
+    if value not in RESULT_FILTERS:
+        raise bad_param("result", "只支持 ok / denied / error / fail")
+    if value == "fail":
+        return "result IN (%s, %s)", [RESULT_DENIED, RESULT_ERROR]
+    return "result = %s", [value]
+
+
+def _where(
+    *,
+    action: str | None = None,
+    keyword: str | None = None,
+    result: str | None = None,
+    since: datetime | None = None,
+    until: datetime | None = None,
+) -> tuple[str, list[Any]]:
+    """列表与统计共用的 where 构造：取值一律走参数，不拼进 SQL。
+
+    时间边界取 `_time_bound` 解析后的 `datetime`（端点是 TIMESTAMPTZ，包含语义不变）。
+    """
+    where: list[str] = []
+    params: list[Any] = []
+    if action:
+        where.append("action = %s")
+        params.append(action)
+    if keyword:
+        # 契约 §9.8：keyword 是**字面子串**匹配，`%`、`_` 不当客户端通配符，
+        # 先转义再包两侧 `%`，并显式 ESCAPE。默认转义符是反斜杠，PG 里
+        # standard_conforming_strings=on 下字面反斜杠即转义符，写出来更明确。
+        literal = keyword.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+        where.append(
+            "(account ILIKE %s ESCAPE '\\' OR name ILIKE %s ESCAPE '\\'"
+            " OR target ILIKE %s ESCAPE '\\' OR action ILIKE %s ESCAPE '\\')"
+        )
+        like = f"%{literal}%"
+        params.extend([like, like, like, like])
+    if result:
+        fragment, extra = _result_clause(result)
+        where.append(fragment)
+        params.extend(extra)
+    if since is not None:
+        where.append("ts >= %s")
+        params.append(since)
+    if until is not None:
+        where.append("ts <= %s")
+        params.append(until)
+    return ((" WHERE " + " AND ".join(where)) if where else ""), params
+
+
 async def list_audits(
     db,
     *,
@@ -495,26 +566,18 @@ async def list_audits(
     size: int,
     action: str | None = None,
     keyword: str | None = None,
+    result: str | None = None,
     date_from: str | None = None,
     date_to: str | None = None,
 ) -> dict[str, Any]:
     """分页查询审计；`keyword` 匹配账号 / 姓名 / 目标 / 动作。"""
-    where: list[str] = []
-    params: list[Any] = []
-    if action:
-        where.append("action = %s")
-        params.append(action)
-    if keyword:
-        where.append("(account ILIKE %s OR name ILIKE %s OR target ILIKE %s OR action ILIKE %s)")
-        like = f"%{keyword}%"
-        params.extend([like, like, like, like])
-    if date_from:
-        where.append("ts >= %s")
-        params.append(_time_bound(date_from, "from"))
-    if date_to:
-        where.append("ts <= %s")
-        params.append(_time_bound(date_to, "to"))
-    clause = (" WHERE " + " AND ".join(where)) if where else ""
+    clause, params = _where(
+        action=action,
+        keyword=keyword,
+        result=result,
+        since=_time_bound(date_from, "from") if date_from else None,
+        until=_time_bound(date_to, "to") if date_to else None,
+    )
 
     total_row = await db.fetch_one(f"SELECT count(*) AS c FROM dfc_audit{clause}", tuple(params))
     total = int(total_row["c"]) if total_row else 0
@@ -556,3 +619,275 @@ async def list_audits(
         for row in rows
     ]
     return paged(items, total, page, size)
+
+
+def _tz_interval(value: datetime) -> str:
+    """把 `_time_bound` 解析出的时区偏移换成 PG interval 文本。
+
+    实测：`ts AT TIME ZONE '8 hours'` 会被 PG 当 POSIX 时区名解析成 **UTC-8**（
+    `at time zone '+08:00'` 同样反向），而 `interval '8 hours'` 才是真实偏移。这里
+    给出显式秒数，经 `%s::interval` 传入，既不受会话 TimeZone 影响，也不依赖 tzdata。
+    """
+    offset = value.utcoffset() or timedelta(0)
+    return f"{int(offset.total_seconds())} seconds"
+
+
+def _floor(value: datetime, granularity: str) -> datetime:
+    """桶起点对齐：小时桶抹到整点，日桶抹到零点（都在 `_time_bound` 的同一时区里）。"""
+    if granularity == "hour":
+        return value.replace(minute=0, second=0, microsecond=0)
+    return value.replace(hour=0, minute=0, second=0, microsecond=0)
+
+
+def _step(granularity: str, days: int = 1) -> timedelta:
+    return timedelta(hours=1) if granularity == "hour" else timedelta(days=days)
+
+
+def _spans(
+    lo: datetime, hi: datetime, granularity: str, days: int = 1
+) -> list[tuple[datetime, datetime, datetime]]:
+    """连续补齐的桶边界 `(桶键, 桶起点, 桶终点)`。
+
+    首桶起点取 `max(桶键, lo)`、末桶终点取 `min(桶键 + 步长, hi)`，所以桶与
+    `[lo, hi]` 严格等长覆盖、互不重叠——前端点某一根柱子拿到 `start`/`end` 就能
+    直接下钻回列表（列表是闭区间 `ts >= start AND ts <= end`）。
+    """
+    unit = _step(granularity, days)
+    spans: list[tuple[datetime, datetime, datetime]] = []
+    cursor = _floor(lo, granularity)
+    while cursor < hi:
+        spans.append((cursor, max(cursor, lo), min(cursor + unit, hi)))
+        cursor += unit
+    if not spans:
+        # `lo == hi` 且正好落在桶边界（如 `from=to=2026-03-01 00:00:00`）：仍给一根
+        # 零长桶，避免「过滤条件下确实有行，却画不出一根柱子」。
+        spans.append((_floor(lo, granularity), lo, hi))
+    return spans
+
+
+def _resolve_granularity(value: str | None, span: timedelta) -> str:
+    """`auto`：跨度 ≤48h 按小时，否则按天；显式只接受 hour / day。"""
+    if value in (None, "", "auto"):
+        return "hour" if span <= AUTO_HOUR_MAX else "day"
+    if value not in GRANULARITIES:
+        raise bad_param("granularity", "只支持 auto / hour / day")
+    return value
+
+
+class _SnapshotReader:
+    """把「Database」或「psycopg 连接」统一成 `fetch_all` / `fetch_one` 两个方法。
+
+    `Database` 的快捷方法每次单独借连接（各自一条语句的快照）；统计需要在同一
+    只读事务里跑四条 SELECT，直接把连接交进来时没有这两个方法，故包一层。两条
+    分支都只读、都走 psycopg 3 的游标接口，不在此处引入业务语义。
+    """
+
+    def __init__(self, target: Any) -> None:
+        self._target = target
+
+    async def fetch_all(self, sql: str, params: Sequence[Any] = ()) -> list[dict[str, Any]]:
+        if hasattr(self._target, "fetch_all"):
+            return await self._target.fetch_all(sql, params)
+        async with self._target.cursor() as cursor:
+            await cursor.execute(sql, params)
+            return list(await cursor.fetchall())
+
+    async def fetch_one(self, sql: str, params: Sequence[Any] = ()) -> dict[str, Any] | None:
+        if hasattr(self._target, "fetch_one"):
+            return await self._target.fetch_one(sql, params)
+        async with self._target.cursor() as cursor:
+            await cursor.execute(sql, params)
+            return await cursor.fetchone()
+
+
+async def audit_stats(
+    db,
+    *,
+    action: str | None = None,
+    keyword: str | None = None,
+    result: str | None = None,
+    date_from: str | None = None,
+    date_to: str | None = None,
+    granularity: str | None = None,
+) -> dict[str, Any]:
+    """审计统计聚合（契约 §9.8 追加端点，与列表同权限）。
+
+    与 `list_audits` 复用同一 `_where` 与同一 `_time_bound` 解析口径：`from` / `to`
+    缺省最近 24 小时，两端都是闭区间。桶连续补齐（含空桶），`sum(buckets.count)`
+    恒等于 `summary.total`。
+
+    桶数上限 `BUCKET_LIMIT`：小时桶超限退到日桶并附 `coarsened: true`；日桶仍超限时
+    按 `days` 整日倍数合并（`granularity` 仍是 `day`，`start`/`end` 给出真实跨度），
+    这样既不丢数据也不新增契约外字段。
+    """
+    # 契约 §9.8：`to` 缺省取「本次读取快照捕获并截到整秒」的服务端当前时间，
+    # `from` 缺省回推 24 小时；只给 from 时 to 仍取当前时间。两端都是闭区间。
+    until = (
+        _time_bound(date_to, "to")
+        if date_to
+        else timeutil.now().replace(microsecond=0)
+    )
+    since = _time_bound(date_from, "from") if date_from else until - STATS_WINDOW
+    if since > until:
+        raise bad_param("from", "起始时间不能晚于结束时间")
+
+    granularity = _resolve_granularity(granularity, until - since)
+    coarsened = False
+    days = 1
+    spans = _spans(since, until, granularity)
+    if len(spans) > BUCKET_LIMIT:
+        if granularity == "hour":
+            granularity = "day"
+            spans = _spans(since, until, granularity)
+        if len(spans) > BUCKET_LIMIT:
+            days = -(-len(spans) // BUCKET_LIMIT)
+            spans = _spans(since, until, granularity, days)
+        coarsened = True
+
+    clause, params = _where(
+        action=action, keyword=keyword, result=result, since=since, until=until
+    )
+
+    async def _collect(q) -> dict[str, Any]:
+        """在**同一只读快照**里取完桶、summary 与榜单。
+
+        契约 §9.8：同一次响应的桶、summary 与两个榜单必须来自同一快照、同一
+        授权集合与谓词，并发追加不能使各查询互相漂移；桶与 summary 的计数必须
+        对得上。调用方用 REPEATABLE READ 只读事务包住本函数，四个 SELECT 共享
+        同一快照；拿不到事务的替身对象（测试/其它封装）退化为逐条查询。
+        """
+        rows = await q.fetch_all(
+            "SELECT date_trunc(%s, ts AT TIME ZONE %s::interval) AS bucket,"
+            " count(*) AS c,"
+            " count(*) FILTER (WHERE result = %s) AS ok,"
+            " count(*) FILTER (WHERE result IN (%s, %s)) AS bad"
+            f" FROM dfc_audit{clause} GROUP BY 1",
+            (
+                granularity,
+                _tz_interval(since),
+                RESULT_OK,
+                RESULT_DENIED,
+                RESULT_ERROR,
+                *params,
+            ),
+        )
+        counts: dict[datetime, tuple[int, int, int]] = {
+            row["bucket"]: (int(row["c"]), int(row["ok"]), int(row["bad"]))
+            for row in rows
+        }
+
+        buckets = []
+        last_index = len(spans) - 1
+        for index, (key, start, end) in enumerate(spans):
+            total = success = fail = 0
+            span_unit = _step(granularity, days)
+            cursor = key
+            while cursor < key + span_unit:
+                # `date_trunc(... AT TIME ZONE <offset>)` 返回**无时区**的本地墙钟值，
+                # 而桶键是 `_time_bound` 解析出的带 +08 的 `datetime`：查表时去掉 tzinfo，
+                # 输出时仍用带时区的 `start` / `end` 走 `timeutil.fmt`。
+                count, ok, bad = counts.get(cursor.replace(tzinfo=None), (0, 0, 0))
+                total += count
+                success += ok
+                fail += bad
+                cursor += _step(granularity)
+            # 契约 §9.8：除末桶外一律 `[start,end)`，**末桶包含 end**。当末尾正好
+            # 落在整点/零点（`to == 桶边界`）时，记录恰在 end 上会被 `date_trunc`
+            # 归到下一个桶键；若不把它算进末桶就会漏计，front-end 的「桶和 =
+            # summary.total」也随之失衡。内部边界仍只归右桶，符合半开区间。
+            if index == last_index and end == key + span_unit:
+                tail = counts.get((key + span_unit).replace(tzinfo=None), (0, 0, 0))
+                total += tail[0]
+                success += tail[1]
+                fail += tail[2]
+            buckets.append(
+                {
+                    "start": timeutil.fmt(start),
+                    "end": timeutil.fmt(end),
+                    "count": total,
+                    "success": success,
+                    "fail": fail,
+                }
+            )
+
+        summary_row = await q.fetch_one(
+            "SELECT count(*) AS total,"
+            " count(*) FILTER (WHERE result = %s) AS ok,"
+            " count(*) FILTER (WHERE result IN (%s, %s)) AS bad,"
+            " count(DISTINCT account) AS accounts"
+            f" FROM dfc_audit{clause}",
+            (RESULT_OK, RESULT_DENIED, RESULT_ERROR, *params),
+        )
+        # 榜单按「次数降序，再键按 Unicode 码点升序」：同次数时顺序稳定，前端不会
+        # 两次请求换位。PG 默认 collation 下 `ORDER BY action ASC` 等价于码点序。
+        action_rows = await q.fetch_all(
+            f"SELECT action, count(*) AS c FROM dfc_audit{clause}"
+            " GROUP BY action ORDER BY count(*) DESC, action ASC LIMIT %s",
+            (*params, TOP_N),
+        )
+        account_rows = await q.fetch_all(
+            f"SELECT account, count(*) AS c FROM dfc_audit{clause}"
+            " GROUP BY account ORDER BY count(*) DESC, account ASC LIMIT %s",
+            (*params, TOP_N),
+        )
+        # 契约 §9.8：`name` 取该 account 在**本次过滤集合内**最新 `(ts,id)` 审计的
+        # 已记录展示名，不查当前账户资料、不 `max(name)`（改名后应显示改名前的
+        # 当时展示名）。榜单最多 8 项，逐账号各取一行，代价可接受。
+        names: dict[str, str] = {}
+        for row in account_rows:
+            account = row["account"]
+            if clause:
+                name_clause = clause + " AND account = %s"
+                name_params = (*params, account)
+            else:
+                name_clause = " WHERE account = %s"
+                name_params = (account,)
+            name_row = await q.fetch_one(
+                f"SELECT name FROM dfc_audit{name_clause} ORDER BY ts DESC, id DESC LIMIT 1",
+                name_params,
+            )
+            names[account] = (name_row or {}).get("name") or ""
+
+        return {
+            "buckets": buckets,
+            "summary": {
+                "total": int(summary_row["total"]) if summary_row else 0,
+                "success": int(summary_row["ok"]) if summary_row else 0,
+                "fail": int(summary_row["bad"]) if summary_row else 0,
+                "distinct_accounts": int(summary_row["accounts"]) if summary_row else 0,
+                "top_actions": [
+                    {"action": row["action"], "count": int(row["c"])}
+                    for row in action_rows
+                ],
+                "top_accounts": [
+                    {
+                        "account": row["account"],
+                        "name": names.get(row["account"], ""),
+                        "count": int(row["c"]),
+                    }
+                    for row in account_rows
+                ],
+            },
+        }
+
+    # 同一只读快照：REPEATABLE READ 保证四个 SELECT 看到同一份数据；
+    # 只读事务不写审计、不触发采样。替身 db 没有 transaction() 时退化为逐条查询。
+    if hasattr(db, "transaction"):
+        async with db.transaction() as conn:
+            await conn.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY")
+            gathered = await _collect(_SnapshotReader(conn))
+    else:
+        gathered = await _collect(_SnapshotReader(db))
+
+    payload: dict[str, Any] = {
+        "from": timeutil.fmt(since),
+        "to": timeutil.fmt(until),
+        "granularity": granularity,
+    }
+    if coarsened:
+        # 契约 §9.8：上限触发时追加的字段，正常粒度下不出现。
+        payload["coarsened"] = True
+    payload["buckets"] = gathered["buckets"]
+    payload["summary"] = gathered["summary"]
+    payload["generated_at"] = timeutil.fmt()
+    return payload

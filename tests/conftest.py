@@ -25,6 +25,13 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 os.environ.setdefault("DFC_ENV", "test")
 os.environ.setdefault("DFC_SCHEMA_REBUILD", "1")
 
+# 临时目录口径：pytest 的 basetemp、`tmp_path` 与用例里未显式传 `dir=` 的
+# `tempfile` 调用一律落 `<项目>/TEMP/pytest/`，不写工程外的系统临时目录。
+# 必须在 pytest 建 basetemp 之前生效，所以放在 conftest 导入期。
+from dfc.common import tempdir  # noqa: E402  （必须晚于 DFC_ENV 设置）
+
+tempdir.configure(child="pytest")
+
 from dfc import config
 from dfc.services.auth import bootstrap as bootstrap_service
 from dfc.services.auth import perm

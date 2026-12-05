@@ -17,6 +17,13 @@
   脱敏原因。本模块把失败统一折成 `ApiError("common.internal_error", …)`：错误文案只说
   粗粒度原因（内存不足 / 磁盘空间不足 / 无写入权限 / 文件写入失败），不带路径、不带
   异常文本，符合 `dfc/common/errors.py` 开头 §3.3 的「不得把异常文本、绝对路径当 message」。
+- `:248`（§3.2.1 快照→mmap 转换）父进程先核完整字节数与 SHA-256，再**第二趟顺序逐行
+  转换**。本模块因此是两趟流式：第一趟只算摘要与字节数（路径**不 `read()` 整份**），
+  第二趟用 `restricted.iter_rows` 逐行转换，行区与索引区外排到磁盘、最后按块拼成产物；
+  内存峰值只跟读块与单行有关。不构造整表 `list[dict]`，也不对资源总字节/行数设门禁。
+  失败分类也按 `:256` 分开：字节/类型/形状/字段不一致属于内容损坏（建议重发）；解析
+  窗口、内存或磁盘不足属于**本机实现能力不足**，用 `_CAPACITY` 文案，既不标成「不可
+  解码」，也不建议重发同一个版本。
 
 ## 产物布局（一个小端二进制文件，整份只映射一次）
 
@@ -54,6 +61,7 @@ from __future__ import annotations
 import atexit
 import errno
 import hashlib
+import io
 import json
 import mmap
 import os
@@ -63,11 +71,16 @@ import struct
 import tempfile
 import threading
 import weakref
-from typing import Any, Iterator, NoReturn, Sequence
+from typing import Any, BinaryIO, Iterator, NoReturn, Sequence
 
 from dfc.common.errors import ApiError
 from dfc.runtime.resources import codec
-from dfc.runtime.resources.restricted import RestrictedPickleError, loads_row
+from dfc.runtime.resources.restricted import (
+    ResourceWorksetError,
+    RestrictedPickleError,
+    iter_rows,
+    loads_row,
+)
 
 #: 产物格式版本（布局或行编码规则变了就必须加一）
 ARTIFACT_FORMAT = 1
@@ -95,6 +108,8 @@ _FIELD = "资源版本字段与登记列不一致（请重新发布该资源）"
 _ARTIFACT_BAD = "资源版本只读物化文件校验未通过（请重新发布该资源）"
 _ARTIFACT_MISSING = "资源版本只读物化文件不存在（请重新生成该资源版本）"
 _WRITE_FAILED = "资源版本只读物化失败：{reason}"
+#: 本机能力不足（解析窗口/内存/磁盘）——**不是**内容损坏，不得建议重发同一版本（§3.2.3）
+_CAPACITY = "资源版本只读物化失败：{reason}"
 
 
 def _fail(message: str) -> NoReturn:
@@ -154,18 +169,92 @@ def artifact_path(
 # --------------------------------------------------------------------------- #
 # 生成
 # --------------------------------------------------------------------------- #
-def _payload_bytes(payload: Any) -> bytes:
-    """接受字节、字节视图，或「已经落盘的 payload 文件路径」。"""
+#: 单次顺序读写的块大小：两趟都按块走，任何一步都不把整份快照读进内存（§3.2.1）。
+_READ_CHUNK = 1 << 20
+
+
+def _open_payload(payload: Any) -> tuple[BinaryIO, bool]:
+    """打开待物化的快照字节；返回 `(file, 是否由调用方负责关闭)`。
+
+    接受字节、已落盘的快照文件路径与已打开的文件对象。路径**不做 `read()`**：第一趟按
+    块算摘要，第二趟再逐行转换——「先读完整份再解码」正是 §3.2.1 明令禁止的做法。
+    """
     if isinstance(payload, (bytes, bytearray, memoryview)):
-        return bytes(payload)
+        return io.BytesIO(bytes(payload)), True
     if isinstance(payload, (str, os.PathLike)):
         path = os.fspath(payload)
         try:
-            with open(path, "rb") as handle:
-                return handle.read()
+            return open(path, "rb", buffering=_READ_CHUNK), True
         except OSError:
             _fail(f"{_MISSING}（无法读取待物化的快照字节）")
+    if callable(getattr(payload, "read", None)):
+        return payload, False
     _fail(_MISSING)
+
+
+def _digest_stream(source: BinaryIO) -> tuple[str, int]:
+    """第一趟：顺序读完整份字节，只留下 SHA-256 与字节数（内容不驻留）。"""
+    digest = hashlib.sha256()
+    size = 0
+    while True:
+        chunk = source.read(_READ_CHUNK)
+        if not chunk:
+            break
+        digest.update(chunk)
+        size += len(chunk)
+    return digest.hexdigest(), size
+
+
+class _Spool:
+    """第二趟的磁盘外排：边写边算摘要，内容不驻留内存（§3.2.1 的「索引外排」）。"""
+
+    __slots__ = ("path", "size", "digest", "_file")
+
+    def __init__(self, *, prefix: str, directory: str) -> None:
+        self.path = ""
+        self.size = 0
+        self.digest = hashlib.sha256()
+        self._file: BinaryIO | None = None
+        try:
+            fd, path = tempfile.mkstemp(prefix=prefix, suffix=".tmp", dir=directory)
+            self._file = os.fdopen(fd, "wb")
+        except MemoryError:
+            _fail(_WRITE_FAILED.format(reason="内存不足"))
+        except OSError as exc:
+            _fail(_WRITE_FAILED.format(reason=_io_reason(exc)))
+        self.path = path
+
+    def write(self, blob: bytes) -> None:
+        try:
+            self._file.write(blob)  # type: ignore[union-attr]
+        except MemoryError:
+            _fail(_WRITE_FAILED.format(reason="内存不足"))
+        except OSError as exc:
+            _fail(_WRITE_FAILED.format(reason=_io_reason(exc)))
+        self.digest.update(blob)
+        self.size += len(blob)
+
+    def hexdigest(self) -> str:
+        return self.digest.hexdigest()
+
+    def finish(self) -> None:
+        """flush + fsync：拼接产物前把外排内容真正落到磁盘。"""
+        try:
+            self._file.flush()  # type: ignore[union-attr]
+            os.fsync(self._file.fileno())  # type: ignore[union-attr]
+        except OSError as exc:
+            _fail(_WRITE_FAILED.format(reason=_io_reason(exc)))
+
+    def discard(self) -> None:
+        """关闭并删掉外排文件（拼接成功后与任何失败路径都走这里）。"""
+        handle, self._file = self._file, None
+        if handle is not None:
+            try:
+                handle.close()
+            except OSError:
+                pass
+        if self.path:
+            _unlink_quiet(self.path)
 
 
 def _row_bytes(row: dict[str, Any]) -> bytes:
@@ -197,68 +286,81 @@ def _type_name(value: Any) -> str:
     return type(value).__name__
 
 
-def _column_types(rows: Sequence[dict[str, Any]], columns: Sequence[str]) -> dict[str, list[str]]:
-    """每列实际出现过的类型名（排序去重）；空列给空列表，不猜。"""
-    seen: dict[str, set[str]] = {str(name): set() for name in columns}
-    for row in rows:
-        for key, value in row.items():
-            seen.setdefault(str(key), set()).add(_type_name(value))
-    return {name: sorted(kinds) for name, kinds in seen.items()}
-
-
-def _build(
-    data: bytes,
+def _convert(
+    source: BinaryIO,
     *,
     resource_id: str,
     version_id: str,
     columns: Sequence[str] | None,
-) -> tuple[bytes, bytes, bytes]:
-    """解码一次、按行切段、建索引；返回 (header, index, rows)。"""
-    try:
-        rows = codec.decode(data)
-    except codec.CodecError:
-        _fail(_UNDECODABLE)
+    directory: str,
+    digest: str,
+    size_bytes: int,
+) -> tuple[bytes, _Spool, _Spool]:
+    """第二趟：逐行转换、外排索引与行区，再按同一口径生成 header（§3.2.1）。
 
+    返回 `(header 字节, 索引外排, 行区外排)`。用 `restricted.iter_rows` 而不是
+    `codec.decode`，两个原因：整表解码会先拼出完整的 `list[dict]`；而 `codec.CodecError`
+    把「当前解析窗口不够用」和「字节坏了」折成同一个异常，§3.2.3 要求分开报。
+    """
     registered = tuple(str(name) for name in (columns or ()))
-    observed = codec.columns_of(rows)
-    if registered:
-        # §3.2.5 步骤 3：准备阶段严格核对字段身份，登记列之外出现新列就是换了材料
-        unknown = [name for name in observed if name not in registered]
-        if unknown:
-            _fail(_FIELD)
-        names: tuple[str, ...] = registered
-    else:
-        names = observed
-
-    index = bytearray()
-    parts: list[bytes] = []
+    observed: dict[str, None] = {}  # 保序：首次出现的列序（与 `codec.columns_of` 同口径）
+    kinds: dict[str, set[str]] = {name: set() for name in registered}
+    row_count = 0
     cursor = 0
-    for row in rows:
-        blob = _row_bytes(row)
-        index += _INDEX_RECORD.pack(cursor, len(blob))
-        parts.append(blob)
-        cursor += len(blob)
-    rows_blob = b"".join(parts)
-    index_blob = bytes(index)
+    index = _Spool(prefix=".dfc-mat-index-", directory=directory)
+    rows = _Spool(prefix=".dfc-mat-rows-", directory=directory)
+    try:
+        for row in iter_rows(source):
+            for key, value in row.items():
+                name = str(key)
+                observed.setdefault(name, None)
+                kinds.setdefault(name, set()).add(_type_name(value))
+                if registered and name not in registered:
+                    # §3.2.5 步骤 3：登记列之外出现新列就是换了材料
+                    _fail(_FIELD)
+            blob = _row_bytes(row)
+            index.write(_INDEX_RECORD.pack(cursor, len(blob)))
+            rows.write(blob)
+            cursor += len(blob)
+            row_count += 1
+        index.finish()
+        rows.finish()
 
-    meta = {
-        "artifact_format": ARTIFACT_FORMAT,
-        "codec_version": codec.FORMAT_VERSION,
-        "resource_id": str(resource_id),
-        "version_id": str(version_id),
-        # 与 `dfc_resource_version.sha256` 同口径（`codec.digest(payload)`）
-        "sha256": codec.digest(data),
-        "size_bytes": len(data),
-        "row_count": len(rows),
-        "columns": list(names),
-        "columns_observed": list(observed),
-        "column_types": _column_types(rows, names),
-        "index_sha256": hashlib.sha256(index_blob).hexdigest(),
-        "rows_sha256": hashlib.sha256(rows_blob).hexdigest(),
-    }
-    header_blob = json.dumps(meta, ensure_ascii=False, sort_keys=True).encode("utf-8")
-    header = _HEADER.pack(MAGIC, len(header_blob), ARTIFACT_FORMAT, len(index_blob), len(rows_blob))
-    return header + header_blob, index_blob, rows_blob
+        names: tuple[str, ...] = registered or tuple(observed)
+        meta = {
+            "artifact_format": ARTIFACT_FORMAT,
+            "codec_version": codec.FORMAT_VERSION,
+            "resource_id": str(resource_id),
+            "version_id": str(version_id),
+            # 与 `dfc_resource_version.sha256` 同口径（`codec.digest(payload)`），第一趟流式算出
+            "sha256": digest,
+            "size_bytes": size_bytes,
+            "row_count": row_count,
+            "columns": list(names),
+            "columns_observed": list(observed),
+            "column_types": {name: sorted(kinds.get(name, set())) for name in names},
+            "index_sha256": index.hexdigest(),
+            "rows_sha256": rows.hexdigest(),
+        }
+        header_blob = json.dumps(meta, ensure_ascii=False, sort_keys=True).encode("utf-8")
+        header = _HEADER.pack(MAGIC, len(header_blob), ARTIFACT_FORMAT, index.size, rows.size)
+    except ResourceWorksetError:
+        index.discard()
+        rows.discard()
+        _fail(_CAPACITY.format(reason="当前解析/外排工作集超过本机实现上限"))
+    except MemoryError:
+        index.discard()
+        rows.discard()
+        _fail(_CAPACITY.format(reason="内存不足"))
+    except RestrictedPickleError:
+        index.discard()
+        rows.discard()
+        _fail(_UNDECODABLE)
+    except BaseException:
+        index.discard()
+        rows.discard()
+        raise
+    return header + header_blob, index, rows
 
 
 def _io_reason(exc: OSError) -> str:
@@ -289,8 +391,45 @@ def _unlink_quiet(path: str) -> bool:
         return False
 
 
-def _write_artifact(*, target: str, header: bytes, index: bytes, rows: bytes) -> None:
-    """同目录临时文件 + `os.replace` 原子就绪，落盘后把产物置为只读（§3.2.4/§3.2.1）。"""
+def _copy_into(destination: BinaryIO, path: str, length: int) -> None:
+    """把外排文件按块拷进产物：产物再大，内存里也只有这一个读块。"""
+    remaining = length
+    with open(path, "rb", buffering=_READ_CHUNK) as source:
+        while remaining > 0:
+            chunk = source.read(min(_READ_CHUNK, remaining))
+            if not chunk:
+                raise OSError(errno.EIO, "外排临时文件提前结束")
+            destination.write(chunk)
+            remaining -= len(chunk)
+
+
+def _region_sha256(mm: mmap.mmap, offset: int, length: int) -> str:
+    """分块计算映射区某一段的 SHA-256（打开期校验用，不整段复制）。"""
+    digest = hashlib.sha256()
+    remaining = int(length)
+    cursor = int(offset)
+    while remaining > 0:
+        span = min(_READ_CHUNK, remaining)
+        digest.update(mm[cursor:cursor + span])
+        cursor += span
+        remaining -= span
+    return digest.hexdigest()
+
+
+def _write_artifact(
+    *,
+    target: str,
+    header: bytes,
+    index_path: str,
+    index_len: int,
+    rows_path: str,
+    rows_len: int,
+) -> None:
+    """同目录临时文件 + `os.replace` 原子就绪，落盘后把产物置为只读（§3.2.4/§3.2.1）。
+
+    行区与索引区已经是磁盘上的外排文件，这里按块拼接后一次 `replace`：内存里只有
+    header（很小），落盘前的可见性由临时文件保证。
+    """
     directory = os.path.dirname(target) or "."
     try:
         os.makedirs(directory, exist_ok=True)
@@ -303,8 +442,8 @@ def _write_artifact(*, target: str, header: bytes, index: bytes, rows: bytes) ->
     try:
         with os.fdopen(fd, "wb") as handle:
             handle.write(header)
-            handle.write(index)
-            handle.write(rows)
+            _copy_into(handle, index_path, index_len)
+            _copy_into(handle, rows_path, rows_len)
             handle.flush()
             os.fsync(handle.fileno())
         # 只读在替换之前设：任何进程都只能看到「完整的只读产物」
@@ -434,11 +573,15 @@ class MaterializedVersion:
                 _fail(_ARTIFACT_BAD)
             mm = mmap.mmap(handle.fileno(), 0, access=mmap.ACCESS_READ)
             if verify:
-                index_blob = mm[index_offset:rows_offset]
-                if hashlib.sha256(index_blob).hexdigest() != str(meta.get("index_sha256") or ""):
+                # 分块哈希：映射区整段切片会临时复制出与 payload 同阶的 bytes，把峰值
+                # 重新拉回「整份读入」的量级（§3.2.1 要求峰值只随当前批共增长）。
+                if _region_sha256(mm, index_offset, index_len) != str(
+                    meta.get("index_sha256") or ""
+                ):
                     _fail(_ARTIFACT_BAD)
-                rows_blob = mm[rows_offset:rows_offset + rows_len]
-                if hashlib.sha256(rows_blob).hexdigest() != str(meta.get("rows_sha256") or ""):
+                if _region_sha256(mm, rows_offset, rows_len) != str(
+                    meta.get("rows_sha256") or ""
+                ):
                     _fail(_ARTIFACT_BAD)
         except BaseException:
             try:
@@ -638,7 +781,7 @@ def _release_on_collect(path: str) -> None:
 # 对外入口
 # --------------------------------------------------------------------------- #
 def materialize(
-    payload: bytes | bytearray | memoryview | str | os.PathLike[str],
+    payload: bytes | bytearray | memoryview | str | os.PathLike[str] | BinaryIO,
     *,
     resource_id: str,
     version_id: str,
@@ -650,43 +793,78 @@ def materialize(
 ) -> MaterializedVersion:
     """把一版冻结快照落成本机只读 mmap 产物并打开句柄（§3.2.4）。
 
-    `payload` 是字节或已落盘的快照文件路径；给了 `sha256` / `size_bytes` 就先与登记值
-    核对（不一致硬失败，落盘前停下，§3.2.3/§3.2.4）。同名产物已存在且核验通过时直接
-    复用——同一版本重复准备不重写文件，也就不会打扰正在读它的其它进程。
+    `payload` 是字节、已落盘的快照文件路径，或已经打开的可重读字节流。两趟流式：第一趟
+    只算 SHA-256 与字节数并与登记值核对（不一致硬失败，转换前停下，§3.2.3/§3.2.4），
+    第二趟逐行转换 + 外排，再按块拼成产物。同名产物已存在且核验通过时直接复用——同一
+    版本重复准备不重写文件，也就不会打扰正在读它的其它进程。
     """
-    data = _payload_bytes(payload)
-    if not data:
-        _fail(_MISSING)
-    actual = codec.digest(data)
-    if sha256 is not None and actual != str(sha256).strip().lower():
-        _fail(_MISMATCH)
-    if size_bytes is not None and int(size_bytes) != len(data):
-        _fail(_MISMATCH)
+    source, owned = _open_payload(payload)
+    index: _Spool | None = None
+    rows: _Spool | None = None
+    try:
+        digest, size = _digest_stream(source)
+        if not size:
+            _fail(_MISSING)
+        if sha256 is not None and digest != str(sha256).strip().lower():
+            _fail(_MISMATCH)
+        if size_bytes is not None and int(size_bytes) != size:
+            _fail(_MISMATCH)
 
-    target = artifact_path(
-        resource_id=resource_id, version_id=version_id, sha256=actual, directory=directory
-    )
-    if os.path.exists(target):
+        target = artifact_path(
+            resource_id=resource_id, version_id=version_id, sha256=digest, directory=directory
+        )
+        if os.path.exists(target):
+            try:
+                existing = MaterializedVersion._open(target, keep=keep, verify=True)
+            except ApiError:
+                existing = None
+            if existing is not None:
+                if (
+                    existing.digest == digest
+                    and existing.version_id == str(version_id)
+                    and existing.resource_id == str(resource_id)
+                ):
+                    _register_built(target)
+                    return existing
+                existing.close()
+
+        # 外排文件与产物同目录（同一块盘、同一套权限），目录必须先建出来
+        work_directory = os.path.dirname(target) or "."
         try:
-            existing = MaterializedVersion._open(target, keep=keep, verify=True)
-        except ApiError:
-            existing = None
-        if existing is not None:
-            if (
-                existing.digest == actual
-                and existing.version_id == str(version_id)
-                and existing.resource_id == str(resource_id)
-            ):
-                _register_built(target)
-                return existing
-            existing.close()
+            os.makedirs(work_directory, exist_ok=True)
+        except OSError as exc:
+            _fail(_WRITE_FAILED.format(reason=_io_reason(exc)))
 
-    header, index, rows = _build(
-        data, resource_id=resource_id, version_id=version_id, columns=columns
-    )
-    _write_artifact(target=target, header=header, index=index, rows=rows)
-    _register_built(target)
-    return MaterializedVersion._open(target, keep=keep, verify=True)
+        # 第二趟：回到起点按块重读，逐行转换（不重读、不 seek 的源无法流式处理）
+        try:
+            source.seek(0)
+        except (AttributeError, OSError):
+            _fail(_WRITE_FAILED.format(reason="待物化的字节流不可重读"))
+        header, index, rows = _convert(
+            source,
+            resource_id=resource_id,
+            version_id=version_id,
+            columns=columns,
+            directory=work_directory,
+            digest=digest,
+            size_bytes=size,
+        )
+        _write_artifact(
+            target=target,
+            header=header,
+            index_path=index.path,
+            index_len=index.size,
+            rows_path=rows.path,
+            rows_len=rows.size,
+        )
+        _register_built(target)
+        return MaterializedVersion._open(target, keep=keep, verify=True)
+    finally:
+        for spool in (index, rows):
+            if spool is not None:
+                spool.discard()
+        if owned:
+            source.close()
 
 
 def open_artifact(

@@ -166,9 +166,9 @@ const BASE_GROUPS = [
     name: '系统',
     items: [
       { path: '/workspaces', title: '业务空间', icon: 'OfficeBuilding' },
-      { path: '/permissions', title: '权限管理', icon: 'Lock' },
       { path: '/audits', title: '审计日志', icon: 'Tickets' },
       { path: '/service-logs', title: '系统状态', icon: 'Tickets', needServiceLog: true },
+      { path: '/permissions', title: '权限管理', icon: 'Lock' },
       { path: '/settings', title: '系统设置', icon: 'Setting' },
     ],
   },

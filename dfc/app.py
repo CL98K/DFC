@@ -29,6 +29,7 @@ import tornado.web
 from dfc import config
 from dfc.cli import preflight as startup_gate
 from dfc.common import logging as logconf
+from dfc.common import tempdir
 from dfc.common import tls
 from dfc.context import AppContext, build_context
 from dfc.services import idempotency as idempotency_service
@@ -645,6 +646,9 @@ async def _bootstrap_only(dsn: str, keyring: Any) -> None:
 
 
 def main(argv: Sequence[str] | None = None) -> int:
+    # 临时目录口径先于一切：日志轮转、上传暂存、node 执行器都要建临时文件，
+    # 落在项目 `TEMP/` 才找得回来（`dfc/common/tempdir.py` 说明原因）。
+    tempdir.configure()
     args = parse_args(argv)
     setup_logging(args.log_level)
     # 事件循环策略必须早于**任何** `asyncio.run`：`--bootstrap` 分支也要建异步连接池，

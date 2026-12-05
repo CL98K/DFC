@@ -36,7 +36,7 @@
       @keydown="onResizeKeydown"
     ></div>
 
-    <div ref="wrap" class="gc-flow" :style="canvasStyle" @dragover.prevent="onDragOver" @drop.prevent="onDrop">
+    <div ref="wrap" class="gc-flow" :style="canvasStyle" @click="onCanvasClick" @dragover.prevent="onDragOver" @drop.prevent="onDrop">
       <VueFlow
         :nodes="flowNodes"
         :edges="flowEdges"
@@ -428,6 +428,17 @@ function onEdgeClick({ edge }) {
   emit('select-edge', String(edge.id))
 }
 function onPaneClick() {
+  if (props.selected) emit('select', '')
+  if (props.selectedEdge) emit('select-edge', '')
+}
+
+/* 兜底：Vue Flow 的 pane-click 在部分容器（外层留白、缩放层）上不会触发，
+ * 这里按点击落点判断——只要没落在节点/连线/控件上，就当作点了空白，清空选中。
+ * 与 onPaneClick 重复触发无害（同一个空 id 连发两次）。 */
+function onCanvasClick(event) {
+  const target = event.target
+  if (!(target instanceof Element)) return
+  if (target.closest('.vue-flow__node, .vue-flow__edge, .vue-flow__minimap, .vue-flow__controls, .vue-flow__panel')) return
   if (props.selected) emit('select', '')
   if (props.selectedEdge) emit('select-edge', '')
 }

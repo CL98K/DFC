@@ -147,10 +147,6 @@
       <div class="wb-head">
         <div class="card-title"><span class="dot" />无限画布</div>
         <div class="flex items-center gap8">
-          <template v-if="canWrite && !nodes.length">
-            <el-button size="small" @click="addNode('start')">放开始节点</el-button>
-            <el-button size="small" @click="addNode('input')">放输入节点</el-button>
-          </template>
           <el-tooltip :content="canvasFullscreen ? '退出全屏（Esc）' : '全屏查看画布'" placement="bottom" :show-after="300">
             <el-button size="small" text @click="toggleCanvasFullscreen">{{ canvasFullscreen ? '退出全屏' : '全屏' }}</el-button>
           </el-tooltip>
@@ -693,17 +689,6 @@
               </div>
             </section>
 
-            <!-- 危险操作：与主操作分区，删除只影响当前草稿 -->
-            <section v-if="canWrite" class="cfg-danger">
-              <div class="cfg-danger-title">危险操作</div>
-              <div class="cfg-danger-row">
-                <div class="cfg-danger-copy">
-                  <div class="cfg-danger-label">删除节点</div>
-                  <div class="dim small">连同它的连线一起删除；必需节点删除后，发布预检会拦下。</div>
-                </div>
-                <el-button size="small" type="danger" plain @click="removeNode(selected.id)">删除节点</el-button>
-              </div>
-            </section>
           </div>
 
           <div v-else class="panel-body panel-empty">
@@ -1004,8 +989,8 @@
         <el-table-column label="操作" width="126" fixed="right">
           <template #default="{ row }">
             <div class="row-actions">
-              <el-button link size="small" @click="showSnapshot(row)">详情</el-button>
-              <el-button link size="small" @click="openDiff(row)">设为对比</el-button>
+              <el-button type="primary" link size="small" @click="showSnapshot(row)">详情</el-button>
+              <el-button type="primary" link size="small" @click="openDiff(row)">设为对比</el-button>
             </div>
           </template>
         </el-table-column>
@@ -1102,8 +1087,8 @@
           <el-table-column label="操作" width="128">
             <template #default="{ row }">
               <div class="row-actions">
-                <el-button link size="small" :disabled="!canPublish" @click="openRelease(row)">上线</el-button>
-                <el-button link size="small" :disabled="!row.snapshot_id" :title="row.snapshot_id ? '' : '该版本没有冻结快照'" @click="openHistory(row)">查看快照</el-button>
+                <el-button type="primary" link size="small" :disabled="!canPublish" @click="openRelease(row)">上线</el-button>
+                <el-button type="primary" link size="small" :disabled="!row.snapshot_id" :title="row.snapshot_id ? '' : '该版本没有冻结快照'" @click="openHistory(row)">查看快照</el-button>
               </div>
             </template>
           </el-table-column>
@@ -1639,10 +1624,15 @@ function reload() {
 
 function onSelect(nid) {
   selectedId.value = nid || ''
-  // 点中节点才展开配置栏：用户默认收起，选中节点这一刻才是他需要配置的时刻。
+  // 选中/取消选中都跟着配置栏走：点节点展开，点画布空白收起。
   // 只改当前状态、不写偏好——下次进页面仍从收起开始（用户没点「收起」按钮表达偏好）。
   if (nid && rightCollapsed.value) {
     rightCollapsed.value = false
+    refitCanvas()
+    return
+  }
+  if (!nid && !rightCollapsed.value) {
+    rightCollapsed.value = true
     refitCanvas()
   }
 }

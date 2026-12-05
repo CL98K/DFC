@@ -167,8 +167,32 @@ class AuditListHandler(ApiHandler):
             size=size,
             action=self.get_argument("action", "") or None,
             keyword=self.get_argument("keyword", "") or None,
+            result=self.get_argument("result", "") or None,
             date_from=self.get_argument("from", "") or None,
             date_to=self.get_argument("to", "") or None,
+        )
+        self.write_json(payload)
+
+
+class AuditStatsHandler(ApiHandler):
+    """GET /api/v1/audits/stats —— 审计统计聚合（与列表同权限）。
+
+    与列表同源（同一 `audit` 模块、同一 `_where` 口径），故不额外声明权限；
+    它只读 `dfc_audit`、不写审计，因此自身不落审计。
+    """
+
+    required_perms = {"GET": AUDIT_READ}
+
+    async def get(self) -> None:
+        # 聚合端点是「一根柱子一根柱子」的点数，没有分页概念，`parse_paging` 不适用。
+        payload = await audit.audit_stats(
+            self.db,
+            action=self.get_argument("action", "") or None,
+            keyword=self.get_argument("keyword", "") or None,
+            result=self.get_argument("result", "") or None,
+            date_from=self.get_argument("from", "") or None,
+            date_to=self.get_argument("to", "") or None,
+            granularity=self.get_argument("granularity", "") or None,
         )
         self.write_json(payload)
 
@@ -184,5 +208,6 @@ ROUTES = [
     (API_PREFIX + r"/auth/me", MeHandler),
     (API_PREFIX + r"/auth/password", PasswordHandler),
     (API_PREFIX + r"/users", UserListHandler),
+    (API_PREFIX + r"/audits/stats", AuditStatsHandler),
     (API_PREFIX + r"/audits", AuditListHandler),
 ]

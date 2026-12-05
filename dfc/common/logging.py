@@ -16,12 +16,17 @@
   写进同一文件），先改名成 `*.legacy-gbk-<时间戳>` 留档，避免新旧混合编码；
 - 所有消息、结构化字段值、异常文本都过 `redact()`，驱动异常用 `redact_exception()`
   拼装后同样脱敏（psycopg 的连接错误里会带完整 DSN）。
+- 每条记录带 `trace_id` 属性（上下文里没有就是 `""`）：它是给采集侧
+  （`dfc/services/system/control_log.py`）读的，**不进** JSON / 文本输出，所以既有的
+  字段集与行格式一个都没变。绑定用 `bind_trace()`；请求入口要把它绑上，否则页面上
+  这一列仍是空的。
 
 env 一律在调用时读取而不是模块导入时固化，测试与运维临时改环境变量都能生效。
 """
 
 from __future__ import annotations
 
+import contextvars
 import json
 import logging
 import logging.handlers
@@ -29,9 +34,10 @@ import os
 import re
 import sys
 import time
+from contextlib import contextmanager
 from datetime import datetime
 from pathlib import Path
-from typing import Any, Mapping
+from typing import Any, Iterator, Mapping
 
 from dfc import config
 
@@ -61,6 +67,94 @@ LEGACY_ENCODING_PROBE_BYTES = 256 * 1024
 FORMATS = ("json", "text")
 #: 脱敏后的占位符
 REDACTED = "***"
+
+
+# --- trace_id 传递 -----------------------------------------------------------
+#
+# 为什么要有这一节：`dfc/services/system/control_log.py:220` 采集日志时读
+# `getattr(record, "trace_id", None)`，但全库没有任何注入点，于是「系统状态 › 运行
+# 日志」的 trace_id 列恒为空。注入点只能放在日志出口这一处：API / CLI / 各常驻进程
+# 的 handler 都由本模块装配，放这里才可能一次覆盖干净。
+#
+# 用 `ContextVar` 而不是 threading.local：一次请求的日志可能跨越 `await`，甚至被
+# 丢进后台任务，线程局部变量在协程切线程时会串味；contextvar 随上下文复制，异步
+# 任务与线程天然隔离（新任务继承创建时的快照，之后各写各的）。
+#
+# 只在 formatter 里补是不够的：采集 handler 自带 `_build()`、不经过 formatter，读的
+# 是记录对象本身，所以还包了一层 `Logger.makeRecord`（见 `install_trace_factory`）。
+
+#: 当前执行上下文的 trace_id；空串表示未知（不是 None，免得下游要么 None 要么 ""）
+current_trace_id: contextvars.ContextVar[str] = contextvars.ContextVar(
+    "dfc_trace_id", default=""
+)
+
+
+def set_trace_id(trace_id: Any) -> contextvars.Token[str]:
+    """把 `trace_id` 绑到当前上下文，返回交给 `reset_trace_id` 的 token。
+
+    `None` / 空串绑定成空串：调用方常从请求头或 DB 行里取，值可能是 `None`。
+    """
+    return current_trace_id.set("" if trace_id is None else str(trace_id).strip())
+
+
+def reset_trace_id(token: contextvars.Token[str]) -> None:
+    """撤销一次 `set_trace_id`，恢复到绑定前的值（可重复嵌套）。"""
+    current_trace_id.reset(token)
+
+
+@contextmanager
+def bind_trace(trace_id: Any) -> Iterator[str]:
+    """`with bind_trace(trace_id):` —— 块内所有日志自动带上该 trace_id。
+
+    退出时恢复进入前的值（而不是清空），所以「外层请求 ── 内层子任务」的嵌套绑定
+    不会互相擦除。yield 出去的是最终生效的字符串，方便调用方回填响应头。
+    """
+    token = set_trace_id(trace_id)
+    try:
+        yield current_trace_id.get()
+    finally:
+        reset_trace_id(token)
+
+
+def apply_trace(record: logging.LogRecord) -> str:
+    """把当前上下文的 trace_id 写进日志记录，返回最终值。
+
+    显式 `extra={"trace_id": ...}` 优先（调用方最清楚这条日志属于哪次请求）；上下文
+    里有值才覆盖；两者都没有就是空串。`control_log` 采集时读的就是这个属性。
+    """
+    trace_id = current_trace_id.get() or getattr(record, "trace_id", "") or ""
+    record.trace_id = trace_id
+    return trace_id
+
+
+def install_trace_factory() -> None:
+    """让**每条**日志记录在创建时就带上 `trace_id` 属性。
+
+    挂在 `Logger.makeRecord` 上而不是 `logging.setLogRecordFactory(...)`：后者在
+    `extra` 之前执行，3.13 的 `makeRecord` 见到「键已在记录属性里」会直接抛
+    `KeyError: Attempt to overwrite 'trace_id' in LogRecord`——先写属性就把调用方
+    传 `extra={"trace_id": ...}` 的能力弄坏了。`makeRecord` 是 `extra` 之后、任何
+    handler/filter 之前的必经点，包在这里既早于采集，又不会和显式值冲突。
+
+    幂等：重复调用（或本模块被 reload）不会叠加包装。
+    """
+    maker = logging.Logger.makeRecord
+    if getattr(maker, "_dfc_trace_factory", False):
+        return
+
+    def _makeRecord(self: logging.Logger, *args: Any, **kwargs: Any) -> logging.LogRecord:
+        record = maker(self, *args, **kwargs)
+        # 已有显式值就不覆盖（`extra={"trace_id": ...}` 走的就是这条路）
+        if not getattr(record, "trace_id", ""):
+            record.trace_id = current_trace_id.get()
+        return record
+
+    setattr(_makeRecord, "_dfc_trace_factory", True)
+    logging.Logger.makeRecord = _makeRecord  # type: ignore[method-assign]
+
+
+# 导入即装配：logging 配置之前就可能有人打日志（进程启动早期的失败最需要 trace_id）
+install_trace_factory()
 
 
 def _env(name: str) -> str:
@@ -197,6 +291,7 @@ class JsonLogFormatter(logging.Formatter):
         self._identity = payload
 
     def format(self, record: logging.LogRecord) -> str:
+        apply_trace(record)
         message = redact(record.getMessage())
         payload: dict[str, Any] = {
             "ts": _timestamp(record.created),
@@ -231,6 +326,7 @@ class TextLogFormatter(logging.Formatter):
         self._identity = payload
 
     def format(self, record: logging.LogRecord) -> str:
+        apply_trace(record)
         identity = "".join(f" {key}={value}" for key, value in self._identity.items())
         line = (
             f"{_timestamp(record.created)} {record.levelname} {record.name}"

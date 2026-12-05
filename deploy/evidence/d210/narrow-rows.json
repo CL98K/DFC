@@ -1,0 +1,11 @@
+{
+  "rows": 3400000,
+  "payload_bytes": 88326476,
+  "sha256": "a4c68742f66e08495c2a47202a46511f6c5010d10b36c8831525f8b28a3f3270",
+  "old_cumulative_nodes": 20000000,
+  "cumulative_nodes": 23800000,
+  "materialize_s": 183.821,
+  "peak_bytes": 4240228,
+  "artifact_bytes": 234469238,
+  "sample_rows": 5
+}

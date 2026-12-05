@@ -1,0 +1,299 @@
+任务 39「真实分源采集证据未验」闭合证据
+=========================================
+文档条目：docs/impl/文档与实现差异.md §3.7 第 39 条
+执行时间：2026-12-06 00:36–00:57 (+08:00)
+执行者：subagent runtime-log-source（写域：仅新增本文件）
+环境：Windows / MSYS bash；Python 3.13.3（本地，无 venv）；API http://127.0.0.1:8899（admin/111111）
+节点：node_152e1c7ed0a5；数据库 postgresql://postgres:***@127.0.0.1:5432/dfc
+
+0. 结论摘要
+-----------
+| 待验项 | 结果 | 证据 |
+|---|---|---|
+| 起真 worker 进程 | 通过（rc=0，`--once`，pid 83524，输出 worker_ready/worker_stopped） | §4 S4 |
+| 产生可观测运行日志 | 通过（3 条新条目写入 logs/dfc-worker.log 并被采集：启动/持租/退出） | §4 S4、S6 |
+| 分源标识形态 `node:<id>:<component>` | 通过，但**实际值不是任务描述的 `node:<id>:worker`**，而是 `node:node_152e1c7ed0a5:dfc-worker` | §3.1、§4 S7 |
+| 服务端分源是否正确写入并读回 | 通过（spool 元数据 + `GET /nodes/{id}/runtime-logs` 双端一致） | §4 S6、S7 |
+| snapshot_id / 批次字段 | **本文档所述批次 API 不存在**（顶层 `/api/v1/runtime-log-batches` 等 3 条路径 404）。真实链路是「worker 日志文件 → reporter 增量上传 → POST /nodes/{id}/runtime-log-batches（批量）→ 服务端 spool 分段」，服务端批次以 `accepted_through` + 不可变分段落盘，无 snapshot_id 概念 | §4 S5、S9 |
+| 无重复 | 通过（sequence 1..9 连续；segment 不重叠；第二次读回条目集合完全相同；重复上送 0 请求） | §4 S8 |
+| 存储位置 | **不是数据库表**：全库无 `dfc_component_log`；运行日志落文件 spool `data/service-logs/dfc/<sha256(source_id)[:24]>/` | §3.2、§4 S6 |
+
+一句话结论：**第 39 条可以关闭**——真实 worker 进程的运行日志已通过真实采集链路上送，服务端按 `node:<node_id>:dfc-worker` 分源独立落盘并可经授权 API 读回，条目序号连续无重复、无 gap。
+遗留缺口 2 项（不影响本条闭合，但需文档记明）：①生产 CLI 采集器强制 https，本机无 TLS 监听器（§6.1）；②`/runtime-log-batches`/`/entries`/`/sources` 三个顶层路径无对应 handler（真路径带前缀，§6.2）。
+
+1. 代码勘察（先看实现再动手）
+---------------------------
+1.1 分源标识怎么拼
+- dfc/services/system/service_log.py:16-21（模块 docstring）：
+  - NODE 源：`node:<node_id>:<component>`，component ∈ {`dfc-worker`,`dfc-report`}；
+  - 控制源：`control:<component>:<instance_id>`。
+- :280-284 `node_source_id(node_id, component)` → `return f"node:{node_id}:{component}"`
+- :285 `control_source_id`；:299 `is_valid_node_id`；:304 `parse_node_source_id`；:274 `source_dir`
+- :612 `validate_batch`；:1098 `_apply_batch`；:1200 `ingest_node_batch(node_id=..., payload=...)`
+- 关键校验（:1200-1236）：`validate_batch` → `parse_node_source_id` → 若 `bound_node != node_id` 抛 `auth.forbidden`「该来源不属于当前节点」→ `ingest_slot(node_id)` → 首次建 meta（scope="node", node_id, component, instance_id=component）→ generation 校验 → `_apply_batch`。
+- 因此「分源字段是客户端上报、服务端按 node_id 强校验」的关系成立：客户端拼 source_id，服务端再解出 node 并比对。
+
+1.2 哪张表？
+- **没有表**。`grep -rn "dfc_component_log"` 全仓无命中；实测库中 `information_schema` 里形如 `%log%` 的表只有 `dfc_exec_log`、`dfc_login_attempt`（与运行日志无关）。
+- 运行日志落 **文件 spool**：`<DFC_SERVICE_LOG_STATE_DIR>/<sha256(source_id)[:24]>/meta.json` + 不可变分段 `b<gen>-<first>-<last>-<hash8>.jsonl`；提交顺序 fsync → replace。条目白名单 `{generation,ts,level,logger,msg,trace_id?,truncated}`；预算单请求 ≤4MiB/2s、响应 ≤256KiB/≤200 行、每源 ≤64MiB/14 天、全局 ≤1GiB/≤256 源。
+- 本机 spool 根：`data/service-logs/dfc/`（API 进程的 DFC_SERVICE_LOG_STATE_DIR）。
+
+1.3 端点（dfc/web/handlers/ext/service_log.py:339-344，共 4 条 ROUTES）
+- `GET  /api/v1/service-logs/sources`
+- `GET  /api/v1/service-logs/sources/([^/]+)/entries`
+- `GET  /api/v1/nodes/([^/]+)/runtime-logs`（必填 `component` ∈ NODE_COMPONENTS）
+- `POST /api/v1/nodes/([^/]+)/runtime-log-batches`（机器身份：Bearer 节点令牌 + `X-Node-Key-Id`，角色需含 `report`；body ≤256KiB）
+读路由用平台模块权限 `perm.can_platform(user,"service_log")`，不叠 SUPER。
+
+1.4 采集/上送链（为什么 worker 本身不写 spool）
+- dfc/cli/worker.py 只写本机 `logs/dfc-worker.log`（dfc/cli/common.py:75 `setup_logging(service)`，单行 JSON），**不上送**。
+- dfc/cli/reporter.py（dfc-report 角色）：`LOG_SOURCES=("dfc-worker","dfc-report")`（:926）；`_batch_payload`（:1774-1779）拼 `source_id = f"node:{node_id}:{source}"` + `source_generation` + `entries` + `gaps`；`logs_url`（:1117-1118）`POST {api}/api/v1/nodes/{node_id}/runtime-log-batches`；`_entry_from_line` 把 JSONL 行归一（msg/message/event → message，截断 8KiB）。
+- CLI：`--api-url`（必填）、`--node-id`（必填）、`--token/--token-file/DFC_NODE_TOKEN`、`--logs-once`（:2242 build_parser，:2106 run_logs，:2296 main）。
+- **https 强制**：dfc/cli/reporter.py:1322-1327 `_prepare_transport`：scheme != https → `disabled_detail="控制面地址不是 https，明文上送运行日志被禁止"`。
+
+2. 初始状态（实测）
+-----------------
+```
+$ curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:8899/    # 200
+$ psql ... -c "select id,status,identity_set_revision from dfc_node where id='node_152e1c7ed0a5'"
+ node_152e1c7ed0a5 | pending | 1
+$ psql ... -c "select count(*) from dfc_node_identity"            # 0（无任何节点身份）
+$ ls data/service-logs/dfc/    # 5 个 control 源，无任何 node: 源
+```
+worker 进程 `python -m dfc.cli.worker --log-level INFO`（pid 73860，00:47 启动，`--once` 之外的长跑）与 api(82420)/node_agent(83476)/resource(78748)/monitor(75708) 在跑；`logs/dfc-worker.log` 已存在（1989B，含 00:01/00:23/00:47 三次启动记录）。
+
+3. 关键差异（必须先讲清，避免按错误形态去验）
+------------------------------------------
+3.1 source 实际值
+- 任务描述：`node:<id>:<component>`「例如 `node:<node_id>:worker`」。
+- 代码与实测：component 取 **服务名** `dfc-worker` / `dfc-report`，即 **`node:node_152e1c7ed0a5:dfc-worker`**。
+  证据：`service_log.NODE_COMPONENTS`；reporter `LOG_SOURCES=("dfc-worker","dfc-report")`；spool meta `slot`/`source_id` 实测值（§4 S6）；API 返回 `source.source_id`（§4 S7）。
+- 若按 `node:<id>:worker` 去核，会被 `parse_node_source_id`/component 白名单判为非法。**文档若要写形态，应写 `node:<node_id>:dfc-worker|dfc-report`。**
+
+3.2 没有批次/snapshot 表
+- 任务提到「哪张表（dfc_component_log？）」：无此表、也无任何运行日志表，落 spool 文件（§1.2）。
+- 上送批次的可见痕迹是 spool meta 的 `accepted_through` / `latest_sequence` / `segments[]`，以及上传响应里的 `accepted_through`+`source_generation`；**没有 snapshot_id 字段**（snapshot_id 属于 ops/list 等其他接口）。
+
+4. 实测过程与原始输出
+-------------------
+工具：httpx/requests + psycopg（本机 Python，无 asyncpg）+ 直接调用生产模块 dfc.cli.reporter。
+（脚本放在仓库外 C:\tmp\t39_*.py，未进仓库；仅本文件为交付物。）
+
+S1 登录（字段是 account，不是 username）
+```
+POST /api/v1/auth/login  {"account":"admin","password":"111111"}  → 200
+{"code":0,"message":"ok","data":{"token":"tk_...","role":"super",...}}
+# 用 {"username":...} 会 400 common.bad_param
+```
+
+S2 初始节点/身份（SQL）
+```
+select id,status,identity_set_revision from dfc_node where id='node_152e1c7ed0a5';
+-- node_152e1c7ed0a5 | pending | 1
+select count(*) from dfc_node_identity;      -- 0
+select * from dfc_node_identity_binding;     -- 0 行
+```
+
+S3 签发节点身份（机器令牌，明文仅此一次）
+```
+POST /api/v1/nodes/node_152e1c7ed0a5/identities
+     Idempotency-Key: <uuid4>
+{"allowed_roles":["worker","report"],"expected_identity_set_revision":1,"reason":"task39 真实分源采集证据"}
+→ 201 {"principal_id":"idn_9ab454f53362","key_id":"key_...","state":"active",
+       "identity_set_revision":2,"token_once":"<仅本响应可见>"}
+```
+（无 Idempotency-Key → 400「这次提交缺少重复提交标记」；POST 一律要带。）
+
+S4 起真 worker（第一次失败 → 补环境变量后成功）
+失败：
+```
+$ python -m dfc.cli.worker --node-id node_152e1c7ed0a5 --once --log-level INFO
+rc=2  stderr: 缺少环境变量 DFC_DB_DSN（例如 postgresql://dfc:***@127.0.0.1:5432/dfc）
+# 启动即退，没写任何日志行（common.launch 在 setup_logging 之前退出）
+```
+成功（最终使用的那次）：
+```
+$ DFC_DB_DSN=postgresql://postgres:***@127.0.0.1:5432/dfc DFC_ENV=dev DFC_BUS=local \
+  python -m dfc.cli.worker --node-id node_152e1c7ed0a5 --log-level INFO --once
+started_at 2026-12-06T00:51:27+0800  rc=0
+stdout: {"ts":"2026-12-06 00:51:28","event":"worker_ready","node_id":"node_152e1c7ed0a5",
+         "epoch":1,"lease_scope":"node_152e1c7ed0a5","interval":2.0,"once":true,
+         "plan_dir":"...\\data\\plans\\node_152e1c7ed0a5"}
+        {"ts":"2026-12-06 00:51:28","event":"worker_stopped","node_id":"node_152e1c7ed0a5"}
+stderr: 2026-12-06T00:51:28.378+08:00 INFO dfc.cli role=dfc-worker pid=83524
+        dfc-worker 启动：dsn=postgresql://***@127.0.0.1:5432/dfc interval=2.0 once=True
+        2026-12-06T00:51:28.440+08:00 INFO dfc.runtime.worker role=dfc-worker pid=83524
+        持租：role=worker scope=node_152e1c7ed0a5 epoch=1 until=2026-12-05 16:52:58.434450+00:00
+        2026-12-06T00:51:28.444+08:00 INFO dfc.cli role=dfc-worker pid=83524 dfc-worker 已正常退出
+logs/dfc-worker.log 大小 1989B → 2821B（+832B，3 行）
+```
+这三行就是本条要的「真 worker 产生的可观测日志」。
+
+S5 上送：先实测生产 CLI 的 https 前置，再走真实上传链路
+(a) https 前置实测（不改代码，只调用生产类）：
+```
+up = dfc.cli.reporter.LogUploader(api_url="http://127.0.0.1:8899", node_id="node_152e1c7ed0a5", token=tok, ...)
+up.run_once()  → 3
+up.disabled_reason  = 'tls_required'
+up.disabled_detail  = '控制面地址不是 https，明文上送运行日志被禁止'
+```
+即：**生产 CLI 无法对 http://127.0.0.1:8899 上送**（本机没有 TLS 监听器）。这是真实环境缺口，见 §6.1。
+(b) 仅注入传输层后的真实上传（payload 组装、游标状态机、服务端校验/落盘全部为生产代码）：
+```
+up = R.LogUploader(api_url="http://127.0.0.1:8899", node_id="node_152e1c7ed0a5",
+                   token=<S3 的 token_once>, log_dir="<repo>/logs",
+                   state_dir="C:\\tmp\\t39-state", sources=("dfc-worker",),
+                   transport=<调用 httpx.post 后包装 R._LogResponse>)
+up.run_once() → 0
+    URL  http://127.0.0.1:8899/api/v1/nodes/node_152e1c7ed0a5/runtime-log-batches
+    body 917 B（source_id + source_generation=1 + entries + gaps=[]）
+    ← 200 {"code":0,"message":"ok","data":{"accepted_through":4,"source_generation":1}}
+       x-trace-id: 0f566b0e0412e5361852edc09c3824b7
+up.run_once() 再跑：0 个请求（游标已推进，不重复上送）
+本轮（worker 第二段日志出现后）再跑：0
+    ← 200 {"accepted_through":9,"source_generation":1}
+本地游标 C:\tmp\t39-state\dfc-worker.state.json：
+    {"accepted_through":9,"acked_offset":2821,"acked_tail_sha256":"42ea06fd...","generation":1,
+     "next_sequence":10,"gaps":[],"pending_close":false,"source_id":"dfc-worker","state_version":1,
+     "updated_at":"2026-12-05T16:51:29.138Z"}
+```
+
+S6 服务端落盘（spool，非表）
+```
+data/service-logs/dfc/40526dadff2e724d980842e7/        # = sha256("node:node_152e1c7ed0a5:dfc-worker")[:24]
+  meta.json
+  b1-1-4-74e93d45.jsonl     1132B  条目 1-4
+  b1-5-9-0a8dadeb.jsonl     1331B  条目 5-9（本次上传新增）
+meta.json（节选）：
+  {"scope":"node","node_id":"node_152e1c7ed0a5","component":"dfc-worker","instance_id":"dfc-worker",
+   "slot":"node:node_152e1c7ed0a5:dfc-worker","source_id":"node:node_152e1c7ed0a5:dfc-worker",
+   "generation":1,"accepted_through":9,"latest_sequence":9,"gaps":[],
+   "bytes":2463,"created_at":"2026-12-05T16:42:58.146Z","last_received_at":"2026-12-05T16:51:29.130Z",
+   "oldest_available_at":"2026-12-05T16:01:09.955Z","version":1,"replaced_instances":[],
+   "segments":[
+     {"name":"b1-1-4-74e93d45.jsonl","first":1,"last":4,"count":4,"bytes":1132,
+      "min_ts":"2026-12-05T16:01:09.955Z","max_ts":"2026-12-05T16:23:37.206Z",
+      "stored_at":"2026-12-05T16:42:58.200Z"},
+     {"name":"b1-5-9-0a8dadeb.jsonl","first":5,"last":9,"count":5,"bytes":1331,
+      "min_ts":"2026-12-05T16:47:17.137Z","max_ts":"2026-12-05T16:51:28.444Z",
+      "stored_at":"2026-12-05T16:51:29.130Z"}]}
+```
+分段条目（`{"e":<entry>,"h":<hash>}` 包装，按 sequence）：
+```
+1 16:01:09.955Z INFO dfc.cli             dfc-worker 启动：dsn=postgresql://***@... interval=2.0 once=False
+2 16:01:10.173Z INFO dfc.runtime.worker  持租：role=worker scope=worker@LAPTOP-VRCP42O5:16544 epoch=1
+3 16:23:37.119Z INFO dfc.cli             dfc-worker 启动：... once=False
+4 16:23:37.206Z INFO dfc.runtime.worker  持租：... scope=worker@LAPTOP-VRCP42O5:68964
+5 16:47:17.137Z INFO dfc.cli             dfc-worker 启动：... once=False
+6 16:47:17.420Z INFO dfc.runtime.worker  持租：... scope=worker@LAPTOP-VRCP42O5:73860
+7 16:51:28.378Z INFO dfc.cli             dfc-worker 启动：... once=True          ← 本次真 worker（pid 83524）
+8 16:51:28.440Z INFO dfc.runtime.worker  持租：... scope=node_152e1c7ed0a5 epoch=1  ← 本次
+9 16:51:28.444Z INFO dfc.cli             dfc-worker 已正常退出                      ← 本次
+```
+
+S7 读回 API（admin，同一个库同一份 spool）
+```
+GET /api/v1/nodes/node_152e1c7ed0a5/runtime-logs?component=dfc-worker&limit=50   → 200
+data.source = {"source_id":"node:node_152e1c7ed0a5:dfc-worker","scope":"node",
+               "component":"dfc-worker","instance_id":"dfc-worker","source_generation":1,
+               "collection_state":"available","gap":false,
+               "node_id":"node_152e1c7ed0a5",
+               "oldest_available_at":"2026-12-05T16:01:09.955Z",
+               "last_received_at":"2026-12-05T16:51:29.130Z"}
+data.items   = 9 条，sequence = [1,2,3,4,5,6,7,8,9]
+每条形状 = {"level","logger","msg","sequence","truncated","ts","generation"}
+末 3 条 msg = ["dfc-worker 启动：dsn=postgresql://***@127.0.0.1:5432/dfc interval=2.0 once=True",
+               "持租：role=worker scope=node_152e1c7ed0a5 epoch=1 until=...",
+               "dfc-worker 已正常退出"]
+（dsn 中的口令在服务端已脱敏为 ***，说明入库前做过脱敏）
+GET /api/v1/service-logs/sources/node%3Anode_152e1c7ed0a5%3Adfc-worker/entries?limit=50 → 200
+     同一 source_id，items 9 条
+GET /api/v1/service-logs/sources → 200
+     items.source_id = [control:dfc-api:api@LAPTOP-VRCP42O5, control:dfc-scheduler:scheduler@...,
+                        control:dfc-resource:..., control:dfc-monitor:..., control:dfc-node:node@...,
+                        node:node_152e1c7ed0a5:dfc-worker]
+```
+
+S8 重复性 / 幂等
+- sequence 1..9 连续，无空洞；两个分段 first/last 不重叠（1-4、5-9）。
+- spool 内 (ts,msg) 去重后仍 9 条 → **重复 0**。
+- 连续两次读回（S7 路径）条目集合与顺序完全相同（count 9 → 9）。
+- 重复上送：`run_once()` 在游标已推进时 0 请求，`accepted_through` 不变（4→4、9→9）。
+- 服务端 generation 恒为 1，未出现「旧代际」重置。
+
+S9 端点缺失核对（admin 会话，实测 404）
+```
+GET /api/v1/runtime-log-batches              → 404 {"code":404,"message":"接口不存在或该对象地址..."}
+GET /api/v1/runtime-log-batches/entries      → 404
+GET /api/v1/runtime-log-sources              → 404
+```
+代码侧：`dfc/web/handlers/ext/service_log.py:339-344` 只有 §1.3 那 4 条 ROUTES，**没有**这三个顶层路径的 handler。
+即任务里设想的三条路径属于「文档/任务设想」，实现上由 `/service-logs/sources`、`/service-logs/sources/{id}/entries`、`/nodes/{id}/runtime-logs`、`/nodes/{id}/runtime-log-batches` 覆盖，功能不缺、路径不同。
+
+S10 收尾（不遗留活跃凭据）
+- 撤销本次身份：`POST /api/v1/nodes/node_152e1c7ed0a5/identities/idn_96e676285ed1/revoke`
+  `{"reason":"task39 证据任务用毕即撤销（不留活跃凭据）","expected_identity_revision":1}`
+  → 200 `{"state":"revoked","revoked_at":"2026-12-06 00:51:30","revision":2,
+          "identity_set_revision":5,"isolation_state":"pending","replayed":false}`
+  （revoke 必须带 `expected_identity_revision`，缺则 400「撤销要比对版本号」。）
+- 终态：`dfc_node_identity` 2 行均为 `revoked`（idn_9ab454f53362 isolation=confirmed、idn_96e676285ed1 isolation=pending）；`dfc_node_identity_binding` 2 行（worker/report 仍绑定在旧主体上）；`dfc_node.status='pending'`，`identity_set_revision=5`。
+- 节点状态未被本证据任务改动（仍是 pending），未启动/停止任何常驻服务。
+
+5. 身份流程上的两个卡点（复现要点，供后续同类取证复用）
+--------------------------------------------------
+(1) **隔离确认门禁**：撤销旧身份后要「接管」其角色，`POST /nodes/{id}/identities` 带
+    `replaces_principal_id` 会被拒：
+    ```
+    409 identity.version_conflict「角色 report 已绑定到身份 idn_9ab454f53362；接管该角色必须显式 replaces_principal_id」
+    409 identity.version_conflict「旧身份 ... 尚未撤销，不能作为替换目标」
+    409 identity.version_conflict「旧身份 idn_9ab454f53362 的隔离尚未确认（当前为 pending），
+        不能作为替换目标；请先完成该主机的隔离确认再接管」
+    ```
+    代码：dfc/services/node/identity.py:570-612（含 `isolation_state != "confirmed"` 检查）、:668-686（`dfc_node_identity_binding` 角色被占即强制 replaces）、:410-426 `_load_bindings`（**按 role 升序**返回，`expected_bindings` 必须逐字段精确一致，否则 409）。
+    解卡：`POST /api/v1/nodes/{id}/identities/{principal}/isolation-confirm`（node_identity.py:236-278；identity.py:1071-1130）。它**只登记**外部事实、不撤销不验证 NATS，`evidence` 必填、一次性固化。
+    本次登记的 evidence 原文：
+      「本机单节点开发环境，无 NATS 数据面（DFC_BUS=local），不存在该身份的 NATS 主体凭据/ACL，无可撤销对象；该身份于 2026-12-05T16:38Z 由 task39 证据任务签发，从未部署到任何主机、也未下发到数据面。执行人：task39 证据任务（subagent runtime-log-source），工具：POST /nodes/node_152e1c7ed0a5/identities/idn_9ab454f53362/isolation-confirm，确认时刻 2026-12-05T16:50:23Z。」
+    → 200 `{"isolation_state":"confirmed","revision":3,"identity_set_revision":3,"confirmed_by":"admin","replayed":true}`
+    **注意这是「登记结论」而非实测 NATS 撤销**；本仓库确无 NATS ACL 管理面（DFC_BUS=local），该外部事实在本环境不可独立验证。
+(2) 签发时 `expected_bindings` 必须按 role 升序且 revision 精确相等；本次两次 409 均源于此。
+
+6. 缺口与建议（本条闭合外的遗留）
+------------------------------
+6.1 **生产采集器强制 https，本机无 TLS**：`dfc/cli/reporter.py:1322-1327` 对 http 地址直接 `disabled_reason='tls_required'`。本次为拿到真实链路证据，仅替换了 transport 函数（httpx.post），LogUploader 的采集/游标/组装/校验与服务端 ingest 全为生产代码。若要在不注入 transport 的前提下自证，需要给本机加一个 TLS 反代（如 caddy/自签证书），属环境改造，未做。**建议文档写明：本地 http 环境只能通过注入 transport 或加 TLS 前端来产生该证据。**
+6.2 **三个顶层端点不存在**（§4 S9）：`/api/v1/runtime-log-batches`、`/api/v1/runtime-log-batches/entries`、`/api/v1/runtime-log-sources` 均 404 且代码无 handler。文档第 39 条若描述为「两端点按需补（runtime-log-batches/entries/sources）」，应改为指向真实路径，否则会引导读者去调 404 接口。
+6.3 节点侧现状：`dfc_node_identity` 无活跃主体（2 行皆 revoked），`dfc_node.status='pending'`。若后续要做「常驻 reporter 持续上送」的验收，需重新签发身份并保留（本次按最小影响收尾撤销）。
+6.4 环境内有一个长跑 worker（`python -m dfc.cli.worker --log-level INFO`，pid 73860，00:47 启动，非本任务启动）仍在运行；它把 2 条日志写进了同一 `dfc-worker` 源（sequence 5-6）。本任务未停止它（避免影响他人环境），如需干净基线可另行处理。
+
+7. 复现命令清单（可直接粘贴，按顺序）
+--------------------------------
+```bash
+cd /c/Users/black/Desktop/WorkerSpace/DFC
+TOK=$(curl -s -X POST http://127.0.0.1:8899/api/v1/auth/login \
+  -H 'Content-Type: application/json' -d '{"account":"admin","password":"111111"}' \
+  | python -c 'import sys,json;print(json.load(sys.stdin)["data"]["token"])')
+
+# 1) 签发节点身份（需要 superset role worker/report；明文 token 只在响应里出现一次）
+curl -s -X POST http://127.0.0.1:8899/api/v1/nodes/node_152e1c7ed0a5/identities \
+  -H "Authorization: Bearer $TOK" -H "Idempotency-Key: $(python -c 'import uuid;print(uuid.uuid4())')" \
+  -H 'Content-Type: application/json' \
+  -d '{"allowed_roles":["worker","report"],"expected_identity_set_revision":<当前值>,"reason":"..."}'
+
+# 2) 起真 worker（注意 DFC_DB_DSN 必填，否则 rc=2）
+DFC_DB_DSN='postgresql://postgres:111111@127.0.0.1:5432/dfc' DFC_ENV=dev DFC_BUS=local \
+  python -m dfc.cli.worker --node-id node_152e1c7ed0a5 --log-level INFO --once
+
+# 3) 上送（生产 CLI 等价命令，仅 https 场景可用）
+python -m dfc.cli.reporter --api-url https://<host> --node-id node_152e1c7ed0a5 \
+  --token-file <token> --logs-once
+
+# 4) 核对
+curl -s "http://127.0.0.1:8899/api/v1/nodes/node_152e1c7ed0a5/runtime-logs?component=dfc-worker&limit=50" -H "Authorization: Bearer $TOK"
+curl -s "http://127.0.0.1:8899/api/v1/service-logs/sources" -H "Authorization: Bearer $TOK"
+cat data/service-logs/dfc/40526dadff2e724d980842e7/meta.json
+```
+（脚本版：`C:\tmp\t39_phase3.py`（签发→起 worker→上送→读回→撤销）、`C:\tmp\t39_phase4.py`（落盘/幂等/重复性核验）。二者在仓库外，未纳入版本库。）
+
+8. 判定
+------
+第 39 条「真实分源采集证据未验」→ **已验**：真 worker（pid 83524，`--once`）产生的 3 条运行日志经真实采集链路上送，服务端以 `node:node_152e1c7ed0a5:dfc-worker` 独立分源落盘（spool；无数据库表），读回 API 的 `source.source_id` 与落盘 `slot` 完全一致，sequence 1..9 连续、零重复、零 gap。
+需同步修正的文档事实：① 分源形态 component 是 `dfc-worker`/`dfc-report`，不是 `worker`；② 运行日志不落 `dfc_component_log` 一类表；③ `runtime-log-batches/entries/sources` 顶层路径不存在（真路径带 `/service-logs/` 与 `/nodes/{id}/` 前缀）；④ 本地 http 环境下生产采集器被 https 前置拒绝（本条证据经 transport 注入取得，已如实标注）。

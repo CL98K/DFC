@@ -19,13 +19,14 @@ from __future__ import annotations
 
 import importlib.util
 import json
-import shlex
 import shutil
 import subprocess
 import sys
 from pathlib import Path
 
 import pytest
+
+import shell_cli
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 BUNDLE_PATHS = (
@@ -475,10 +476,8 @@ def test_failed_and_unknown_attempts_are_traceable_without_secrets(budget, tmp_p
 # start.sh 的 shell 契约：停用与锁存都要能被调用方稳定判别
 # --------------------------------------------------------------------------- #
 def _cli(bundle_path: Path, root: Path, *args: str) -> subprocess.CompletedProcess[str]:
-    quoted = " ".join(
-        shlex.quote(item) for item in (sys.executable, str(bundle_path), "--root", str(root), *args)
-    )
-    return subprocess.run([BASH, "-c", quoted], capture_output=True, text=True, check=False)  # type: ignore[list-item]
+    # 解释器/工作目录按 bash 口径转换后调用（WSL bash 不认 C:\...），见 tests/shell_cli.py
+    return shell_cli.run_python_cli(BASH, sys.executable, bundle_path, *args, root=root)  # type: ignore[arg-type]
 
 
 @pytest.mark.skipif(BASH is None, reason="没有 bash，无法验 shell 退出码契约")

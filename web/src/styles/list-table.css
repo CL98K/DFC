@@ -72,7 +72,8 @@
   display: flex;
   flex-wrap: nowrap;
   align-items: center;
-  justify-content: flex-start;
+  /* 操作按钮统一贴右：所有列表页的操作列都用 align="right"，左侧不再留一段空白 */
+  justify-content: flex-end;
   gap: 10px;
   white-space: nowrap;
 }

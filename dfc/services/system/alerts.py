@@ -32,7 +32,7 @@ from __future__ import annotations
 import json
 import re
 import signal
-from datetime import datetime
+from datetime import datetime, timedelta
 from typing import Any
 
 from dfc.common.errors import ApiError, bad_param
@@ -1114,6 +1114,310 @@ async def list_page(
         counts=counts,
         scope_revision=await workspace.permission_revision(db),
     )
+
+
+# ---------------------------------------------------------------- 统计（趋势图）
+#
+# `GET /alerts/stats` 是告警页趋势图的数据源（`web/src/views/prod/Alerts.vue:624`）。
+# 三条硬约束决定了下面这些常量与写法：
+#
+# 1. **授权口径与列表完全一致**：先 `assert_alert_read`，再用同一份 `_visible_where`
+#    收窄，统计里不含任何调用者看不到的告警——`count(*)` 本身就是信息。
+# 2. **一次 SQL 出全部桶**：按 `date_trunc` 分组一趟拿回，「每条告警查一次」是 N+1，
+#    而这张表是全平台共用的大表。
+# 3. **桶必须连续**：趋势图按 `start` 画柱，缺桶会被前端拉平（两个不相邻的点连成
+#    一条线），所以空桶要在服务端补 0，不能让前端猜。
+
+#: 桶粒度闭集。`auto` 不是粒度，是「按跨度自己挑」（前端趋势图的默认值）。
+GRANULARITIES = ("hour", "day")
+#: `?granularity=` 的自动档；缺省也是它。
+GRANULARITY_AUTO = "auto"
+#: `auto` 的分界：跨度 ≤48h 出小时桶（最多 49 个点），否则出天桶。
+AUTO_HOUR_SPAN = timedelta(hours=48)
+#: 单次响应的桶数上限：超过就强制降到天粒度并置 `coarsened=true`
+MAX_STATS_BUCKETS = 400
+#: 缺省窗口：`from` 不传 = `to` 往前 24 小时；`to` 不传 = 请求时刻。
+DEFAULT_STATS_WINDOW = timedelta(hours=24)
+#: 粒度 → 桶步长（Asia/Shanghai 无夏令时，固定偏移，可以安全地用 `timedelta` 叠加）
+_STATS_STEP = {"hour": timedelta(hours=1), "day": timedelta(days=1)}
+#: 桶键的 SQL 表达式。**必须带 `AT TIME ZONE 'Asia/Shanghai'`**：控制面展示的一律是
+#: 上海墙钟（`docs/design/接口契约.md:404`），而 `dfc/store/pg.py` 把会话时区设成
+#: `timezone=UTC`；少了这个转换，`date_trunc('day', ts)` 会按 UTC 零点切桶，页面上的
+#: 「12-01 这一天」就整体偏 8 小时（与 `_time_bound` 的注释是同一个坑）。
+_STATS_BUCKET_SQL = "date_trunc('{unit}', ts AT TIME ZONE 'Asia/Shanghai')"
+
+
+def _granularity_value(value: Any) -> str:
+    """`?granularity=` 的唯一入口：空/`auto` → auto，`hour|day` 照收，其它 400。
+
+    这里不像 `?status=` 那样宽容忽略非法值：粒度决定横轴的单位，静默换成 auto 会
+    让调用方拿到一张和请求对不上的图，而它没有办法发现。
+    """
+    text = str(value or "").strip().lower()
+    if not text or text == GRANULARITY_AUTO:
+        return GRANULARITY_AUTO
+    if text in GRANULARITIES:
+        return text
+    raise bad_param("granularity", "粒度只能是 auto、hour 或 day")
+
+
+def _stats_window(date_from: Any, date_to: Any) -> tuple[datetime, datetime]:
+    """统计窗口：`to` 缺省取 `now`，`from` 缺省取 `to - 24h`；起止颠倒 400。
+
+    与列表不同，两个端点在这里都是**必有界**的：没有窗口就没有横轴，缺省给最近
+    24 小时（而不是「全量」），否则一个空查询会把这张大表扫两次（分组 + 计数）。
+    """
+    has_to = bool(str(date_to or "").strip())
+    end = _time_bound(date_to, "to") if has_to else timeutil.now()
+    start = (
+        _time_bound(date_from, "from")
+        if str(date_from or "").strip()
+        else end - DEFAULT_STATS_WINDOW
+    )
+    if start > end:
+        raise bad_param("from", "起始时间不能晚于结束时间")
+    return start, end
+
+
+def _bucket_start(moment: Any, granularity: str) -> datetime:
+    """把任意时刻对齐到桶边界（上海墙钟的整点 / 零点）。"""
+    local = timeutil.parse(moment)
+    if granularity == "hour":
+        return local.replace(minute=0, second=0, microsecond=0)
+    return local.replace(hour=0, minute=0, second=0, microsecond=0)
+
+
+def _bucket_starts(start: datetime, end: datetime, granularity: str) -> list[datetime]:
+    """生成**连续**桶起点：`date_trunc(from)` 起，逐 step 走到 `date_trunc(to)`。
+
+    末桶可能越过 `to`（例如 `to=2026-12-06 00:00:00` 时仍会有 `12-06` 这一天桶），
+    这是刻意的：只统计 `ts <= to` 的行，但桶本身按粒度边界对齐，横轴才不会出现半格。
+    """
+    step = _STATS_STEP[granularity]
+    cursor = _bucket_start(start, granularity)
+    last = _bucket_start(end, granularity)
+    starts: list[datetime] = []
+    while cursor <= last:
+        starts.append(cursor)
+        cursor += step
+    return starts
+
+
+def _stats_buckets(
+    requested: str, start: datetime, end: datetime
+) -> tuple[str, bool, list[datetime]]:
+    """定粒度并补齐桶起点，返回 `(granularity, coarsened, starts)`。
+
+    * `auto`：跨度 ≤48h 用 hour，否则 day。
+    * 显式 `hour`/`day`：先按给定粒度算桶数，>`MAX_STATS_BUCKETS` 且还能降就强制
+      降到 day 并把 `coarsened` 置真（前端据此在标题里标注「已降采样」）。
+    * 已经是最粗的 day 仍然超限：保留**最近** `MAX_STATS_BUCKETS` 个桶（趋势图
+      关心近期），同时把 `coarsened` 置真；被丢掉的旧桶必须让调用方看得见——
+      `from` 照旧回显入参窗口，而首个桶的 `start` 会晚于它，两者一起把「被裁过」
+      讲清楚，绝不假装数据完整。
+    """
+    if requested == GRANULARITY_AUTO:
+        unit = "hour" if (end - start) <= AUTO_HOUR_SPAN else "day"
+    else:
+        unit = requested
+    if unit not in _STATS_STEP:  # pragma: no cover - 闭集，防回归
+        raise bad_param("granularity", "粒度只能是 auto、hour 或 day")
+    starts = _bucket_starts(start, end, unit)
+    coarsened = False
+    if len(starts) > MAX_STATS_BUCKETS and unit != "day":
+        unit = "day"
+        coarsened = True
+        starts = _bucket_starts(start, end, unit)
+    if len(starts) > MAX_STATS_BUCKETS:
+        # 截断保留最近的一段：窗口越界的部分丢弃，但 `from` 会跟着改成生效起点
+        starts = starts[-MAX_STATS_BUCKETS:]
+        coarsened = True
+    return unit, coarsened, starts
+
+
+async def stats(
+    db,
+    *,
+    user: dict[str, Any] | None,
+    scope_filter: str | None = None,
+    workspace_id: str | None = None,
+    execution_id: str | None = None,
+    node_id: str | None = None,
+    date_from: str | None = None,
+    date_to: str | None = None,
+    granularity: str | None = None,
+) -> dict[str, Any]:
+    """`GET /alerts/stats`：可见集合内的时间桶 + 汇总（契约 §9.15 的列表同源授权）。
+
+    响应：
+
+    ```
+    {from,to,granularity,coarsened,
+     buckets:[{start,end,count,open,acknowledged,acked,active,resolved,
+              critical,warning,info}],
+     summary:{total,open,acknowledged,acked,active,resolved,critical,warning,info,
+              distinct_targets},
+     generated_at}
+    ```
+
+    * **`acked` 与 `acknowledged` 同值并存**：契约叫 `acknowledged`，列表 DTO 与
+      前端 KPI 叫 `acked`（`web/src/views/prod/Alerts.vue:167,205,503`），两个名字
+      都给，谁都不用改。
+    * **`distinct_targets`**：整窗 `count(DISTINCT target)`，由同一条 SQL 的
+      `GROUPING SETS ((), ...)` 空分组集那一行给出；逐桶 distinct 相加会重复计数。
+    * **`from`/`to` 原样回显入参**，只有缺省时才回生效窗口；窗口被截断
+      （见下条）时实际起点看 `buckets[0].start`。
+
+    * **授权**：`assert_alert_read` + `_visible_where`，与 `list_page` 同一份过滤，
+      平台/业务两半的可见集合逐字相同；`?scope=`/`?workspace_id=` 等归属筛选同样生效。
+    * **一次 SQL**：`SELECT date_trunc(...) AS b, count(*), count(*) FILTER (...)` 按
+      桶分组，`open = n - acknowledged`、`active = n - resolved` 在服务端算，
+      再按 `date_trunc` 的键把缺席的桶补 0。
+    * **`open`/`acknowledged` 与 `active`/`resolved` 正交**（D-094）：同一条告警可以
+      既是 `open` 又是 `active`，`total` 是去重后的事件数，不等于两个维度之和。
+    * **桶连续且有上限**：桶从 `from` 所在的整点/零点起逐格补齐，空桶计数全 0。
+      桶数不得超过 400：`hour` 超限先降 `day`（`coarsened=true`）；连 `day` 都超限
+      就只保留最近 400 天，`coarsened=true`，且 `buckets[0].start` 会晚于 `from`
+      ——窗口没被悄悄改动，被裁掉的部分由这两个信号明示。
+    * **`summary` 与桶同口径**：它就是所有桶的合计（跨整个窗口），所以
+      `sum(buckets[].count) == summary.total`，页面上的汇总卡与趋势图不会互相矛盾。
+    * 等级按 `severity_sql()` 归一后计数（存量中文 `严重/警告/提示` 也进对应桶），
+      与列表 `counts` 完全同口径；逐桶也给 `critical/warning/info` 三项，
+      `critical+warning+info == count`（`severity_sql()` 把未知等级归入 info），
+      趋势图的三色堆叠与图例据此绘制，不需要前端猜。
+    """
+    # 动作级授权先判（契约 §8 的「或」），再按归属收窄可见集合（D-203）——顺序同列表。
+    assert_alert_read(user)
+    where, params = await _visible_where(
+        db,
+        user,
+        scope_filter=scope_filter,
+        workspace_id=workspace_id,
+        execution_id=execution_id,
+        node_id=node_id,
+    )
+    start, end = _stats_window(date_from, date_to)
+    unit, coarsened, starts = _stats_buckets(
+        _granularity_value(granularity), start, end
+    )
+    # 超长范围被截断时以生效起点为准：正常路径 `starts[0] <= start`（桶按粒度下沉
+    # 对齐），取 max 保持入参边界精确；截断路径 `starts[0] > start`，于是查询与回显
+    # 都不会把已被丢掉的旧桶算进来。
+    start = max(start, starts[0])
+    where.append("ts >= %s::timestamptz")
+    params.append(start)
+    where.append("ts <= %s::timestamptz")
+    params.append(end)
+    severity = severity_sql()
+    bucket_sql = _STATS_BUCKET_SQL.format(unit=unit)
+    # 占位符按语句里的出现顺序绑定：SELECT 列表（`= ANY(%s)`）在 WHERE 之前。
+    # `GROUPING SETS` 一条语句出两样东西：按桶分组的行（趋势图）+ 空分组集 `()`
+    # 那一行（整窗去重目标数）。后者若改成「逐桶 count(distinct) 相加」会把同一
+    # 目标的多个桶重复计数，单独再发一条查询又违反「一次分组」。共扫一遍即可。
+    rows = await db.fetch_all(
+        "SELECT "
+        + bucket_sql
+        + " AS b, count(*) AS n,"
+        " count(*) FILTER (WHERE lower(status) = ANY(%s)) AS acked,"
+        " count(*) FILTER (WHERE lower(condition_state) = 'resolved') AS resolved,"
+        f" count(*) FILTER (WHERE {severity} = 'critical') AS critical,"
+        f" count(*) FILTER (WHERE {severity} = 'warning') AS warning,"
+        f" count(*) FILTER (WHERE {severity} = 'info') AS info,"
+        " count(DISTINCT target) AS targets,"
+        f" grouping({bucket_sql}) AS is_total"
+        " FROM dfc_alert"
+        " WHERE " + " AND ".join(where)
+        + f" GROUP BY GROUPING SETS (({bucket_sql}), ())"
+        " ORDER BY 1",
+        tuple([list(ACKED_VALUES), *params]),
+    )
+
+    step = _STATS_STEP[unit]
+    position = {moment: index for index, moment in enumerate(starts)}
+    empty = {
+        "count": 0,
+        "open": 0,
+        "acknowledged": 0,
+        "active": 0,
+        "resolved": 0,
+        "critical": 0,
+        "warning": 0,
+        "info": 0,
+    }
+    tally = [dict(empty) for _ in starts]
+    summary = {
+        "total": 0,
+        "open": 0,
+        "acknowledged": 0,
+        "active": 0,
+        "resolved": 0,
+        "critical": 0,
+        "warning": 0,
+        "info": 0,
+        "distinct_targets": 0,
+    }
+    for row in rows:
+        number = int(row["n"] or 0)
+        if int(row.get("is_total") or 0):
+            # 整窗那一行只取目标数；其它列已有逐桶合计，重复累加会翻倍。
+            summary["distinct_targets"] = int(row.get("targets") or 0)
+            continue
+        # 非 acked 的一律算 open（与 `_status_machine` 同口径，存量中文行也一致）
+        acknowledged = int(row.get("acked") or 0)
+        resolved_count = int(row.get("resolved") or 0)
+        opened = number - acknowledged
+        active = number - resolved_count
+        summary["total"] += number
+        summary["open"] += opened
+        summary["acknowledged"] += acknowledged
+        summary["active"] += active
+        summary["resolved"] += resolved_count
+        for level in SEVERITIES:
+            summary[level] += int(row.get(level) or 0)
+        index = position.get(_bucket_start(row["b"], unit))
+        if index is None:  # pragma: no cover - 桶已按粒度对齐，不该出现
+            continue
+        cell = tally[index]
+        cell["count"] += number
+        cell["open"] += opened
+        cell["acknowledged"] += acknowledged
+        cell["active"] += active
+        cell["resolved"] += resolved_count
+        # 逐桶等级分项：趋势图的三色堆叠与图例都从这里取，和 summary 同口径
+        for level in SEVERITIES:
+            cell[level] += int(row.get(level) or 0)
+
+    # 前端 `Alerts.vue` 的 KPI 与柱状图读的是 `acked`（列表 DTO 的叫法），契约写的
+    # 是 `acknowledged`：两个名字同值并存，谁都不用改。
+    summary["acked"] = summary["acknowledged"]
+
+    return {
+        # 入参给了就原样回显（调用方拿到自己传的窗口）；缺省才回生效值。窗口被截断
+        # 时 `from` 仍是入参值，实际起点看 `buckets[0].start`，`coarsened=true` 是
+        # 裁剪标记——不静默改用户传的窗口，也不假装桶从 `from` 开始。
+        "from": (date_from or "").strip() or timeutil.fmt(start),
+        "to": (date_to or "").strip() or timeutil.fmt(end),
+        "granularity": unit,
+        "coarsened": coarsened,
+        "buckets": [
+            {
+                "start": timeutil.fmt(moment),
+                "end": timeutil.fmt(moment + step),
+                "count": cell["count"],
+                "open": cell["open"],
+                "acknowledged": cell["acknowledged"],
+                "acked": cell["acknowledged"],
+                "active": cell["active"],
+                "resolved": cell["resolved"],
+                "critical": cell["critical"],
+                "warning": cell["warning"],
+                "info": cell["info"],
+            }
+            for moment, cell in zip(starts, tally)
+        ],
+        "summary": summary,
+        "generated_at": timeutil.fmt(),
+    }
 
 
 async def detail(db, *, user: dict[str, Any] | None, alert_id: str) -> dict[str, Any]:

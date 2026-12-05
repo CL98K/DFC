@@ -1707,3 +1707,121 @@ def process_snapshot_dto(
         "quality_reason": None if quality == "valid" else reason,
         "processes": processes,
     }
+
+
+async def update_node(
+    db: Any,
+    node_id: str,
+    *,
+    name: Any = None,
+    ip: Any = None,
+    os: Any = None,
+    arch: Any = None,
+    install_dir: Any = None,
+    ssh_port: Any = None,
+    actor: Any = None,
+) -> dict[str, Any]:
+    """人工修改节点基本信息（名称/地址/平台/架构/安装目录/SSH 端口）。
+
+    UI 期新增入口（用户 2026-12-06 要求操作列提供「编辑」）：只改登记事实，
+    **不碰**凭据（凭据仍只走 `PUT /nodes/{id}/credentials` 成对替换）、不碰状态、
+    不连目标机、不触发安装。字段校验与 `create_node` 同口径：`platform_value`
+    大小写归一，`_install_dir_value` 按最终 OS 做静态校验，`_port_value` 校验范围；
+    未传的字段保持原值。
+
+    写入在节点行锁内完成：名称/地址唯一性排除自身（撞名撞 IP → `node.exists`），
+    成功即 `control_revision + 1`（删除/配额等 CAS 的基线随之推进），并写一条
+    `node.update` 审计，`change_summary` 只记「改了哪些字段 + 修订前后」，
+    不含凭据、密文或地址以外的敏感事实。
+    """
+    clean_name = _text(name).strip()
+    if not clean_name:
+        raise bad_param("name", "节点名称不能为空")
+
+    async with _transaction(db) as conn:
+        row = await load_alive_node(conn, node_id, for_update=True)
+        clean_os = (
+            platform_value(os, OS_VALUES, "os", "操作系统必须是 windows 或 linux")
+            if os is not None
+            else _opt_text(row.get("os"))
+        )
+        clean_arch = (
+            platform_value(arch, ARCH_VALUES, "arch", "平台架构必须是 amd64 或 arm64")
+            if arch is not None
+            else _opt_text(row.get("arch"))
+        )
+        clean_install = _install_dir_value(
+            install_dir if install_dir is not None else row.get("install_dir"),
+            os_value=clean_os,
+        )
+        clean_port = (
+            _port_value(ssh_port) if ssh_port is not None else _int(row.get("ssh_port"))
+        )
+        clean_ip = _text(ip).strip() if ip is not None else _text(row.get("ip"))
+        if not clean_ip:
+            raise bad_param("ip", "节点地址不能为空")
+
+        duplicated = await _fetch_one(
+            conn,
+            "SELECT id FROM dfc_node"
+            " WHERE id <> %s AND (name = %s OR ip = %s) AND deleted_at IS NULL LIMIT 1",
+            (node_id, clean_name, clean_ip),
+        )
+        if duplicated is not None:
+            raise ApiError("node.exists", f"节点 {clean_name} 已存在（同名或同 IP）")
+
+        before_revision = _int(row.get("control_revision"))
+        cursor = await conn.execute(
+            "UPDATE dfc_node SET name = %s, ip = %s, os = %s, arch = %s,"
+            " install_dir = %s, ssh_port = %s, control_revision = control_revision + 1"
+            " WHERE id = %s AND deleted_at IS NULL"
+            " RETURNING control_revision",
+            (
+                clean_name,
+                clean_ip,
+                clean_os,
+                clean_arch,
+                clean_install,
+                clean_port,
+                node_id,
+            ),
+        )
+        updated = await cursor.fetchone()
+        if updated is None:
+            raise ApiError("node.not_found", f"节点 {node_id} 不存在")
+        revision = _int(updated.get("control_revision"), before_revision + 1)
+
+        changed = []
+        if clean_name != _text(row.get("name")):
+            changed.append("名称")
+        if clean_ip != _text(row.get("ip")):
+            changed.append("地址")
+        if clean_os != _opt_text(row.get("os")):
+            changed.append("操作系统")
+        if clean_arch != _opt_text(row.get("arch")):
+            changed.append("平台架构")
+        if clean_install != _text(row.get("install_dir")):
+            changed.append("安装目录")
+        if clean_port != _int(row.get("ssh_port")):
+            changed.append("SSH 端口")
+        account, actor_name, role, user_id = _actor_fields(actor)
+        await audit_service.record(
+            None,
+            conn=conn,
+            account=account,
+            name=actor_name,
+            role=role,
+            user_id=user_id,
+            action="编辑节点",
+            target=clean_name,
+            target_kind="node",
+            target_id=node_id,
+            before_revision=before_revision,
+            after_revision=revision,
+            change_summary={
+                "fields": changed,
+                "revision_before": before_revision,
+                "revision_after": revision,
+            },
+        )
+    return await get_node(db, node_id)

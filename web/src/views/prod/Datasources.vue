@@ -190,10 +190,15 @@
                   <span class="mono small nowrap">{{ row.last_probe || '—' }}</span>
                 </template>
               </el-table-column>
+              <el-table-column label="创建时间" width="170" class-name="col-secondary" header-class-name="col-secondary">
+                <template #default="{ row }">
+                  <span class="mono small nowrap">{{ fullTime(row.created_at) }}</span>
+                </template>
+              </el-table-column>
               <el-table-column v-if="hasRemark" label="备注" min-width="130" show-overflow-tooltip>
                 <template #default="{ row }">{{ row.remark || '—' }}</template>
               </el-table-column>
-              <el-table-column label="操作" width="166" align="right" fixed="right">
+              <el-table-column label="操作" width="188" align="right" fixed="right">
                 <template #default="{ row }">
                   <div class="row-actions">
                     <el-button
@@ -203,17 +208,15 @@
                       :loading="testingId === row.id"
                       @click="testConn(row)"
                     >测试</el-button>
-                    <el-button link size="small" :disabled="!canMaintain" @click="openEdit(row)">编辑</el-button>
-                    <el-button link size="small" @click="openDetail(row)">详情</el-button>
-                    <el-dropdown trigger="click" @command="(cmd) => onRowCommand(cmd, row)">
-                      <el-button link size="small">更多</el-button>
-                      <template #dropdown>
-                        <el-dropdown-menu>
-                          <el-dropdown-item command="move" :disabled="!workspaceId || !categoryOptions.length">移动</el-dropdown-item>
-                          <el-dropdown-item command="delete" :disabled="!canMaintain" divided class="is-danger">删除</el-dropdown-item>
-                        </el-dropdown-menu>
-                      </template>
-                    </el-dropdown>
+                    <el-button link size="small" type="primary" :disabled="!canMaintain" @click="openEdit(row)">编辑</el-button>
+                    <el-button link size="small" type="danger" :disabled="!canMaintain" @click="remove(row)">删除</el-button>
+                    <el-button
+                      link
+                      size="small"
+                      type="primary"
+                      :disabled="!workspaceId || !categoryOptions.length"
+                      @click="openMove(row)"
+                    >移动</el-button>
                   </div>
                 </template>
               </el-table-column>
@@ -742,10 +745,6 @@ function statusPillClass(status) {
 }
 
 /** 行内「更多」：把低频动作（移动、删除）收进菜单，操作列不再挤 5 个按钮 */
-function onRowCommand(command, row) {
-  if (command === 'move') openMove(row)
-  else if (command === 'delete') remove(row)
-}
 
 const moveVisible = ref(false)
 const moveSaving = ref(false)

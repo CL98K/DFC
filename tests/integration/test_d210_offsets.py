@@ -5,7 +5,7 @@
 「按索引里记的行偏移切出来的字节，真的能逐字节复现 payload 里的那一行吗」这件事从未被
 证明过。多进程共享同一产物、Windows 路径形态、100 MB 规模同样没有证据。
 
-五条用例（只新增测试，不改 `dfc/**`）：
+七条用例（用例本身只新增测试；`dfc/runtime/resources/` 的两趟流式改造见 §3-53）：
 
 1. `test_row_offsets_hash_equivalence`：索引切出的行字节 == 源 payload 逐行重编码；
    整份行区 sha256 == `codec.digest(payload)`；索引区 sha256 == `index_digest`；
@@ -17,19 +17,28 @@
 3. `test_windows_path_shapes_real_files`：空格 + 中文 + 超过 260 字符的长路径上真实落盘、
    可读、可删（Windows 路径上限与中文编码都是本机实际形态，不是 mock）。
 4. `test_hundred_mb_end_to_end`（置 `DFC_D210_SLOW=1` 才跑）：100 MB payload 真实落盘
-   + 摘要核对 + 随机行 / 子进程顺序流式全量读一致。本机实测：payload 107,573,492 字节
-   （102.6 MiB）/ 1,420,912 行，产物 167,229,630 字节，`materialize()` 21.0 s，
-   子进程全量读 35.6 s，整条用例 86.0 s / 92.98 s（两次复跑）。
-5. `test_node_budget_bounds_hundred_mb`：受限读取器的**节点预算**才是 100 MB 物化的
-   真实天花板 —— 实测 122.6 MiB / 3,106,468 行的合法快照被拒成
-   「资源版本内容不可解码」；用例把上限调小，锁住「拒绝时不落产物」与文案指向错误。
+   + 摘要核对 + 随机行 / 子进程顺序流式全量读一致（产物布局、header 键名、行区摘要
+   与改造前逐字节同一口径）。
+5. `test_window_budget_is_per_batch_not_cumulative`：窗口**按批**计量 —— 3000 行累计
+   21000 节点越过窗口 8000，整表解码与物化都必须成功（旧实现的 20_000_000 累计门禁
+   已被架构 `:248` 否定）。
+6. `test_window_overrun_is_capacity_not_corruption` / `test_truncated_snapshot_is_undecodable_not_capacity`
+   / `test_cross_batch_memo_reference_is_undecodable`：三类失败分测 —— 单批越过窗口是
+   **容量不足**（文案不含「不可解码」「重新发布」，不落产物）；截断与跨批 memo 引用是
+   **内容损坏**（「不可解码」），且都清理外排临时文件。
+7. `test_materialize_streams_payload_instead_of_holding_it`：物化峰值内存增量必须远小于
+   payload 字节数 —— 证明两趟流式（`_digest_stream` + `iter_rows`）没有整份 `read()`。
 
 契约依据：
 - `数织云DFC架构设计.md:270`（§3.2.4）只读 mmap 产物：索引（行偏移/长度）+ 行区，
   校验 SHA-256 后生成，子进程只映射并通过读接口访问；
 - `:226-231`（§3.2.1）按版本生成只读快照 + 查找索引，step 只读映射所需列与页；
-- 实现：`dfc/runtime/resources/materialize.py:1-703`（布局见 `:1-140`，索引查找见
-  `MaterializedVersion.read_row` :543-564，打开期校验见 `_open` :403-467）。
+- `:248`（§3.2.1）两趟流式转换：先核字节数/摘要，再逐行转换 + 外排索引，预算只限
+  当前解析窗口，不设资源总字节/行数/累计缓存门禁；
+- `:256`（§3.2.3）工作集/磁盘/分配不足与内容损坏分述，前者不得建议重发同一版本；
+- 实现：`dfc/runtime/resources/materialize.py:1-864`（布局见 `:1-140`，两趟流式见
+  `_digest_stream`/`_convert`，索引查找见 `MaterializedVersion.read_row` :669-691，
+  打开期校验见 `_open` :529-593）。
 """
 
 from __future__ import annotations
@@ -37,12 +46,14 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import pickle
 import random
+import secrets
 import shutil
 import subprocess
 import sys
-import tempfile
 import time
+import tracemalloc
 from pathlib import Path
 
 import pytest
@@ -58,11 +69,30 @@ COLUMNS = ["id", "name", "score"]
 BYTES_TARGET = 100 * 1024 * 1024
 
 
+def _scratch(prefix: str) -> Path:
+    """在项目 `TEMP/` 下建一个可写的临时目录。
+
+    不用 `tempfile.mkdtemp`：它建出来的目录在本机宿主接管 ACL 的环境里对当前进程
+    不可写（`write_bytes` 直接 `PermissionError [Errno 13]`），实测 `tempfile.mkdtemp`
+    在 `TEMP/` 与 `TEMP/pytest/` 下都一样失败，而 `Path.mkdir()` 建的目录正常。
+    被测代码本身用的是 `tempfile.mkstemp`（建文件，不受影响），这里只是测试脚手架
+    需要落 payload 与产物，因此显式用 `mkdir` + 唯一后缀，路径仍不落系统临时目录。
+    """
+    for _ in range(64):
+        candidate = ROOT / "TEMP" / f"{prefix}{secrets.token_hex(4)}"
+        try:
+            candidate.mkdir(parents=True)
+        except FileExistsError:
+            continue
+        return candidate
+    raise RuntimeError("无法创建测试临时目录")
+
+
 def _payload(rows=None) -> tuple[Path, str, int]:
     """落一份真实 payload 到临时文件，返回 (路径, sha256, 字节数)。"""
     snapshot = codec.pack(rows if rows is not None else _bulk_rows(2048))
     data = snapshot.payload_bytes()
-    tmpdir = Path(tempfile.mkdtemp(prefix="d210-"))
+    tmpdir = _scratch("d210-")
     path = tmpdir / "payload.bin"
     path.write_bytes(data)
     return path, snapshot.sha256, len(data)
@@ -110,8 +140,7 @@ def _rows_digest_of_blobs(blobs) -> str:
 
 
 def _artifact_dir() -> Path:
-    path = Path(tempfile.mkdtemp(prefix="d210-art-"))
-    return path
+    return _scratch("d210-art-")
 
 
 def _rm(path: Path) -> None:
@@ -606,20 +635,24 @@ def _row_bytes_estimate() -> float:
 )
 def test_hundred_mb_end_to_end():
     per_row = _row_bytes_estimate()
-    # 目标正好 100 MiB：行数按定宽行的实测字节数算，**不要**再乘系数过冲 ——
-    # 受限读取器按节点数计上限（每行 7 个节点、MAX_NODES=20_000_000，
-    # `dfc/runtime/resources/restricted.py:39,126-130`），行数一到约 285 万就整份被拒
-    # （实测见 `test_node_budget_bounds_hundred_mb` 与
-    # `docs/impl/subagents/d210-offsets.md`）：100 MB 只能靠「行更宽」达成，不能靠行数堆。
+    # 目标正好 100 MiB：行数按定宽行的实测字节数算，**不要**再乘系数过冲。
+    # 受限读取器只限**当前解析窗口**（`restricted.WINDOW_NODES`，按批计，默认 200 万
+    # 节点），不对整份资源累计封顶（架构 `:248`），所以这里不再有「行数上限」这种东西：
+    # 行数只受磁盘/时间约束。窗口语义的取证见
+    # `test_window_budget_is_per_batch_not_cumulative` 与
+    # `test_window_overrun_is_capacity_not_corruption`。
     count = int(BYTES_TARGET / per_row)
     rows = _hundred_mb_rows(count)
     payload, sha, size = _payload(rows)
     assert BYTES_TARGET <= size <= BYTES_TARGET * 103 // 100, (
         f"payload {size / 2**20:.1f} MiB 不在 100–103 MiB 之间（每行 {per_row:.1f} 字节，{count} 行）"
     )
-    # 把节点预算留在可见处：越界时客户看到的是「不可解码」，不是「数据太大」
-    assert count * 7 < restricted.MAX_NODES, (
-        f"{count} 行 × 7 节点已越过受限读取器的 {restricted.MAX_NODES} 节点上限"
+    # 每批 1000 行 × 7 节点 = 7000 节点，远低于窗口上限；整份累计节点数已经越过旧实现
+    # 的 20_000_000 累计门禁，但按新语义它不构成任何限制（下面物化/流式读必须成功）。
+    per_batch_nodes = min(count, codec.BATCH_ROWS) * 7
+    assert per_batch_nodes < restricted.WINDOW_NODES, (
+        f"单批 {min(count, codec.BATCH_ROWS)} 行 × 7 节点 = {per_batch_nodes}"
+        f" 已越过窗口上限 {restricted.WINDOW_NODES}，物化会按容量不足失败"
     )
     root = _artifact_dir()
     evidence = ROOT / "deploy" / "evidence" / "d210"
@@ -688,46 +721,293 @@ def test_hundred_mb_end_to_end():
         )
 
 
-def test_node_budget_bounds_hundred_mb(monkeypatch):
-    """受限读取器的节点预算才是 100 MB 物化的真实天花板（台账 §2.1 第 23 行）。
+def _spool_leftovers(directory) -> list[str]:
+    """目录里残留的外排/中间临时文件（物化结束必须一个不剩）。"""
+    return sorted(p.name for p in Path(directory).glob(".dfc-mat-*"))
 
-    实测（`docs/impl/subagents/d210-offsets.md`）：122.6 MiB / 约 292 万行的**合法**快照
-    被 `materialize()` 拒成 `common.internal_error`「资源版本内容不可解码（请重新发布该
-    资源）」；原因是 `_check_value` 每行计 7 个节点（1 dict + 3 键 + 3 值）而
-    `MAX_NODES = 20_000_000`（`dfc/runtime/resources/restricted.py:39,126-130`），
-    即约 285 万行封顶，与 `MAX_PAYLOAD_BYTES`（512 MB，`:34`）不是同一把尺。
 
-    本用例把上限调小，锁住两点：越界 → fail closed 且**不落任何产物**；文案仍然是
-    「不可解码」，指不到真实原因（容量）。上限本身要不要改属设计决定，见台账 §2.1。
+def test_window_budget_is_per_batch_not_cumulative(monkeypatch):
+    """窗口按批计：3000 行累计 21000 节点越过窗口 8000，整份仍必须成功（架构 `:248`）。
+
+    旧实现（`MAX_NODES = 20_000_000` 累计门禁）会在第 ~1143 行把合法快照整份拒掉；
+    新实现每批只解析 `codec.BATCH_ROWS`=1000 行（7000 节点 ≤ 8000），批末清 memo，
+    因此资源总行数/累计节点数都不构成门禁，只有当前解析窗口受限。
     """
-    monkeypatch.setattr(restricted, "MAX_NODES", 21)
+    monkeypatch.setenv(restricted.WINDOW_NODES_ENV, "8000")
+    builder = codec.SnapshotBuilder(batch_rows=1000)
+    builder.add(_bulk_rows(3000))
+    snapshot = builder.finish()
+    root = _artifact_dir()
+    try:
+        assert snapshot.row_count == 3000
+        assert snapshot.row_count * 7 > 8000, "用例前提：累计节点数必须越过窗口上限"
+        decoded = codec.decode(Path(snapshot.payload_path).read_bytes())
+        assert len(decoded) == 3000, "累计节点数越界不得影响整表解码结果"
+
+        handle = mat.materialize(
+            snapshot.payload_path,
+            resource_id="d210-window",
+            version_id="v1",
+            sha256=snapshot.sha256,
+            size_bytes=snapshot.size_bytes,
+            columns=COLUMNS,
+            directory=str(root),
+        )
+        try:
+            assert handle.row_count == 3000
+            assert sum(1 for _ in handle.iter_rows()) == 3000
+        finally:
+            handle.close()
+        assert _spool_leftovers(root) == [], "外排临时文件必须清理干净"
+    finally:
+        snapshot.cleanup()
+        _rm(root)
+
+
+def test_window_overrun_is_capacity_not_corruption(monkeypatch):
+    """单批越过窗口 → 容量级失败：不得说「不可解码」、不得建议重发、不落产物。
+
+    这是 §3.2.3 的要点：工作集/分配/实现能力不足与内容损坏必须分开表述，而且都走
+    既有 `common.internal_error` 通道，不新增公开错误码。
+    """
+    monkeypatch.setenv(restricted.WINDOW_NODES_ENV, "21")
     payload, sha, size = _payload(_bulk_rows(4))  # 4 行 × 7 节点 = 28 > 21
     root = _artifact_dir()
-    target_dir = root / "artifacts"
-    target_dir.mkdir(parents=True, exist_ok=True)
-    target = mat.artifact_path(
-        resource_id="d210-nodes", version_id="v1", sha256=sha, directory=str(target_dir)
-    )
     try:
-        with pytest.raises(codec.CodecError) as direct:
+        target = mat.artifact_path(
+            resource_id="d210-window",
+            version_id="v1",
+            sha256=sha,
+            directory=str(root),
+        )
+        with pytest.raises(restricted.ResourceWorksetError) as direct:
             codec.decode(payload.read_bytes())
-        assert "节点数超过上限" in str(direct.value)
+        assert "解析窗口" in str(direct.value)
 
         with pytest.raises(ApiError) as refused:
             mat.materialize(
                 str(payload),
-                resource_id="d210-nodes",
+                resource_id="d210-window",
                 version_id="v1",
                 sha256=sha,
                 size_bytes=size,
                 columns=COLUMNS,
-                directory=str(target_dir),
-                keep=True,
+                directory=str(root),
             )
         assert refused.value.err == "common.internal_error"
         assert refused.value.http_status == 500
-        # 客户看到的是「内容坏了」，而真实原因是规模上限：这不是可行动的说法
-        assert "不可解码" in refused.value.message
-        assert not Path(target).exists(), "被拒的版本不得在磁盘上留下任何产物"
+        message = refused.value.message
+        assert "工作集" in message or "解析窗口" in message
+        assert "不可解码" not in message, "容量不足不得表述成内容损坏"
+        assert "重新发布" not in message, "容量不足不得建议重新发布同一版本"
+        assert not Path(target).exists(), "被拒的版本不得落产物"
+        assert _spool_leftovers(root) == []
     finally:
         _rm(root)
+
+
+def test_truncated_snapshot_is_undecodable_not_capacity():
+    """字节损坏仍然按内容损坏表述（与容量失败区分开）。"""
+    payload, _sha, _size = _payload(_bulk_rows(3))
+    root = _artifact_dir()
+    broken = Path(root) / "broken.bin"
+    broken.write_bytes(payload.read_bytes()[:-1])  # 去掉 STOP：真正的坏字节
+    try:
+        with pytest.raises(ApiError) as refused:
+            mat.materialize(
+                str(broken),
+                resource_id="d210-bad",
+                version_id="v1",
+                columns=COLUMNS,
+                directory=str(root),
+            )
+        assert "不可解码" in refused.value.message
+        assert "工作集" not in refused.value.message
+        assert _spool_leftovers(root) == []
+    finally:
+        _rm(root)
+
+
+def test_cross_batch_memo_reference_is_undecodable():
+    """生产者若把跨批对象引用写进快照，读取侧必须判为坏字节而不是读出错行。
+
+    正常编码在批末清 memo（`codec.SnapshotBuilder._flush`）；本用例手工在同一条流的
+    第二批里 `BINGET 0`，指向已被清理的第一批对象。
+    """
+    payload, _sha, _size = _payload(_bulk_rows(1))
+    data = payload.read_bytes()
+    forged = (
+        data[:-1]
+        + pickle.MARK
+        + pickle.BINGET
+        + b"\x00"
+        + pickle.APPENDS
+        + pickle.STOP
+    )
+    root = _artifact_dir()
+    broken = Path(root) / "forged.bin"
+    broken.write_bytes(forged)
+    try:
+        with pytest.raises(codec.CodecError) as caught:
+            codec.decode(forged)
+        assert "memo" in str(caught.value)
+        with pytest.raises(ApiError) as refused:
+            mat.materialize(
+                str(broken),
+                resource_id="d210-forged",
+                version_id="v1",
+                columns=COLUMNS,
+                directory=str(root),
+            )
+        assert "不可解码" in refused.value.message
+        assert _spool_leftovers(root) == []
+    finally:
+        _rm(root)
+
+
+def _peak_materialize(payload, *, sha, size, root: Path, version_id: str) -> int:
+    """跑一次物化，返回 `tracemalloc` 峰值增量（字节）。"""
+    tracemalloc.start()
+    try:
+        baseline = tracemalloc.get_traced_memory()[0]
+        handle = mat.materialize(
+            str(payload),
+            resource_id="d210-stream",
+            version_id=version_id,
+            sha256=sha,
+            size_bytes=size,
+            columns=COLUMNS,
+            directory=str(root),
+        )
+        peak = tracemalloc.get_traced_memory()[1] - baseline
+        handle.close()
+    finally:
+        tracemalloc.stop()
+    return peak
+
+
+def test_materialize_streams_payload_instead_of_holding_it():
+    """物化不得把整份 payload 读进内存：峰值不能随 payload 字节数增长。
+
+    改造前 `_payload_bytes` 会 `open(path, "rb").read()` 整份读入，峰值 ≈ payload 大小；
+    现在两趟都按 1 MiB 读块、行区与索引外排落盘，所以 4 倍 payload 的峰值应当基本不变。
+    """
+    root = _artifact_dir()
+    try:
+        small, small_sha, small_size = _payload(_bulk_rows(60000))
+        large, large_sha, large_size = _payload(_bulk_rows(240000))
+        assert large_size > 3 * small_size
+        small_peak = _peak_materialize(
+            small, sha=small_sha, size=small_size, root=root, version_id="v-small"
+        )
+        large_peak = _peak_materialize(
+            large, sha=large_sha, size=large_size, root=root, version_id="v-large"
+        )
+        assert large_peak < large_size // 2, (
+            f"物化峰值内存增量 {large_peak / 2**20:.2f} MiB 超过 payload "
+            f"{large_size / 2**20:.1f} MiB 的一半"
+        )
+        assert large_peak - small_peak < large_size // 4, (
+            f"峰值随 payload 增长（{small_peak / 2**20:.2f} → {large_peak / 2**20:.2f} MiB，"
+            f"payload {small_size / 2**20:.1f} → {large_size / 2**20:.1f} MiB），"
+            "说明仍在整份读入"
+        )
+    finally:
+        _rm(root)
+
+
+# --------------------------------------------------------------------------- #
+# 6. 窄行：同字节量、高行数、多批次（越过旧 20M 累计节点门禁）
+# --------------------------------------------------------------------------- #
+@pytest.mark.skipif(
+    os.environ.get("DFC_D210_SLOW") != "1",
+    reason="窄行越过旧 20M 累计节点门禁的取证默认跳过；置 DFC_D210_SLOW=1 运行",
+)
+def test_narrow_rows_cross_the_old_cumulative_node_limit():
+    """窄行同字节量、高行数：越过旧 20M 累计节点门禁仍必须成功（架构 `:248`）。
+
+    设计禁止「只拿较宽行的 100 MiB 成功替代窄行同字节量、高行数和多批次取证」，
+    也不许用调大常量或仅重置计数来通过：这里 340 万行 × 7 节点 = 2380 万节点，
+    已越过旧实现 `MAX_NODES`=20,000,000 的累计门禁，而每批仍是
+    `codec.BATCH_ROWS`=1000 行 × 7 = 7000 节点，落在当前解析窗口内。
+    """
+    count = 3_400_000
+    old_cumulative_nodes = 20_000_000
+    assert count * 7 > old_cumulative_nodes, "用例前提：累计节点数必须越过旧门禁"
+    assert min(count, codec.BATCH_ROWS) * 7 < restricted.WINDOW_NODES, (
+        "用例前提：单批节点数必须落在当前解析窗口内"
+    )
+
+    builder = codec.SnapshotBuilder()
+    for offset in range(0, count, 100_000):
+        builder.add(
+            {"id": index, "name": "", "score": 0.0}
+            for index in range(offset, min(offset + 100_000, count))
+        )
+    snapshot = builder.finish()
+    assert snapshot.row_count == count
+    assert snapshot.size_bytes > 64 * 2**20, (
+        f"窄行 payload 只有 {snapshot.size_bytes / 2**20:.1f} MiB，取证量级不足"
+    )
+
+    root = _artifact_dir()
+    evidence = ROOT / "deploy" / "evidence" / "d210"
+    evidence.mkdir(parents=True, exist_ok=True)
+    record: dict[str, object] = {
+        "rows": count,
+        "payload_bytes": snapshot.size_bytes,
+        "sha256": snapshot.sha256,
+        "old_cumulative_nodes": old_cumulative_nodes,
+        "cumulative_nodes": count * 7,
+    }
+    try:
+        tracemalloc.start()
+        started = time.perf_counter()
+        try:
+            handle = mat.materialize(
+                snapshot.payload_path,
+                resource_id="d210-narrow",
+                version_id="v1",
+                sha256=snapshot.sha256,
+                size_bytes=snapshot.size_bytes,
+                columns=COLUMNS,
+                directory=str(root),
+            )
+            materialize_s = time.perf_counter() - started
+            _current, peak = tracemalloc.get_traced_memory()
+        finally:
+            tracemalloc.stop()
+        try:
+            assert handle.row_count == count
+            assert handle.digest == snapshot.sha256
+            record["materialize_s"] = round(materialize_s, 3)
+            record["peak_bytes"] = peak
+            record["artifact_bytes"] = handle.artifact_bytes
+            # 峰值必须只随当前解析窗口/读块增长，不随 3.4M 行 payload 增长
+            assert peak < 32 * 2**20, (
+                f"窄行物化峰值 {peak / 2**20:.1f} MiB 超过 32 MiB，说明没有流式"
+            )
+
+            # 索引铺满行区（只核对偏移与长度，不重编码 340 万行）
+            rec = mat._INDEX_RECORD
+            cursor = 0
+            for position in range(count):
+                offset, length = rec.unpack_from(
+                    handle._mm, handle._index_offset + position * rec.size
+                )
+                assert offset == cursor
+                cursor += length
+            assert cursor == handle.artifact_bytes - handle._rows_offset
+
+            # 抽样精确读回
+            for position in (0, 1, count // 2, count - 2, count - 1):
+                row = handle.read_row(position)
+                assert row == {"id": position, "name": "", "score": 0.0}
+            record["sample_rows"] = 5
+        finally:
+            handle.close()
+    finally:
+        _rm(root)
+        (evidence / "narrow-rows.json").write_text(
+            json.dumps(record, ensure_ascii=False, indent=2) + "\n", encoding="utf-8"
+        )

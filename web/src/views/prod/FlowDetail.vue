@@ -287,7 +287,7 @@
             <el-table-column label="操作" width="170" fixed="right">
               <template #default="{ row }">
                 <div class="row-actions">
-                  <el-button link size="small" @click="openLayout(row.release)">落点模拟</el-button>
+                  <el-button type="primary" link size="small" @click="openLayout(row.release)">落点模拟</el-button>
                   <el-button
                     v-if="row.status !== 'offline'"
                     link

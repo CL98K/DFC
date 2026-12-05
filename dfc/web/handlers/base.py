@@ -15,6 +15,7 @@ from typing import Any
 import tornado.web
 
 from dfc.common import jsonx
+from dfc.common import logging as logconf
 from dfc.common.errors import ERR_SPEC, INTERNAL_ERR, INTERNAL_MESSAGE, ApiError
 from dfc.common.ids import new_trace_id
 from dfc.services.auth import perm
@@ -152,6 +153,9 @@ class ApiHandler(tornado.web.RequestHandler):
     def initialize(self, **kwargs: Any) -> None:
         self.ctx = self.settings.get("dfc")
         self.trace_id = new_trace_id()
+        # 绑定到日志上下文：本请求内产生的每条日志（含 await 之后、后台任务）
+        # 都带同一个 trace_id，采集侧才能按请求串联（设计 可观测性.md:49/:71）。
+        logconf.set_trace_id(self.trace_id)
         self.current_user = None
         self.token = None
 
@@ -167,6 +171,8 @@ class ApiHandler(tornado.web.RequestHandler):
     async def prepare(self) -> None:  # noqa: D401 - Tornado 钩子
         self.trace_id = new_trace_id()
         self.set_header("X-Trace-ID", self.trace_id)
+        logconf.set_trace_id(self.trace_id)
+
         self.current_user = None
         self.token = None
         if self.request.method == "OPTIONS":
@@ -190,6 +196,10 @@ class ApiHandler(tornado.web.RequestHandler):
             # 「判权下移」的端点（auth_only_methods）第一次必 403。
             await perm.gate().ensure_fresh(self.ctx.db)
             await self._check_permission()
+
+    def on_finish(self) -> None:  # noqa: D401 - Tornado 钩子
+        """请求结束即解绑，避免 keep-alive 把 trace_id 串到下一个请求。"""
+        logconf.set_trace_id("")
 
     def _bearer_token(self) -> str | None:
         header = self.request.headers.get("Authorization") or ""

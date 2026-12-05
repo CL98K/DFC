@@ -66,6 +66,12 @@ export default defineConfig({
     proxy: {
       '/api': { target: 'http://127.0.0.1:8899', changeOrigin: true },
     },
+    // 不监听 SFC 编译期的临时落盘目录：@vue/compiler-sfc 会在源文件旁建
+    // `.<name>.<pid>.<uuid>.tmpdir/`，Windows 上 chokidar 对它 EBUSY 会把整个
+    // dev server 打挂（曾是 LoginPage/ServiceLogs 直接崩掉的原因）。项目 TEMP 同理。
+    watch: {
+      ignored: ['**/.*.tmpdir/**', '**/.*.tmp', '**/TEMP/**', '**/web/dist/**'],
+    },
   },
   build: {
     outDir: 'dist',

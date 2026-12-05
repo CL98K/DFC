@@ -29,7 +29,6 @@
         </p>
       </div>
       <div class="page-actions">
-        <el-button size="small" :loading="loading" @click="reloadAll">刷新</el-button>
         <el-button v-if="canManage" size="small" type="primary" @click="openCreate">新建空间</el-button>
       </div>
     </div>
@@ -45,19 +44,55 @@
       title="只读视图：创建、归档、删除空间与配置成员仅超级管理员可执行。"
     />
 
-    <div class="card">
-      <!-- 筛选条：方向（= 空间的资产类型）与状态、名称搜索同属一层筛选，切换即查。
+    <!-- ① 统计：四项口径都取服务端；统计失败只让对应卡片显示「—」，不拖垮清单 -->
+    <div v-loading="loading" class="stat-grid cols-4 stat-card">
+      <div class="stat">
+        <div class="stat-icon"><el-icon><OfficeBuilding /></el-icon></div>
+        <div class="stat-label">空间总数</div>
+        <span class="stat-value num">{{ statText(listError ? null : total) }}</span>
+        <div class="stat-foot">当前筛选范围内的空间数</div>
+      </div>
+      <div class="stat">
+        <div class="stat-icon ok"><el-icon><CircleCheck /></el-icon></div>
+        <div class="stat-label">启用中</div>
+        <span class="stat-value num ok">{{ statText(stats.active) }}</span>
+        <div class="stat-foot">status=active 的空间数</div>
+      </div>
+      <div class="stat">
+        <div class="stat-icon"><el-icon><Clock /></el-icon></div>
+        <div class="stat-label">已归档</div>
+        <span class="stat-value num">{{ statText(stats.archived) }}</span>
+        <div class="stat-foot">status=archived 的空间数</div>
+      </div>
+      <div class="stat">
+        <div class="stat-icon"><el-icon><User /></el-icon></div>
+        <div class="stat-label">成员合计</div>
+        <span class="stat-value num" :title="stats.membersTitle">{{ statText(stats.members) }}</span>
+        <div class="stat-foot">全部空间成员数累加</div>
+      </div>
+    </div>
+
+    <!-- ② 空间清单：整行点开右侧详情；统计与清单共用同一个 loading，统一由 load() 刷新 -->
+    <section class="table-card">
+      <header class="table-head">
+        <div class="table-title">
+          <h2 class="section-title">空间清单</h2>
+          <span class="muted">点任意一行，在右侧展开成员、业务分类、引用与归档</span>
+        </div>
+        <div class="table-counts">
+          <strong class="num">{{ fmtInt(total) }}</strong>
+          <span class="muted">个空间</span>
+          <el-button size="small" :loading="loading" @click="reloadAll">刷新</el-button>
+        </div>
+      </header>
+
+      <!-- 筛选条：方向（= 空间的资产类型）与名称搜索同属一层筛选，切换即查。
            八个方向是「业务模块」的闭集（§9.9.2），默认「全部方向」= 不传 direction，
            列表把这个账号可见的所有业务空间都列出来，方向只是可选的收窄条件。 -->
       <div class="toolbar">
         <el-select v-model="direction" size="small" placeholder="全部方向" style="width: 148px" @change="onDirectionChange">
           <el-option value="" label="全部方向" />
           <el-option v-for="one in DIRECTIONS" :key="one.value" :value="one.value" :label="one.label" />
-        </el-select>
-        <el-select v-model="status" size="small" placeholder="全部状态" style="width: 132px" @change="onDirectionChange">
-          <el-option value="" label="全部状态" />
-          <el-option value="active" label="启用中" />
-          <el-option value="archived" label="已归档" />
         </el-select>
         <el-input
           v-model="keyword"
@@ -70,14 +105,12 @@
         />
         <el-button size="small" type="primary" :loading="loading" @click="onDirectionChange">查询</el-button>
         <el-button size="small" link @click="clearFilters">清除筛选</el-button>
-        <span class="grow"></span>
-        <span class="dim small nowrap">{{ directionHint }}</span>
       </div>
 
       <div v-if="isNarrow" v-loading="loading" class="dfc-card-list">
-        <div v-for="row in rows" :key="row.id" class="dfc-card">
+        <div v-for="row in rows" :key="row.id" class="dfc-card is-clickable" @click="openDetail(row)">
           <div class="dfc-card-head">
-            <span class="dfc-card-title">{{ row.name || '—' }}</span>
+            <span class="dfc-card-title link">{{ row.name || '—' }}</span>
             <span class="pill" :class="row.status === 'active' ? 'ok' : ''">
               <span class="dot-sm"></span>{{ row.status === 'active' ? '启用中' : '已归档' }}
             </span>
@@ -92,19 +125,12 @@
             <div><dt>创建时间</dt><dd class="mono">{{ fullTime(row.created_at) }}</dd></div>
             <div class="dfc-card-full"><dt>最近修改时间</dt><dd class="mono">{{ fullTime(row.updated_at) }}</dd></div>
           </dl>
-          <div v-if="canManage" class="dfc-card-actions">
-            <el-button link type="primary" size="small" @click="openEdit(row)">编辑</el-button>
-            <el-button link type="danger" size="small" @click="purge(row)">删除</el-button>
-            <el-dropdown trigger="click" placement="bottom-end" popper-class="ws-more-popper" @command="(cmd) => onRowCommand(cmd, row)">
-              <el-button link type="primary" size="small" class="more-btn">更多 ▾</el-button>
-              <template #dropdown>
-                <el-dropdown-menu>
-                  <el-dropdown-item command="members">成员</el-dropdown-item>
-                  <el-dropdown-item command="categories">业务分类</el-dropdown-item>
-                  <el-dropdown-item command="references">跨空间引用</el-dropdown-item>
-                </el-dropdown-menu>
-              </template>
-            </el-dropdown>
+          <div v-if="canManage" class="dfc-card-actions" @click.stop>
+            <el-button link type="primary" size="small" @click.stop="openEdit(row)">编辑</el-button>
+            <el-button link type="danger" size="small" @click.stop="purge(row)">删除</el-button>
+            <el-button link type="primary" size="small" @click.stop="toggleArchive(row)">
+              {{ row.status === 'active' ? '归档' : '解除归档' }}
+            </el-button>
           </div>
         </div>
         <div v-if="!rows.length" class="dfc-card-empty">还没有可见的业务空间</div>
@@ -114,28 +140,30 @@
         :data="rows"
         row-key="id"
         size="small"
+        @row-click="openDetail"
         :empty-text="
           direction
             ? `「${directionLabel(direction)}」方向下还没有你可见的业务空间。切换方向或选「全部方向」，也可以让超级管理员创建。`
             : '还没有你可见的业务空间。让超级管理员先创建一个，再回来管理分类与成员。'
         "
       >
-        <!-- 名称与方向同组：方向不再是独立窄列，避免名称与方向之间出现大段空白 -->
-        <el-table-column label="空间" min-width="300" class-name="ws-name-col">
+        <!-- 名称与方向同组；空间列固定宽度，剩余宽度交给「最近修改」一列吸收，
+             这样名称后面不会拉开一大段空白，类型也紧跟着空间 -->
+        <el-table-column label="空间" width="210" class-name="ws-name-col">
           <template #default="{ row }">
-            <div class="ws-name" :title="row.name || ''">{{ row.name || '—' }}</div>
+            <div class="ws-name link" :title="row.name || ''">{{ row.name || '—' }}</div>
             <div class="ws-meta">
               <span class="ws-dir" :title="row.direction || ''">{{ directionLabel(row.direction) }}</span>
               <span class="mono muted tiny ws-id" :title="row.id">{{ row.id }}</span>
             </div>
           </template>
         </el-table-column>
-        <el-table-column label="类型" width="104">
+        <el-table-column label="类型" width="100">
           <template #default="{ row }">
             <span class="pill info"><span class="dot-sm"></span>{{ moduleTypeLabel(row.module_type) }}</span>
           </template>
         </el-table-column>
-        <el-table-column label="状态" width="104">
+        <el-table-column label="状态" width="96">
           <template #default="{ row }">
             <span class="pill" :class="row.status === 'active' ? 'ok' : ''">
               <span class="dot-sm"></span>{{ row.status === 'active' ? '启用中' : '已归档' }}
@@ -144,26 +172,26 @@
         </el-table-column>
         <!-- 成员/分类/版本同一套数值口径：右对齐、tabular-nums、统一右间距、不换行；
              宽度按「4 位数字 + 千分位」给足，避免被名称列挤到换行 -->
-        <el-table-column label="成员" width="100" class-name="num-col">
+        <el-table-column label="成员" width="92" class-name="num-col">
           <template #default="{ row }">
             <span class="mono nowrap" :title="`${row.member_count == null ? '—' : fmtInt(row.member_count)} 个成员`">
               {{ row.member_count == null ? '—' : fmtInt(row.member_count) }}
             </span>
           </template>
         </el-table-column>
-        <el-table-column label="分类" width="100" class-name="num-col">
+        <el-table-column label="分类" width="92" class-name="num-col">
           <template #default="{ row }">
             <span class="mono nowrap" :title="`${row.category_count == null ? '—' : fmtInt(row.category_count)} 个业务分类`">
               {{ row.category_count == null ? '—' : fmtInt(row.category_count) }}
             </span>
           </template>
         </el-table-column>
-        <el-table-column label="版本" width="88" class-name="num-col col-secondary" header-class-name="col-secondary">
+        <el-table-column label="版本" width="84" class-name="num-col col-secondary" header-class-name="col-secondary">
           <template #default="{ row }">
             <span class="mono nowrap" title="记录修订号，每次可写操作 +1">r{{ dash(row.revision) }}</span>
           </template>
         </el-table-column>
-        <el-table-column label="最近修改" min-width="196" class-name="col-secondary" header-class-name="col-secondary">
+        <el-table-column label="最近修改" min-width="200" class-name="ws-time-col col-secondary" header-class-name="col-secondary">
           <template #default="{ row }">
             <div class="ws-time" :title="`最近修改 ${fullTime(row.updated_at)} · 创建 ${fullTime(row.created_at)}`">
               {{ fullTime(row.updated_at) }}
@@ -171,51 +199,37 @@
             <div class="ws-time-sub">创建 {{ fullTime(row.created_at) }}</div>
           </template>
         </el-table-column>
-        <!-- 操作列固定右侧，只留「图标 + 更多菜单」，把宽度让给数据列 -->
-        <el-table-column label="操作" width="92" fixed="right" class-name="op-col" align="center">
+        <!-- 操作列固定右侧，只留三个入口，全部 @click.stop，不打断整行点击展开：
+             编辑 / 删除（删墓碑，不可撤销）/ 归档或解除归档（状态变更，可再启用） -->
+        <el-table-column label="操作" width="132" fixed="right" class-name="op-col" align="right">
           <template #default="{ row }">
-            <div v-if="canManage" class="row-actions op-icons">
-              <el-tooltip content="编辑空间" placement="top" :show-after="400">
-                <el-button link type="primary" size="small" class="op-icon" @click="openEdit(row)">
-                  <el-icon><Edit /></el-icon>
-                </el-button>
-              </el-tooltip>
-              <el-dropdown
-                trigger="click"
-                placement="bottom-end"
-                popper-class="ws-more-popper"
-                @command="(cmd) => onRowCommand(cmd, row)"
-              >
-                <el-button link type="primary" size="small" class="op-icon" title="更多操作">
-                  <el-icon><MoreFilled /></el-icon>
-                </el-button>
-                <template #dropdown>
-                  <el-dropdown-menu>
-                    <el-dropdown-item command="members">成员与动作</el-dropdown-item>
-                    <el-dropdown-item command="categories">业务分类</el-dropdown-item>
-                    <el-dropdown-item command="references">跨空间引用</el-dropdown-item>
-                    <el-dropdown-item command="delete" divided>归档 / 删除空间</el-dropdown-item>
-                  </el-dropdown-menu>
-                </template>
-              </el-dropdown>
+            <div v-if="canManage" class="row-actions op-texts">
+              <el-button link type="primary" size="small" class="op-link" @click.stop="openEdit(row)">编辑</el-button>
+              <el-button link type="danger" size="small" class="op-link" @click.stop="purge(row)">删除</el-button>
+              <el-button link type="primary" size="small" class="op-link" @click.stop="toggleArchive(row)">
+                {{ row.status === 'active' ? '归档' : '解除归档' }}
+              </el-button>
             </div>
             <span v-else class="dim tiny">—</span>
           </template>
         </el-table-column>
       </el-table>
 
-      <div class="pager">
-        <el-pagination
-          v-model:current-page="page"
-          :page-size="size"
-          :total="total"
-          layout="total, prev, pager, next"
-          background
-          size="small"
-          @current-change="load"
-        />
-      </div>
-    </div>
+      <footer class="table-foot">
+        <span class="muted">点任意一行展开右侧详情；操作列只保留编辑、删除与归档。</span>
+        <div class="pager">
+          <el-pagination
+            v-model:current-page="page"
+            :page-size="size"
+            :total="total"
+            layout="total, prev, pager, next"
+            background
+            size="small"
+            @current-change="load"
+          />
+        </div>
+      </footer>
+    </section>
 
     <!-- ── 新建 / 编辑空间 ─────────────────────────────── -->
     <el-dialog v-model="formOpen" :title="editing ? '编辑空间' : '新建空间'" width="520px" destroy-on-close>
@@ -261,79 +275,308 @@
       </template>
     </el-dialog>
 
-    <!-- ── 成员 ──────────────────────────────────────── -->
-    <el-drawer v-model="membersOpen" size="72%" :title="`成员 · ${active?.name || ''}`" destroy-on-close :lock-scroll="false">
-      <ErrorAlert v-if="membersError" :error="membersError" retryable @retry="loadMembers" />
-      <div class="drawer-toolbar">
-        <div class="grow" />
-        <el-button size="small" :loading="membersLoading" @click="loadMembers">刷新</el-button>
-        <el-button v-if="canManage" size="small" type="primary" @click="openAddMember">添加成员</el-button>
-      </div>
-      <el-table class="dfc-list-table"
-        v-loading="membersLoading"
-        :data="members"
-        row-key="user_id"
-        size="small"
-        empty-text="这个空间还没有成员。超级管理员添加账户后，成员才能在空间内获得动作。"
-      >
-        <el-table-column label="账号" min-width="150">
-          <template #default="{ row }">
-            <div class="cell-name">{{ row.account || row.user_id }}</div>
-            <div class="muted small">{{ row.name || '—' }}</div>
+    <!-- ── 右侧空间详情：成员 / 业务分类 / 跨空间引用 / 归档 ────────────── -->
+    <!-- 一个抽屉四个标签：整行点击即开，切标签按需请求，不再叠三个抽屉 -->
+    <el-drawer
+      v-model="detailOpen"
+      direction="rtl"
+      size="72%"
+      destroy-on-close
+      :lock-scroll="false"
+      :title="active?.name || ''"
+    >
+      <!-- 抽屉头：状态在左、归档/解除归档贴右，和节点详情一致；归档不再是独立标签页 -->
+      <div v-if="active" class="ws-head">
+        <div class="ws-head-main">
+          <span class="pill" :class="active.status === 'active' ? 'ok' : ''">
+            <span class="dot-sm"></span>{{ active.status === 'active' ? '启用中' : '已归档' }}
+          </span>
+          <span class="mono small muted">{{ active.id }}</span>
+          <span v-if="active.status === 'archived'" class="muted small">归档会暂停该空间的全部调度计划</span>
+        </div>
+        <div class="ws-head-actions">
+          <template v-if="canManage">
+            <el-button
+              v-if="active.status === 'active'"
+              type="danger"
+              plain
+              size="small"
+              @click="toggleArchive(active)"
+            >归档空间</el-button>
+            <el-button v-else type="primary" size="small" @click="toggleArchive(active)">解除归档</el-button>
           </template>
-        </el-table-column>
-        <el-table-column label="成员状态" width="90">
-          <template #default="{ row }">
-            <div class="cell-chips">
-              <span class="pill" :class="row.status === 'active' ? 'ok' : ''">
-                <span class="dot-sm"></span>{{ row.status === 'active' ? '在空间内' : '已移除' }}
-              </span>
+          <span v-else class="muted small">归档与解除归档仅超级管理员可执行</span>
+        </div>
+      </div>
+      <div v-else class="muted">空间不在当前列表里了，请关闭后刷新。</div>
+
+      <el-tabs v-model="detailTab" @tab-change="onDetailTab">
+        <!-- 概览：先给关键统计，再列身份与基本字段；成员/分类/引用仍在各自标签页维护。 -->
+        <el-tab-pane label="概览" name="overview">
+          <template v-if="active">
+            <div class="stat-grid cols-4 stat-card ov-stats">
+              <div class="stat">
+                <div class="stat-icon"><el-icon><User /></el-icon></div>
+                <div class="stat-label">成员</div>
+                <span class="stat-value num">{{ active.member_count == null ? '—' : fmtInt(active.member_count) }}</span>
+                <div class="stat-foot">已加入该空间的账号数</div>
+              </div>
+              <div class="stat">
+                <div class="stat-icon"><el-icon><CollectionTag /></el-icon></div>
+                <div class="stat-label">业务分类</div>
+                <span class="stat-value num">{{ active.category_count == null ? '—' : fmtInt(active.category_count) }}</span>
+                <div class="stat-foot">算子/模型分类数</div>
+              </div>
+              <div class="stat">
+                <div class="stat-icon"><el-icon><Connection /></el-icon></div>
+                <div class="stat-label">跨空间引用</div>
+                <span class="stat-value num" :title="refStatTitle">{{ refStatText }}</span>
+                <div class="stat-foot">本空间引用外部已发布资产</div>
+              </div>
+              <div class="stat">
+                <div class="stat-icon"><el-icon><Clock /></el-icon></div>
+                <div class="stat-label">版本</div>
+                <span class="stat-value num mono">r{{ dash(active.revision) }}</span>
+                <div class="stat-foot">配置修订号</div>
+              </div>
+            </div>
+
+            <div class="section-label mt16">基本信息</div>
+            <dl class="detail-fields">
+              <div class="df"><dt>类型</dt><dd>{{ moduleTypeLabel(active.module_type) }}</dd></div>
+              <div class="df"><dt>方向</dt><dd>{{ directionLabel(active.direction) }}</dd></div>
+              <div class="df"><dt>创建时间</dt><dd class="mono">{{ fullTime(active.created_at) }}</dd></div>
+              <div class="df"><dt>最近修改</dt><dd class="mono">{{ fullTime(active.updated_at) }}</dd></div>
+              <div class="df df-full"><dt>备注</dt><dd>{{ active.remark || '—' }}</dd></div>
+            </dl>
+            <div class="muted small">
+              成员、业务分类、跨空间引用在上方标签页里维护；归档与解除归档在页头右侧。
             </div>
           </template>
-        </el-table-column>
-        <el-table-column label="空间动作" min-width="200">
-          <template #default="{ row }">
-            <div class="cell-chips">
-              <template v-if="actionEntries(row).length">
-                <span v-for="item in actionEntries(row)" :key="item.id" class="pill plain">
-                  <span class="dot-sm"></span>{{ item.label }} · {{ item.actions.length }} 项
+        </el-tab-pane>
+
+        <el-tab-pane label="成员" name="members">
+          <ErrorAlert v-if="membersError" :error="membersError" retryable @retry="loadMembers" />
+          <div class="drawer-toolbar">
+            <div class="grow" />
+            <el-button size="small" :loading="membersLoading" @click="loadMembers">刷新</el-button>
+            <el-button v-if="canManage" size="small" type="primary" @click="openAddMember">添加成员</el-button>
+          </div>
+          <el-table class="dfc-list-table"
+            v-loading="membersLoading"
+            :data="members"
+            row-key="user_id"
+            size="small"
+            empty-text="这个空间还没有成员。超级管理员添加账户后，成员才能在空间内获得动作。"
+          >
+            <el-table-column label="账号" width="200" show-overflow-tooltip>
+              <template #default="{ row }">
+                <div class="cell-name">{{ row.account || row.user_id }}</div>
+                <div class="muted small cell-sub">{{ row.name || '—' }}</div>
+              </template>
+            </el-table-column>
+            <el-table-column label="成员状态" width="104" align="center">
+              <template #default="{ row }">
+                <div class="cell-chips">
+                  <span class="pill" :class="row.status === 'active' ? 'ok' : ''">
+                    <span class="dot-sm"></span>{{ row.status === 'active' ? '在空间内' : '已移除' }}
+                  </span>
+                </div>
+              </template>
+            </el-table-column>
+            <el-table-column label="空间动作" min-width="240">
+              <template #default="{ row }">
+                <div class="cell-chips">
+                  <template v-if="actionEntries(row).length">
+                    <span v-for="item in actionEntries(row).slice(0, 2)" :key="item.id" class="pill plain">
+                      <span class="dot-sm"></span>{{ item.label }} · {{ item.actions.length }} 项
+                    </span>
+                    <el-tooltip
+                      v-if="actionEntries(row).length > 2"
+                      :content="actionEntries(row).slice(2).map((one) => `${one.label} · ${one.actions.length} 项`).join('、')"
+                      placement="top"
+                    >
+                      <span class="pill plain">+{{ actionEntries(row).length - 2 }}</span>
+                    </el-tooltip>
+                  </template>
+                  <span v-else class="muted small">未配置动作</span>
+                </div>
+              </template>
+            </el-table-column>
+            <el-table-column label="备注" width="150" show-overflow-tooltip>
+              <template #default="{ row }">
+                <span class="small">{{ row.note || '—' }}</span>
+              </template>
+            </el-table-column>
+            <el-table-column label="最近变更" width="168">
+              <template #default="{ row }">
+                <el-tooltip :content="`创建于 ${fullTime(row.created_at)}`" placement="top">
+                  <span class="mono small">{{ fullTime(row.updated_at) }}</span>
+                </el-tooltip>
+              </template>
+            </el-table-column>
+            <el-table-column v-if="canManage" label="操作" width="124" fixed="right" align="right">
+              <template #default="{ row }">
+                <div class="row-actions">
+                  <el-button link type="primary" size="small" @click="openMemberActions(row)">配置动作</el-button>
+                  <el-button
+                    link
+                    :type="row.status === 'active' ? 'danger' : 'primary'"
+                    size="small"
+                    @click="toggleMember(row)"
+                  >
+                    {{ row.status === 'active' ? '移除' : '恢复' }}
+                  </el-button>
+                </div>
+              </template>
+            </el-table-column>
+          </el-table>
+        </el-tab-pane>
+
+        <el-tab-pane label="业务分类" name="categories">
+          <el-alert
+            v-if="catUnavailable"
+            class="mb12"
+            type="warning"
+            :closable="false"
+            show-icon
+            title="分类接口暂不可用"
+            description="分类接口暂时不可用，请稍后点「刷新」重试。"
+          />
+          <ErrorAlert v-else-if="catError" :error="catError" retryable @retry="loadCategories" />
+          <div class="drawer-toolbar">
+            <div class="grow" />
+            <el-button size="small" :loading="catLoading" @click="loadCategories">刷新</el-button>
+            <el-button size="small" type="primary" @click="openCatDialog">新建分类</el-button>
+          </div>
+          <el-table class="dfc-list-table"
+            v-loading="catLoading"
+            :data="categories"
+            row-key="id"
+            size="small"
+            empty-text="暂无业务分类"
+          >
+            <el-table-column label="分类名称" min-width="240">
+              <template #default="{ row }"><span class="cell-name">{{ row.name }}</span></template>
+            </el-table-column>
+            <el-table-column label="共享" width="90" align="center">
+              <template #default="{ row }">
+                <span class="pill" :class="row.shared ? 'info' : ''">
+                  <span class="dot-sm"></span>{{ row.shared ? '共享' : '不共享' }}
                 </span>
               </template>
-              <span v-else class="muted small">未配置动作</span>
-            </div>
-          </template>
-        </el-table-column>
-        <el-table-column label="备注" min-width="90">
-          <template #default="{ row }">
-            <span class="small">{{ row.note || '—' }}</span>
-          </template>
-        </el-table-column>
-        <el-table-column label="创建时间" width="160" class-name="col-secondary" header-class-name="col-secondary">
-          <template #default="{ row }">
-            <span class="mono small nowrap">{{ fullTime(row.created_at) }}</span>
-          </template>
-        </el-table-column>
-        <el-table-column label="最近变更" width="170">
-          <template #default="{ row }">
-            <span class="mono small">{{ fullTime(row.updated_at) }}</span>
-          </template>
-        </el-table-column>
-        <el-table-column v-if="canManage" label="操作" width="110" fixed="right">
-          <template #default="{ row }">
-            <div class="row-actions">
-              <el-button link type="primary" size="small" @click="openMemberActions(row)">配置动作</el-button>
-              <el-button
-                link
-                :type="row.status === 'active' ? 'danger' : 'primary'"
-                size="small"
-                @click="toggleMember(row)"
-              >
-                {{ row.status === 'active' ? '移除' : '恢复' }}
-              </el-button>
-            </div>
-          </template>
-        </el-table-column>
-      </el-table>
+            </el-table-column>
+            <el-table-column label="可见资产" width="100" align="center">
+              <template #default="{ row }">
+                <span class="mono">{{ row.visible_asset_count == null ? '—' : row.visible_asset_count }}</span>
+              </template>
+            </el-table-column>
+            <el-table-column label="版本" width="70" align="center">
+              <template #default="{ row }"><span class="mono">{{ dash(row.revision) }}</span></template>
+            </el-table-column>
+            <el-table-column label="创建时间" width="168" align="center">
+              <template #default="{ row }">
+                <span class="mono small">{{ fullTime(row.created_at) }}</span>
+              </template>
+            </el-table-column>
+            <el-table-column label="最近修改时间" width="168" align="center">
+              <template #default="{ row }">
+                <span class="mono small">{{ fullTime(row.updated_at) }}</span>
+              </template>
+            </el-table-column>
+            <el-table-column label="操作" width="160" fixed="right" align="right">
+              <template #default="{ row }">
+                <div class="row-actions">
+                  <el-button link type="primary" size="small" @click="renameCat(row)">改名</el-button>
+                  <el-button link type="primary" size="small" @click="toggleShare(row)">
+                    {{ row.shared ? '取消共享' : '设为共享' }}
+                  </el-button>
+                  <el-button link type="danger" size="small" @click="removeCat(row)">删除</el-button>
+                </div>
+              </template>
+            </el-table-column>
+          </el-table>
+        </el-tab-pane>
+
+        <el-tab-pane label="跨空间引用" name="references">
+          <el-alert
+            v-if="refUnavailable"
+            class="mb12"
+            type="warning"
+            :closable="false"
+            show-icon
+            title="引用接口暂不可用"
+            description="后端尚未提供 /workspaces/{wid}/references，本面板现在只能查看空状态。"
+          />
+          <ErrorAlert v-else-if="refError" :error="refError" retryable @retry="loadReferences" />
+          <el-alert
+            v-if="!refUnavailable && !refError"
+            class="mb12"
+            type="info"
+            :closable="false"
+            show-icon
+            title="这个面板管的是「本空间引用别人的已发布版本」"
+            description="引用会锁定来源资产的一个版本，来源后续改动不影响已建立的引用。要把本空间的算子/模型共享给别人，请到「业务分类」里把对应分类设为共享——共享只放开可见与引用，不授予编辑权。"
+          />
+          <div class="drawer-toolbar ref-form">
+            <el-select v-model="refForm.source_workspace_id" size="small" filterable style="width: 220px" placeholder="来源空间">
+              <el-option v-for="one in sourceSpaces" :key="one.id" :label="`${one.name}（${directionLabel(one.direction)}）`" :value="one.id" />
+            </el-select>
+            <el-select v-model="refForm.source_asset_kind" size="small" style="width: 120px">
+              <el-option label="算子" value="operator" />
+              <el-option label="模型" value="model" />
+            </el-select>
+            <el-input v-model="refForm.source_asset_id" size="small" style="width: 160px" placeholder="源资产 ID" />
+            <el-input v-model="refForm.source_version_id" size="small" style="width: 160px" placeholder="源版本 ID" />
+            <el-select v-model="refForm.target_module" size="small" style="width: 120px">
+              <el-option v-for="one in targetModules" :key="one.value" :label="one.label" :value="one.value" />
+            </el-select>
+            <el-button size="small" type="primary" :disabled="!refFormReady" :loading="saving" @click="createRef">建立引用</el-button>
+            <div class="grow" />
+            <el-button size="small" :loading="refLoading" @click="loadReferences">刷新</el-button>
+          </div>
+          <div class="muted small mb12">
+            引用绑定来源资产的固定版本，不复制归属：来源改动或关闭共享都不会改动已建立的引用；来源被删除时引用会标记为失效，需要重新选择版本。
+          </div>
+          <el-table class="dfc-list-table"
+            v-loading="refLoading"
+            :data="references"
+            row-key="reference_id"
+            size="small"
+            empty-text="这个空间还没有引用其他空间的已发布资产。"
+          >
+            <el-table-column label="引用 ID" width="150">
+              <template #default="{ row }"><span class="mono small">{{ row.reference_id }}</span></template>
+            </el-table-column>
+            <el-table-column label="来源空间" width="150">
+              <template #default="{ row }">
+                <span class="mono small">{{ row.source_workspace_id }}</span>
+              </template>
+            </el-table-column>
+            <el-table-column label="资产" min-width="220">
+              <template #default="{ row }">
+                <span>{{ row.source_asset_kind === 'operator' ? '算子' : '模型' }}</span>
+                <span class="mono small muted"> / {{ row.source_asset_id }}</span>
+              </template>
+            </el-table-column>
+            <el-table-column label="版本" width="130">
+              <template #default="{ row }"><span class="mono small">{{ row.source_version_id }}</span></template>
+            </el-table-column>
+            <el-table-column label="状态" width="100">
+              <template #default="{ row }">
+                <el-tag size="small" :type="refTagType(row.state)" effect="plain">{{ refStateText(row.state) }}</el-tag>
+              </template>
+            </el-table-column>
+            <el-table-column label="操作" width="100" fixed="right">
+              <template #default="{ row }">
+                <el-button v-if="row.state === 'active'" link type="danger" size="small" @click="revokeRef(row)">撤销</el-button>
+                <span v-else class="muted small">不可撤销</span>
+              </template>
+            </el-table-column>
+          </el-table>
+        </el-tab-pane>
+
+      </el-tabs>
     </el-drawer>
 
     <!-- ── 成员动作 / 新增成员 ─────────────────────────── -->
@@ -404,149 +647,6 @@
         <el-button size="small" type="primary" :loading="catSaving" @click="createCat">确定</el-button>
       </template>
     </el-dialog>
-
-    <!-- ── 业务分类 ──────────────────────────────────── -->
-    <el-drawer v-model="catOpen" size="62%" :title="`业务分类 · ${active?.name || ''}`" destroy-on-close :lock-scroll="false">
-      <el-alert
-        v-if="catUnavailable"
-        class="mb12"
-        type="warning"
-        :closable="false"
-        show-icon
-        title="分类接口暂不可用"
-        description="分类接口暂时不可用，请稍后点「刷新」重试。"
-      />
-      <ErrorAlert v-else-if="catError" :error="catError" retryable @retry="loadCategories" />
-      <div class="drawer-toolbar">
-        <div class="grow" />
-        <el-button size="small" :loading="catLoading" @click="loadCategories">刷新</el-button>
-        <el-button size="small" type="primary" @click="openCatDialog">新建分类</el-button>
-      </div>
-      <el-table class="dfc-list-table"
-        v-loading="catLoading"
-        :data="categories"
-        row-key="id"
-        size="small"
-        empty-text="暂无业务分类"
-      >
-        <el-table-column label="分类名称" min-width="140">
-          <template #default="{ row }"><span class="cell-name">{{ row.name }}</span></template>
-        </el-table-column>
-        <el-table-column label="共享" width="80">
-          <template #default="{ row }">
-            <span class="pill" :class="row.shared ? 'info' : ''">
-              <span class="dot-sm"></span>{{ row.shared ? '共享' : '不共享' }}
-            </span>
-          </template>
-        </el-table-column>
-        <el-table-column label="可见资产" width="80">
-          <template #default="{ row }">
-            <span class="mono">{{ row.visible_asset_count == null ? '—' : row.visible_asset_count }}</span>
-          </template>
-        </el-table-column>
-        <el-table-column label="版本" width="60">
-          <template #default="{ row }"><span class="mono">{{ dash(row.revision) }}</span></template>
-        </el-table-column>
-        <el-table-column label="创建时间" width="160" class-name="col-secondary" header-class-name="col-secondary">
-          <template #default="{ row }">
-            <span class="mono small nowrap">{{ fullTime(row.created_at) }}</span>
-          </template>
-        </el-table-column>
-        <el-table-column label="最近修改时间" width="170">
-          <template #default="{ row }"><span class="mono small">{{ fullTime(row.updated_at) }}</span></template>
-        </el-table-column>
-        <el-table-column label="操作" width="150" fixed="right">
-          <template #default="{ row }">
-            <div class="row-actions">
-              <el-button link type="primary" size="small" @click="renameCat(row)">改名</el-button>
-              <el-button link type="primary" size="small" @click="toggleShare(row)">
-                {{ row.shared ? '取消共享' : '设为共享' }}
-              </el-button>
-              <el-button link type="danger" size="small" @click="removeCat(row)">删除</el-button>
-            </div>
-          </template>
-        </el-table-column>
-      </el-table>
-    </el-drawer>
-
-    <!-- ── 跨空间引用 ────────────────────────────────── -->
-    <el-drawer v-model="refOpen" size="66%" :title="`跨空间引用 · ${active?.name || ''}`" destroy-on-close :lock-scroll="false">
-      <el-alert
-        v-if="refUnavailable"
-        class="mb12"
-        type="warning"
-        :closable="false"
-        show-icon
-        title="引用接口暂不可用"
-        description="后端尚未提供 /workspaces/{wid}/references，本面板现在只能查看空状态。"
-      />
-      <ErrorAlert v-else-if="refError" :error="refError" retryable @retry="loadReferences" />
-      <el-alert
-        v-if="!refUnavailable && !refError"
-        class="mb12"
-        type="info"
-        :closable="false"
-        show-icon
-        title="这个面板管的是「本空间引用别人的已发布版本」"
-        description="引用会锁定来源资产的一个版本，来源后续改动不影响已建立的引用。要把本空间的算子/模型共享给别人，请到「业务分类」里把对应分类设为共享——共享只放开可见与引用，不授予编辑权。"
-      />
-      <div class="drawer-toolbar ref-form">
-        <el-select v-model="refForm.source_workspace_id" size="small" filterable style="width: 220px" placeholder="来源空间">
-          <el-option v-for="one in sourceSpaces" :key="one.id" :label="`${one.name}（${directionLabel(one.direction)}）`" :value="one.id" />
-        </el-select>
-        <el-select v-model="refForm.source_asset_kind" size="small" style="width: 120px">
-          <el-option label="算子" value="operator" />
-          <el-option label="模型" value="model" />
-        </el-select>
-        <el-input v-model="refForm.source_asset_id" size="small" style="width: 160px" placeholder="源资产 ID" />
-        <el-input v-model="refForm.source_version_id" size="small" style="width: 160px" placeholder="源版本 ID" />
-        <el-select v-model="refForm.target_module" size="small" style="width: 120px">
-          <el-option v-for="one in targetModules" :key="one.value" :label="one.label" :value="one.value" />
-        </el-select>
-        <el-button size="small" type="primary" :disabled="!refFormReady" :loading="saving" @click="createRef">建立引用</el-button>
-        <div class="grow" />
-        <el-button size="small" :loading="refLoading" @click="loadReferences">刷新</el-button>
-      </div>
-      <div class="muted small mb12">
-        引用绑定来源资产的固定版本，不复制归属：来源改动或关闭共享都不会改动已建立的引用；来源被删除时引用会标记为失效，需要重新选择版本。
-      </div>
-      <el-table class="dfc-list-table"
-        v-loading="refLoading"
-        :data="references"
-        row-key="reference_id"
-        size="small"
-        empty-text="这个空间还没有引用其他空间的已发布资产。"
-      >
-        <el-table-column label="引用 ID" min-width="150">
-          <template #default="{ row }"><span class="mono small">{{ row.reference_id }}</span></template>
-        </el-table-column>
-        <el-table-column label="来源空间" min-width="150">
-          <template #default="{ row }">
-            <span class="mono small">{{ row.source_workspace_id }}</span>
-          </template>
-        </el-table-column>
-        <el-table-column label="资产" min-width="170">
-          <template #default="{ row }">
-            <span>{{ row.source_asset_kind === 'operator' ? '算子' : '模型' }}</span>
-            <span class="mono small muted"> / {{ row.source_asset_id }}</span>
-          </template>
-        </el-table-column>
-        <el-table-column label="版本" min-width="130">
-          <template #default="{ row }"><span class="mono small">{{ row.source_version_id }}</span></template>
-        </el-table-column>
-        <el-table-column label="状态" width="100">
-          <template #default="{ row }">
-            <el-tag size="small" :type="refTagType(row.state)" effect="plain">{{ refStateText(row.state) }}</el-tag>
-          </template>
-        </el-table-column>
-        <el-table-column label="操作" width="100" fixed="right">
-          <template #default="{ row }">
-            <el-button v-if="row.state === 'active'" link type="danger" size="small" @click="revokeRef(row)">撤销</el-button>
-            <span v-else class="muted small">不可撤销</span>
-          </template>
-        </el-table-column>
-      </el-table>
-    </el-drawer>
   </div>
 </template>
 
@@ -563,6 +663,7 @@
 import { computed, onMounted, reactive, ref } from 'vue'
 import { useNarrow } from '../../composables/useNarrow'
 import { ElMessage, ElMessageBox } from 'element-plus'
+import { CircleCheck, Clock, CollectionTag, Connection, OfficeBuilding, User } from '@element-plus/icons-vue'
 import { api } from '@/api/client'
 import { BUSINESS_ACTIONS, MODULE_META, getPermissions } from '@/api/permissions'
 import {
@@ -600,7 +701,6 @@ const { isNarrow } = useNarrow()
 
 /* ---------------- 列表 ---------------- */
 const direction = ref('')
-const status = ref('')
 const keyword = ref('')
 const rows = ref([])
 const total = ref(0)
@@ -609,23 +709,19 @@ const size = ref(20)
 const loading = ref(false)
 const listError = ref(null)
 
-/** 右侧计数用的一句话：当前方向 + 命中空间数（方向本身就是筛选条件，不再单独占一行）。 */
-const directionHint = computed(() => {
-  const hit = DIRECTIONS.find((one) => one.value === direction.value)
-  const where = hit ? hit.label : '全部方向'
-  return `${where} · 共 ${total.value} 个空间`
-})
-
-/** 一次清掉方向、状态与关键字，回到「全部方向」的默认视图。 */
+/** 一次清掉方向与关键字，回到「全部方向」的默认视图。 */
 function clearFilters() {
   direction.value = ''
-  status.value = ''
   keyword.value = ''
   onDirectionChange()
 }
 
 const active = computed(() => rows.value.find((one) => one.id === activeId.value) || null)
 const activeId = ref('')
+
+/* 右侧详情抽屉：一个抽屉四个标签，切标签按需请求 */
+const detailOpen = ref(false)
+const detailTab = ref('overview')
 
 /** 全局权限版本：所有安全写请求都要带它（§9.9.1） */
 const permRevision = ref(null)
@@ -665,8 +761,54 @@ function isVersionIssue(e) {
   )
 }
 
-async function load() {
-  loading.value = true
+/* 顶部统计：三项是独立请求的 total，成员合计需要翻页累加 */
+const MEMBER_STAT_PAGES = 8
+const stats = reactive({ active: null, archived: null, members: null, membersTitle: '' })
+
+/** 拿不到的数字统一显示 —，不打断整页。 */
+function statText(value) {
+  return typeof value === 'number' ? fmtInt(value) : '—'
+}
+
+async function loadStatusStat(key) {
+  try {
+    const data = await listWorkspaces({ status: key, page: 1, size: 1 })
+    stats[key] = typeof data.total === 'number' ? data.total : 0
+  } catch (e) {
+    stats[key] = null
+  }
+}
+
+async function loadMemberStat() {
+  stats.membersTitle = ''
+  try {
+    const first = await listWorkspaces({ page: 1, size: 100 })
+    const pages = Math.max(1, Math.ceil((first.total || 0) / 100))
+    if (pages > MEMBER_STAT_PAGES) {
+      stats.members = null
+      stats.membersTitle = '空间太多，未统计'
+      return
+    }
+    const rest = []
+    for (let i = 2; i <= pages; i += 1) rest.push(listWorkspaces({ page: i, size: 100 }))
+    const tail = rest.length ? await Promise.all(rest) : []
+    let sum = 0
+    ;[first, ...tail].forEach((data) => {
+      (data.items || []).forEach((one) => {
+        sum += Number(one.member_count) || 0
+      })
+    })
+    stats.members = sum
+  } catch (e) {
+    stats.members = null
+  }
+}
+
+async function loadStats() {
+  await Promise.all([loadStatusStat('active'), loadStatusStat('archived'), loadMemberStat()])
+}
+
+async function loadList() {
   listError.value = null
   try {
     const data = await listWorkspaces({
@@ -674,7 +816,6 @@ async function load() {
       page: page.value,
       size: size.value,
       q: keyword.value.trim() || undefined,
-      status: status.value || undefined,
     })
     rows.value = data.items
     total.value = data.total
@@ -682,12 +823,19 @@ async function load() {
     const last = Math.max(1, Math.ceil(data.total / size.value))
     if (page.value > last) {
       page.value = last
-      return load()
+      return loadList()
     }
   } catch (e) {
     listError.value = errInfo(e)
     rows.value = []
     total.value = 0
+  }
+}
+
+async function load() {
+  loading.value = true
+  try {
+    await Promise.all([loadList(), loadStats()])
   } finally {
     loading.value = false
   }
@@ -700,6 +848,45 @@ function onDirectionChange() {
 
 async function reloadAll() {
   await Promise.all([loadPermRevision(), load()])
+}
+
+/* ---------------- 右侧详情（一个抽屉，四个标签） ---------------- */
+function resetRefForm() {
+  Object.assign(refForm, {
+    source_workspace_id: '',
+    source_asset_kind: 'operator',
+    source_asset_id: '',
+    source_version_id: '',
+    target_module: targetModules.value[0]?.value || 'model',
+  })
+}
+
+/** 点行 / 点名称都走这里：先落到概览页，成员等数据切到对应标签再拉。 */
+function openDetail(row) {
+  if (!row) return
+  activeId.value = row.id
+  detailTab.value = 'overview'
+  detailOpen.value = true
+  resetRefForm()
+  loadCandidates()
+  // 概览的「跨空间引用」计数来自引用列表；失败只让该卡显示「—」。
+  loadReferences()
+}
+
+/** 切标签时才请求对应数据；归档页只用列表行里的字段，不发请求。 */
+function onDetailTab(name) {
+  if (name === 'members') loadMembers()
+  else if (name === 'categories') loadCategories()
+  else if (name === 'references') {
+    loadReferences()
+    loadSourceSpaces()
+  }
+}
+
+function toggleArchive(row) {
+  if (!row) return
+  if (row.status === 'active') return archive(row)
+  return unarchive(row)
 }
 
 /* ---------------- 新建 / 编辑 / 删除 ---------------- */
@@ -786,6 +973,45 @@ async function submitForm() {
   }
 }
 
+async function archive(row) {
+  const expected = permRevOrWarn()
+  if (expected == null) return
+  const etag = etagOf(row, 'workspace')
+  if (!etag) {
+    ElMessage.warning('缺少空间版本号，请刷新列表后重试')
+    return
+  }
+  try {
+    await ElMessageBox.confirm(
+      `归档「${row.name}」会同时暂停这个空间的全部调度计划：归档后不能新建、编辑、发布或触发，` +
+        '历史数据与审计记录仍可读。需要时可以在编辑弹窗里把状态改回「启用中」。',
+      '归档业务空间',
+      { confirmButtonText: '确认归档', cancelButtonText: '取消', type: 'warning' },
+    )
+  } catch (e) {
+    return
+  }
+  try {
+    await updateWorkspace(
+      row.id,
+      { status: 'archived', expected_permission_revision: expected },
+      etag,
+    )
+    ElMessage.success('空间已归档，相关调度计划已暂停')
+    await reloadAll()
+  } catch (e) {
+    const hint = conflictText(e, '空间')
+    if (hint) {
+      ElMessage.warning(hint)
+      if (isVersionIssue(e)) await reloadAll()
+    } else if (e && e.err === 'workspace.busy') {
+      ElMessage.warning('这个空间还有未完成的跨空间转移，先完成或撤销后再归档')
+    } else {
+      ElMessage.error((e && e.message) || '归档空间失败，请稍后重试')
+    }
+  }
+}
+
 async function purge(row) {
   const expected = permRevOrWarn()
   if (expected == null) return
@@ -833,7 +1059,6 @@ function stateText(state) {
 }
 
 /* ---------------- 成员 ---------------- */
-const membersOpen = ref(false)
 const members = ref([])
 /** `GET /workspaces/{wid}/members` 只在响应顶层给 etag，成员行里没有；写回时必须带它。 */
 const membersEtag = ref('')
@@ -869,17 +1094,41 @@ const memberScopeHint = computed(() => {
   return `当前空间是「${label}」：成员动作只能配 ${label} 模块，其它模块的动作请到对应方向的空间里配置。`
 })
 
-function onRowCommand(command, row) {
-  if (command === 'members') openMembers(row)
-  else if (command === 'categories') openCategories(row)
-  else if (command === 'references') openReferences(row)
-  else if (command === 'delete') purge(row)
-}
-
-async function openMembers(row) {
-  activeId.value = row.id
-  membersOpen.value = true
-  await Promise.all([loadMembers(), loadCandidates()])
+async function unarchive(row) {
+  const expected = permRevOrWarn()
+  if (expected == null) return
+  const etag = etagOf(row, 'workspace')
+  if (!etag) {
+    ElMessage.warning('这个空间的版本号还没取到，先刷新列表再试')
+    return
+  }
+  try {
+    await ElMessageBox.confirm(
+      `解除归档「${row.name}」会让这个空间重新可新建、编辑、发布与触发。` +
+        '按设计 §9.9.2，重新启用不会自动打开原来被暂停的调度计划，需要的话请到调度页逐个恢复。',
+      '解除归档',
+      { confirmButtonText: '确认解除', cancelButtonText: '取消', type: 'info' },
+    )
+  } catch (e) {
+    return
+  }
+  try {
+    await updateWorkspace(
+      row.id,
+      { status: 'active', expected_permission_revision: expected },
+      etag,
+    )
+    ElMessage.success('空间已重新启用（旧调度计划不会自动恢复）')
+    await reloadAll()
+  } catch (e) {
+    const hint = conflictText(e, '空间')
+    if (hint) {
+      ElMessage.error(hint)
+      if (isVersionIssue(e)) await reloadAll()
+    } else {
+      ElMessage.error((e && e.message) || '解除归档失败，请稍后重试')
+    }
+  }
 }
 
 async function loadCandidates() {
@@ -1071,7 +1320,6 @@ async function toggleMember(row) {
 }
 
 /* ---------------- 业务分类 ---------------- */
-const catOpen = ref(false)
 const categories = ref([])
 const catLoading = ref(false)
 const catError = ref(null)
@@ -1088,14 +1336,6 @@ function openCatDialog() {
 
 function unavailable(e) {
   return e && (e.status === 404 || e.status === 501 || e.err === 'common.not_implemented')
-}
-
-async function openCategories(row) {
-  activeId.value = row.id
-  catOpen.value = true
-  catDraft.value = ''
-  catDialogOpen.value = false
-  await loadCategories()
 }
 
 async function loadCategories() {
@@ -1226,7 +1466,6 @@ async function removeCat(row) {
 }
 
 /* ---------------- 跨空间引用 ---------------- */
-const refOpen = ref(false)
 const references = ref([])
 const refLoading = ref(false)
 const refError = ref(null)
@@ -1258,19 +1497,6 @@ const targetModules = computed(() => {
   ]
 })
 
-async function openReferences(row) {
-  activeId.value = row.id
-  refOpen.value = true
-  Object.assign(refForm, {
-    source_workspace_id: '',
-    source_asset_kind: 'operator',
-    source_asset_id: '',
-    source_version_id: '',
-    target_module: targetModules.value[0].value,
-  })
-  await Promise.all([loadReferences(), loadSourceSpaces()])
-}
-
 async function loadSourceSpaces() {
   try {
     const [ops, models] = await Promise.all([
@@ -1299,6 +1525,18 @@ async function loadReferences() {
     refLoading.value = false
   }
 }
+
+/** 概览统计里的引用数：接口不可用/加载失败时显示「—」，不把未知当 0。 */
+const refStatText = computed(() => {
+  if (refLoading.value) return '…'
+  if (refUnavailable.value || refError.value) return '—'
+  return fmtInt(references.value.length)
+})
+const refStatTitle = computed(() => {
+  if (refUnavailable.value) return '后端未提供引用接口'
+  if (refError.value) return '引用列表加载失败'
+  return `已建立 ${references.value.length} 条跨空间引用`
+})
 
 function refStateText(state) {
   if (state === 'active') return '生效中'
@@ -1368,6 +1606,96 @@ onMounted(reloadAll)
 </script>
 
 <style scoped>
+/* ── 页结构：统计 → 清单卡 → 页脚（同 Audits.vue） ─────────────────── */
+/* 抽屉头：状态徽标 + 空间 ID 在左，归档入口贴右（与节点详情同一排布） */
+.ws-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  margin: -4px 0 12px;
+}
+.ws-head-main {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+  min-width: 0;
+}
+.ws-head-actions { flex: 0 0 auto; }
+.ov-stats { margin-bottom: 4px; }
+
+.stat-card {
+  margin-bottom: var(--dfc-gap);
+}
+
+.table-card {
+  display: flex;
+  flex-direction: column;
+  background: var(--dfc-surface);
+  border: 1px solid var(--dfc-line);
+  border-radius: var(--dfc-radius);
+  box-shadow: var(--dfc-shadow-1);
+  overflow: hidden;
+}
+
+.table-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--dfc-gap-sm);
+  padding: 12px 16px;
+  border-bottom: 1px solid var(--dfc-line);
+  flex-wrap: wrap;
+}
+
+.table-title {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  flex-wrap: wrap;
+  min-width: 0;
+}
+
+.section-title {
+  margin: 0;
+  font-size: 13.5px;
+  font-weight: 600;
+  line-height: 20px;
+  color: var(--dfc-text);
+}
+
+.table-counts {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 13px;
+  color: var(--dfc-text-2);
+}
+
+.table-counts strong {
+  font-size: 16px;
+  color: var(--dfc-text);
+}
+
+/* 清单整行可点：行指针 + 名称用链接色，暗示点开右侧详情 */
+.dfc-list-table :deep(.el-table__row) {
+  cursor: pointer;
+}
+
+.ws-name.link {
+  color: var(--el-color-primary);
+}
+
+.is-clickable {
+  cursor: pointer;
+}
+
+/* 可点开的名称统一用链接色；.ws-name 在下方还会覆盖一次正文色，这里用两段选择器压住 */
+.link {
+  color: var(--el-color-primary);
+}
 .toolbar {
   display: flex;
   align-items: center;
@@ -1379,7 +1707,10 @@ onMounted(reloadAll)
 
 .dfc-list-table .op-col .cell,
 .op-col .cell {
-  padding-right: 0;
+  /* 与其它页面一致：保留 Element 默认右内边距 12px，不贴边 */
+  /* 操作列是按钮组，不能按文本省略：会截成「…」 */
+  overflow: visible;
+  text-overflow: clip;
 }
 
 .edit-footer {
@@ -1396,10 +1727,60 @@ onMounted(reloadAll)
   font-size: 12px;
 }
 
+/* 页脚：左侧一句灰字 + 右侧分页，均不撑破窄屏 */
+.table-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--dfc-gap-sm);
+  padding: 12px 16px;
+  border-top: 1px solid var(--dfc-line);
+  flex-wrap: wrap;
+}
+
 .pager {
   display: flex;
-  justify-content: flex-end;
-  margin-top: 10px;
+  flex: 0 1 auto;
+  min-width: 0;
+  max-width: 100%;
+  overflow-x: auto;
+}
+
+/* 归档页：字段面板 + 底部按钮 */
+.detail-fields {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px 20px;
+  margin: 0 0 12px;
+  padding: 14px 16px;
+  border: 1px solid var(--dfc-line);
+  border-radius: var(--dfc-radius);
+  background: var(--dfc-surface-2);
+}
+
+.detail-fields .df-full {
+  grid-column: 1 / -1;
+}
+
+.detail-fields dt {
+  font-size: 12px;
+  line-height: 18px;
+  color: var(--dfc-text-3);
+}
+
+.detail-fields dd {
+  margin: 2px 0 0;
+  font-size: 13px;
+  line-height: 20px;
+  color: var(--dfc-text);
+  word-break: break-all;
+}
+
+.detail-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
 }
 
 .cell-name {
@@ -1471,23 +1852,19 @@ onMounted(reloadAll)
   font-variant-numeric: tabular-nums;
 }
 
-/* 操作列：图标 + 更多菜单，收敛到 92px 且不撑宽表格 */
-.op-icons {
+/* 操作列：三个中文文字按钮（编辑 / 删除 / 归档），靠右对齐、不换行 */
+.op-texts {
   display: inline-flex;
   align-items: center;
-  gap: 2px;
-  justify-content: center;
+  justify-content: flex-end;
+  gap: 8px;
+  white-space: nowrap;
 }
 
-.op-icon {
-  width: 24px;
-  height: 24px;
+.op-texts .op-link {
   padding: 0;
-  color: var(--dfc-text-2);
-}
-
-.op-icon:hover {
-  color: var(--dfc-primary);
+  height: 24px;
+  font-size: 12.5px;
 }
 
 /* 成员/分类/版本三列成组：统一右间距，避免数字贴在一起 */
@@ -1527,12 +1904,17 @@ onMounted(reloadAll)
 }
 .cell-chips .pill { height: 22px; line-height: 22px; box-sizing: border-box; }
 
+/* 账号单元格第二行（姓名）：单行省略，不再把行高顶起来 */
+.cell-sub {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 .status-text { font-size: 13px; font-weight: 600; white-space: nowrap; }
 .status-text.is-ok { color: var(--dfc-primary); }
 .status-text.is-bad { color: var(--dfc-danger); }
 .status-text.is-idle { color: var(--dfc-text-2); font-weight: 400; }
-
-.cell-chips .pill { height: 22px; line-height: 22px; box-sizing: border-box; }
 
 .action-groups {
   width: 100%;

@@ -143,7 +143,7 @@
                 <template #default="{ row }">
                   <div class="row-actions">
                     <el-button link size="small" type="primary" @click="openDetail(row)">查看</el-button>
-                    <el-button
+                    <el-button type="primary"
                       link
                       size="small"
                       :disabled="!workspaceId || !categoryOptions.length"

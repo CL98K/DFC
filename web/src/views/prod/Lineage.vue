@@ -231,7 +231,7 @@
                 <el-table-column label="操作" width="84" align="right" fixed="right">
                   <template #default="{ row }">
                     <div class="row-actions">
-                      <el-button link size="small" @click="pickField(row.out)">影响面</el-button>
+                      <el-button type="primary" link size="small" @click="pickField(row.out)">影响面</el-button>
                     </div>
                   </template>
                 </el-table-column>

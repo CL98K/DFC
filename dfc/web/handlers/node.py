@@ -44,10 +44,10 @@ from __future__ import annotations
 from typing import Any
 
 from dfc.common import paging
-from dfc.common.errors import ApiError
+from dfc.common.errors import ApiError, bad_param
 from dfc.services import idempotency
 from dfc.services.auth import audit, perm
-from dfc.services.node import bootstrap, node, operations
+from dfc.services.node import bootstrap, discover, node, operations
 from dfc.web.handlers.base import ApiHandler
 
 # 与 dfc/web/routes.py 中的 API_PREFIX 一致；此处本地定义，避免循环导入。
@@ -276,7 +276,7 @@ class NodeListHandler(ApiHandler):
 class NodeHandler(ApiHandler):
     """`GET /api/v1/nodes/{id}`（详情）与 `DELETE /api/v1/nodes/{id}`（下线）。"""
 
-    required_perms = {"GET": NODE_READ, "DELETE": NODE_OPERATE}
+    required_perms = {"GET": NODE_READ, "PUT": NODE_OPERATE, "DELETE": NODE_OPERATE}
 
     async def get(self, node_id: str) -> None:
         # 契约 :1280：`include_deleted=true` 是历史读取（可读墓碑详情），只对
@@ -287,6 +287,53 @@ class NodeHandler(ApiHandler):
         self.write_json(
             await node.get_node(self.db, node_id, include_deleted=include_deleted)
         )
+
+    async def put(self, node_id: str) -> None:
+        """编辑节点基本信息（UI 需求 2026-12-06；契约尚未登记，见差异台账）。
+
+        只改登记事实（名称 / 地址 / 平台 / 架构 / 安装目录 / SSH 端口），
+        与 `POST /nodes` 同一套校验；凭据仍只能走 `PUT /nodes/{id}/credentials`
+        成对替换，本入口不接受 `username` / `password`。需要 `node.operate`
+        且仍是内置 super（与登记/下线/替换凭据同档），幂等键可选。
+        """
+        require_operate(self.current_user)
+        body = self.body_json() or {}
+        if not isinstance(body, dict):
+            raise bad_param("body", "请求体必须是 JSON 对象")
+        key = idempotency.extract_key(self, body)
+        request_body = {
+            "name": body.get("name"),
+            "ip": body.get("ip"),
+            "os": body.get("os"),
+            "arch": body.get("arch"),
+            "install_dir": body.get("install_dir"),
+            "ssh_port": body.get("ssh_port"),
+        }
+
+        async def action(conn: Any) -> tuple[int, dict[str, Any]]:
+            receipt = await node.update_node(
+                conn,
+                node_id=node_id,
+                name=body.get("name"),
+                ip=body.get("ip"),
+                os=body.get("os"),
+                arch=body.get("arch"),
+                install_dir=body.get("install_dir"),
+                ssh_port=body.get("ssh_port"),
+                actor=self.current_user,
+            )
+            return 200, receipt
+
+        result = await idempotency.run(
+            self.db,
+            user=self.current_user,
+            method="PUT",
+            canonical_path=f"/api/v1/nodes/{node_id}",
+            key=key,
+            request_body=request_body,
+            action=action,
+        )
+        self.write_json(result.data, status=result.status, message=result.message)
 
     async def delete(self, node_id: str) -> None:
         """下线节点：登记一条 `kind="uninstall"` 的维护记录并回 `202`（契约 §9.13.1 末段）。
@@ -463,8 +510,46 @@ class NodeCredentialsHandler(ApiHandler):
         self.write_json(result.data, status=result.status, message=result.message)
 
 
+class NodeDiscoverHandler(ApiHandler):
+    """`POST /api/v1/nodes/discover`：扫描**指定私网段**里 22 端口开着的地址。
+
+    为什么是 POST：它带 `{cidr}` 入参且不是幂等读——虽然服务层只做只读建连探测，
+    但语义上是「动手探一批地址」，用 POST 才不会让中间层把它当缓存读。
+
+    与设计红线的偏差（差异台账 §3.10 有新条目）：设计前提是「内网离线优先、不主动
+    扫描未知网段」，而本入口会主动去连一个网段。收窄口径由
+    `dfc/services/node/discover.py` 强制：**只有用户点「扫描本网段」才发生**（无定时、
+    无后台巡检）、只接受 `ip_network(...).is_private`、缺省只取本机网卡 `/24`、
+    最多 1024 个地址、只做 TCP 22 建连（不发 SSH 握手、不试口令）。
+
+    权限用 `node.read`（读动作）：它只是「这个网段里有谁开着 22」，不写任何事实。
+    `cidr` 缺省或空串时由服务层自动识别本机私网 `/24`；非私网 / 非法 / IPv6 一律
+    400 `common.bad_param`。`{"state": "new"}` 之类的过滤**还没有契约**，服务层只
+    回答「连通与否」，把「是不是待装节点」留给后续判断（见台账条目）。
+
+    响应 `data`：`{cidr, items[{ip, port, reachable, latency_ms, timed_out}],
+    reachable[{ip, reachable}], truncated, scanned, generated_at, cached,
+    deadline_exceeded}`；形状与前端 `Nodes.vue` 的 `scanLan()` 一致（它读 `items`，
+    只取 `reachable === true`），`reachable` 精简视图同时给出以兼容按 ip 过滤的调用方。
+    """
+
+    required_perms = {"POST": NODE_READ}
+
+    async def post(self) -> None:
+        body = self.body_json()
+        if body is None:
+            body = {}
+        if not isinstance(body, dict):
+            raise bad_param("body", "请求体必须是 JSON 对象")
+        data = await discover.discover(body.get("cidr", None))
+        self.write_json(data)
+
+
 ROUTES = [
     (API_PREFIX + r"/nodes", NodeListHandler),
+    # 必须排在 `/nodes/([^/]+)` 之前：Tornado 首个匹配即命中，否则 `discover` 会被
+    # 当成节点 id 打进 NodeHandler。
+    (API_PREFIX + r"/nodes/discover", NodeDiscoverHandler),
     (API_PREFIX + r"/nodes/([^/]+)/bootstrap", NodeBootstrapHandler),
     # 必须排在 `/nodes/([^/]+)` 之前：Tornado 首个匹配即命中。
     (API_PREFIX + r"/nodes/([^/]+)/credentials", NodeCredentialsHandler),

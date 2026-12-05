@@ -133,6 +133,7 @@ class SelfStatusReporter:
         self._interval = max(1.0, float(interval))
         self._instance = instance_id(component.replace("dfc-", ""))
         self._task: asyncio.Task[None] | None = None
+        self._beats = 0
 
     @property
     def instance(self) -> str:
@@ -154,6 +155,19 @@ class SelfStatusReporter:
             readiness=readiness,
             reason_code=reason,
         )
+        # 心跳本身是作业系统与监控的事实，不写运行日志就不会出现在「运行日志」页；
+        # 但自报周期是 15 s，逐拍落日志噪声过大，按约 60 s 节流一条 INFO（不改任何顶层键，
+        # 消息只带组件/实例/就绪，不含路径与凭据）。
+        self._beats += 1
+        every = max(1, int(round(60.0 / self._interval)))
+        if self._beats % every == 1:
+            log.info(
+                "心跳：component=%s instance=%s readiness=%s（第 %d 次）",
+                self._component,
+                self._instance,
+                readiness,
+                self._beats,
+            )
 
     async def _loop(self) -> None:
         while True:

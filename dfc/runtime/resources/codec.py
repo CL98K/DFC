@@ -20,7 +20,11 @@ import tempfile
 from dataclasses import dataclass
 from typing import Any, Iterable, Sequence
 
-from dfc.runtime.resources.restricted import RestrictedPickleError, loads_rows
+from dfc.runtime.resources.restricted import (
+    ResourceWorksetError,
+    RestrictedPickleError,
+    loads_rows,
+)
 
 FORMAT_VERSION = 1
 PICKLE_PROTOCOL = 5
@@ -264,7 +268,11 @@ def decode(payload: bytes) -> list[dict[str, Any]]:
 
     读取走受限读取器（`dfc/runtime/resources/restricted.py`）：持久格式仍是
     `dfc-resource-pickle5-v1`，但不再用通用 `pickle.loads`——只放行行字典里的
-    标量类型，memo/栈/单值/总规模有界，越权形状一律 `CodecError`。
+    标量类型，栈/memo/单值/当前解析窗口有界，越权形状一律 `CodecError`。
+
+    唯一的例外是**当前解析窗口/工作集不足**：`ResourceWorksetError` 原样向上抛，
+    因为它不是内容损坏（架构 `:256`/`:248`）。若在这里折成 `CodecError`，调用方就会
+    把「本机能力不足」当成「字节坏了」并建议重新发布同一版本，正是设计禁止的说法。
     """
     if not payload:
         raise CodecError("快照 payload 为空")
@@ -272,6 +280,9 @@ def decode(payload: bytes) -> list[dict[str, Any]]:
         return loads_rows(payload)
     except RestrictedPickleError as exc:
         raise CodecError(f"快照字节无法反序列化：{exc}") from exc
+    except ResourceWorksetError:
+        # 容量/工作集不足：调用方要按「实现能力不足」复述，不套用损坏措辞
+        raise
 
 
 def digest(payload: bytes) -> str:

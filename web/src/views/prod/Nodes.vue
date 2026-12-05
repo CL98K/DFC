@@ -124,7 +124,7 @@
               @selection-change="onSelectionChange"
             >
               <el-table-column type="selection" width="40" :selectable="(row) => !isDeleted(row)" />
-              <el-table-column label="节点" min-width="180">
+              <el-table-column label="节点" width="220">
                 <template #default="{ row }">
                   <div class="cell-main">
                     {{ row.name || '—' }}
@@ -134,12 +134,12 @@
                   <div class="cell-sub mono">{{ row.id }}</div>
                 </template>
               </el-table-column>
-              <el-table-column label="地址" width="128" class-name="col-secondary">
+              <el-table-column label="地址" min-width="132" class-name="col-secondary">
                 <template #default="{ row }">
                   <span class="mono">{{ row.ip || '—' }}</span>
                 </template>
               </el-table-column>
-              <el-table-column label="连接状态" width="108">
+              <el-table-column label="连接状态" min-width="112">
                 <template #default="{ row }">
                   <div class="status-stack">
                     <span class="pill" :class="statusPill(row.status)">
@@ -151,7 +151,7 @@
                   </div>
                 </template>
               </el-table-column>
-              <el-table-column label="组件状态" width="100">
+              <el-table-column label="组件状态" min-width="108">
                 <template #default="{ row }">
                   <span
                     v-if="componentState(row).loading"
@@ -160,13 +160,13 @@
                   <span v-else class="pill" :class="componentState(row).pill">{{ componentState(row).text }}</span>
                 </template>
               </el-table-column>
-              <el-table-column label="预留 / 配额" width="146" class-name="col-secondary">
+              <el-table-column label="预留 / 配额" min-width="140" class-name="col-secondary">
                 <template #default="{ row }">
                   <div class="num">{{ dash(row.active_reserved_slots) }} / {{ dash(row.quota) }}</div>
                   <div class="cell-sub" :title="`${quotaSourceText(row.quota_source)} · 配额修订 ${dash(row.quota_revision)}`">修订 {{ dash(row.quota_revision) }}</div>
                 </template>
               </el-table-column>
-              <el-table-column label="可用槽位" width="96" class-name="col-secondary">
+              <el-table-column label="可用槽位" min-width="108" class-name="col-secondary">
                 <template #default="{ row }">
                   <div class="num" :class="{ 'warn-text': row.available_slots === 0 }">
                     {{ dash(row.available_slots) }}
@@ -174,13 +174,13 @@
                   <div class="cell-sub">{{ row.available_slots === 0 ? '已占满' : '可派工' }}</div>
                 </template>
               </el-table-column>
-              <el-table-column label="平台" width="118" class-name="col-secondary">
+              <el-table-column label="平台" min-width="116" class-name="col-secondary">
                 <template #default="{ row }">
                   <div>{{ platformText(row) }}</div>
                   <div class="cell-sub">版本 {{ dash(row.version) }}</div>
                 </template>
               </el-table-column>
-              <el-table-column label="心跳" width="132" class-name="col-secondary">
+              <el-table-column label="心跳" min-width="130" class-name="col-secondary">
                 <template #default="{ row }">
                   <template v-if="isDeleted(row)">
                     <div class="num">{{ dayText(row.deleted_at) }}</div>
@@ -192,57 +192,19 @@
                   </template>
                 </template>
               </el-table-column>
-              <el-table-column label="操作" width="92" align="right" fixed="right">
+              <el-table-column label="操作" width="116" align="right" fixed="right">
                 <template #default="{ row }">
+                  <!-- 行操作只留「编辑 / 删除」：详情靠点行打开；维护操作、进程快照、
+                       日志、终端、凭据、派工开关都在详情的「操作」标签页里。 -->
                   <div class="row-actions" @click.stop>
-                    <el-button link size="small" type="primary" @click="openDetail(row)">详情</el-button>
-                    <el-dropdown
-                      trigger="click"
-                      @command="(command) => onRowCommand(command, row)"
-                    >
-                      <el-button link size="small" type="primary">更多</el-button>
-                      <template #dropdown>
-                        <el-dropdown-menu>
-                          <el-dropdown-item command="ops" :disabled="isDeleted(row)">维护操作</el-dropdown-item>
-                          <el-dropdown-item command="processes" :disabled="isDeleted(row)">进程快照</el-dropdown-item>
-                          <el-dropdown-item
-                            v-if="session.canSeeServiceLog"
-                            command="logs"
-                            :disabled="isDeleted(row)"
-                          >
-                            查看日志
-                          </el-dropdown-item>
-                          <el-dropdown-item
-                            v-if="canTerminal"
-                            command="terminal"
-                            :disabled="isDeleted(row) || !isLinux(row)"
-                          >
-                            <span :title="isLinux(row) ? '' : '交互终端只支持 Linux 节点'">交互终端</span>
-                          </el-dropdown-item>
-                          <el-dropdown-item
-                            v-if="canReplaceCredentials"
-                            command="credentials"
-                            :disabled="isDeleted(row)"
-                          >
-                            替换凭据
-                          </el-dropdown-item>
-                          <el-dropdown-item command="drain" divided :disabled="isDeleted(row) || !canWrite || row.scheduling_disabled">
-                            停止派工
-                          </el-dropdown-item>
-                          <el-dropdown-item command="resume" :disabled="isDeleted(row) || !canWrite || !row.scheduling_disabled">
-                            恢复派工
-                          </el-dropdown-item>
-                          <el-dropdown-item
-                            command="uninstall"
-                            divided
-                            class="is-danger"
-                            :disabled="isDeleted(row) || !canWrite"
-                          >
-                            删除节点
-                          </el-dropdown-item>
-                        </el-dropdown-menu>
-                      </template>
-                    </el-dropdown>
+                    <el-button link size="small" type="primary" @click="openEdit(row)">编辑</el-button>
+                    <el-button
+                      link
+                      size="small"
+                      type="danger"
+                      :disabled="isDeleted(row) || !canWrite"
+                      @click="openUninstall(row)"
+                    >删除</el-button>
                   </div>
                 </template>
               </el-table-column>
@@ -367,64 +329,26 @@
               </div>
 
               <div class="section-label mt16">基本信息</div>
-              <div class="kv-cells">
-                <div class="kv-cell">
-                  <div class="k">名称</div>
-                  <div class="v">{{ detailRow.name || '—' }}</div>
-                </div>
-                <div class="kv-cell">
-                  <div class="k">地址</div>
-                  <div class="v mono">{{ detailRow.ip || '—' }}</div>
-                </div>
-                <div class="kv-cell">
-                  <div class="k">SSH 端口</div>
-                  <div class="v mono">{{ dash(detailRow.ssh_port) }}</div>
-                </div>
-                <div class="kv-cell">
-                  <div class="k">平台</div>
-                  <div class="v">{{ detailRow.os || '未上报（节点上线后自动填充）' }}</div>
-                </div>
-                <div class="kv-cell">
-                  <div class="k">架构</div>
-                  <div class="v">{{ detailRow.arch || '未上报（节点上线后自动填充）' }}</div>
-                </div>
-                <div class="kv-cell">
-                  <div class="k">安装目录</div>
-                  <div class="v mono-sm break-all">{{ detailRow.install_dir || '—' }}</div>
-                </div>
-                <div class="kv-cell">
-                  <div class="k">逻辑核数</div>
-                  <div class="v">
-                    {{ coresText(detailRow) }}
-                    <span v-if="hasLegacyCores(detailRow)" class="dim small">（旧口径 {{ detailRow.cpu_cores }} 核）</span>
-                  </div>
-                </div>
-                <div class="kv-cell">
-                  <div class="k">运行中步骤</div>
-                  <div class="v">{{ runningText(detailRow) }}</div>
-                </div>
-                <div class="kv-cell">
-                  <div class="k">已排步骤</div>
-                  <div class="v">{{ stepsText(detailRow) }}</div>
-                </div>
-                <div class="kv-cell">
-                  <div class="k">节点版本</div>
-                  <div class="v mono">{{ dash(detailRow.version) }}</div>
-                </div>
-                <div class="kv-cell">
-                  <div class="k">控制修订</div>
-                  <div class="v mono">{{ dash(detailRow.control_revision) }}</div>
-                </div>
-                <div class="kv-cell">
-                  <div class="k">凭据更新时间</div>
-                  <div class="v">
-                    {{ stampText(detailRow.credentials_updated_at) }}
-                    <span v-if="detailRow.credentials_updated_at" class="dim small">
-                      （{{ sinceText(detailRow.credentials_updated_at) }}）
-                    </span>
-                  </div>
-                </div>
-              </div>
+              <dl class="detail-fields">
+                <div class="df"><dt>名称</dt><dd>{{ detailRow.name || '—' }}</dd></div>
+                <div class="df"><dt>地址</dt><dd class="mono">{{ detailRow.ip || '—' }}</dd></div>
+                <div class="df"><dt>SSH 端口</dt><dd class="mono">{{ dash(detailRow.ssh_port) }}</dd></div>
+                <div class="df"><dt>平台</dt><dd>{{ detailRow.os || '未上报（节点上线后自动填充）' }}</dd></div>
+                <div class="df"><dt>架构</dt><dd>{{ detailRow.arch || '未上报（节点上线后自动填充）' }}</dd></div>
+                <div class="df df-full"><dt>安装目录</dt><dd class="mono break-all">{{ detailRow.install_dir || '—' }}</dd></div>
+                <div class="df"><dt>逻辑核数</dt><dd>
+                  {{ coresText(detailRow) }}
+                  <span v-if="hasLegacyCores(detailRow)" class="dim small">（旧口径 {{ detailRow.cpu_cores }} 核）</span>
+                </dd></div>
+                <div class="df"><dt>运行中步骤</dt><dd>{{ runningText(detailRow) }}</dd></div>
+                <div class="df"><dt>已排步骤</dt><dd>{{ stepsText(detailRow) }}</dd></div>
+                <div class="df"><dt>节点版本</dt><dd class="mono">{{ dash(detailRow.version) }}</dd></div>
+                <div class="df"><dt>控制修订</dt><dd class="mono">{{ dash(detailRow.control_revision) }}</dd></div>
+                <div class="df"><dt>凭据更新时间</dt><dd>
+                  {{ stampText(detailRow.credentials_updated_at) }}
+                  <span v-if="detailRow.credentials_updated_at" class="dim small">（{{ sinceText(detailRow.credentials_updated_at) }}）</span>
+                </dd></div>
+              </dl>
 
               <template v-if="isDeleted(detailRow)">
                 <div class="section-label mt16">删除记录</div>
@@ -457,20 +381,28 @@
                   @click="startQuotaEdit"
                 >修改配额</el-button>
               </div>
-              <div v-if="quotaEditing" class="quota-inline">
-                <span class="small dim">配额</span>
-                <el-input-number v-model="quotaDraft" size="small" :min="1" :max="quotaMax" :step="1" />
-                <el-button size="small" type="primary" :loading="quotaSaving" @click="saveQuotaInline">保存</el-button>
-                <el-button size="small" @click="quotaEditing = false">取消</el-button>
-                <span class="small dim">可填 1 到 {{ quotaMax }}（{{ quotaMaxReason }}）</span>
-              </div>
               <ErrorAlert v-if="quotaError" :error="quotaError" class="mt8">
                 <template #hint><span class="hint-warn">{{ quotaErrorHint }}</span></template>
               </ErrorAlert>
               <div class="kv-cells">
                 <div class="kv-cell">
                   <div class="k">配额</div>
-                  <div class="v">{{ dash(detailRow.quota) }}</div>
+                  <!-- 点「修改配额」后原地把数值换成输入框，不另起一行，避免和下面的
+                       「生效配额」等只读值割裂。 -->
+                  <div v-if="quotaEditing" class="v quota-cell-edit">
+                    <el-input-number
+                      ref="quotaInput"
+                      v-model="quotaDraft"
+                      size="small"
+                      :min="1"
+                      :max="quotaMax"
+                      :step="1"
+                      controls-position="right"
+                    />
+                    <el-button size="small" type="primary" :loading="quotaSaving" @click="saveQuotaInline">保存</el-button>
+                    <el-button size="small" @click="quotaEditing = false">取消</el-button>
+                  </div>
+                  <div v-else class="v">{{ dash(detailRow.quota) }}</div>
                 </div>
                 <div class="kv-cell">
                   <div class="k">生效配额</div>
@@ -493,6 +425,9 @@
                   <div class="v num">{{ dash(detailRow.available_slots) }}</div>
                 </div>
               </div>
+              <p v-if="quotaEditing" class="small dim quota-hint">
+                可填 1 到 {{ quotaMax }}（{{ quotaMaxReason }}）。
+              </p>
               <p class="tab-note">
                 配额 = 该节点同时可运行的步骤上限；未显式设置时按逻辑核数取默认值（未知时按 8）。
                 可用槽位 = 生效配额 − 预留槽位。
@@ -624,6 +559,70 @@
             </div>
           </el-tab-pane>
 
+          <!-- 组件状态（契约 §9.17.2 GET /nodes/{id}/components/status） -->
+          <el-tab-pane label="组件" name="components" lazy>
+            <div class="tab-pane">
+              <div class="flex items-center gap8 mb8">
+                <span class="dim small">
+                  固定展示 dfc-worker / dfc-report / NATS；alive 不等于 ready，证据质量单独标注。
+                </span>
+                <span class="grow"></span>
+                <el-button size="small" text :loading="nodeCompLoading" @click="loadNodeComponents">刷新</el-button>
+              </div>
+
+              <div v-if="nodeCompLoading && !nodeCompItems.length" class="dim small">正在读取组件状态…</div>
+              <ErrorAlert
+                v-else-if="nodeCompError"
+                :error="nodeCompError"
+                retryable
+                @retry="loadNodeComponents"
+              />
+              <div v-else-if="!nodeCompItems.length" class="empty-box">
+                <div class="empty-title">暂无组件状态</div>
+                <div class="empty-desc">节点组件尚未上报可用的状态采样。</div>
+              </div>
+              <div v-else class="component-cards">
+                <div
+                  v-for="item in nodeCompItems"
+                  :key="item.component + ':' + (item.instance_id || '')"
+                  class="component-card"
+                >
+                  <div class="flex items-center gap8">
+                    <span class="component-title">{{ componentLabel(item.component) }}</span>
+                    <span class="mono-sm dim">{{ item.component }}</span>
+                    <span class="grow"></span>
+                    <el-tag size="small" :type="livenessMeta(item.liveness).type" effect="plain">
+                      {{ livenessMeta(item.liveness).text }}
+                    </el-tag>
+                  </div>
+                  <div class="component-line">
+                    <span>就绪
+                      <span class="pill" :class="pillOf(readinessMeta(item.readiness).type)">{{ readinessMeta(item.readiness).text }}</span>
+                    </span>
+                    <span>质量
+                      <span class="pill" :class="pillOf(qualityMeta(item.quality).type)">{{ qualityMeta(item.quality).text }}</span>
+                    </span>
+                  </div>
+                  <div class="component-line">
+                    最近心跳 {{ ageText(item.age_sec) }}
+                    <span v-if="item.stale" class="pill warn">陈旧</span>
+                  </div>
+                  <div v-if="item.quality_reason" class="component-reason">
+                    {{ qualityReasonText(item.quality_reason) }}
+                  </div>
+                  <div class="component-line mono-sm">实例 {{ item.instance_id || '未知' }}</div>
+                  <div class="component-line mono-sm">
+                    观测 {{ fullTime(item.observed_at) }} · 接收 {{ fullTime(item.received_at) }}
+                  </div>
+                  <div class="component-line mono-sm">
+                    最近证据 {{ fullTime(item.last_seen_at) }} · 来源 {{ item.evidence_source || '—' }}
+                  </div>
+                </div>
+              </div>
+              <div class="mt8 dim small">snapshot_revision {{ nodeCompRevision ?? '—' }}</div>
+            </div>
+          </el-tab-pane>
+
           <el-tab-pane label="操作" name="ops" lazy>
             <div class="tab-pane">
               <div class="section-label">派工</div>
@@ -729,69 +728,7 @@
           </el-tab-pane>
 
 
-          <!-- 组件状态（契约 §9.17.2 GET /nodes/{id}/components/status） -->
-          <el-tab-pane label="组件状态" name="components" lazy>
-            <div class="tab-pane">
-              <div class="flex items-center gap8 mb8">
-                <span class="dim small">
-                  固定展示 dfc-worker / dfc-report / NATS；alive 不等于 ready，证据质量单独标注。
-                </span>
-                <span class="grow"></span>
-                <el-button size="small" text :loading="nodeCompLoading" @click="loadNodeComponents">刷新</el-button>
-              </div>
-
-              <div v-if="nodeCompLoading && !nodeCompItems.length" class="dim small">正在读取组件状态…</div>
-              <ErrorAlert
-                v-else-if="nodeCompError"
-                :error="nodeCompError"
-                retryable
-                @retry="loadNodeComponents"
-              />
-              <div v-else-if="!nodeCompItems.length" class="empty-box">
-                <div class="empty-title">暂无组件状态</div>
-                <div class="empty-desc">节点组件尚未上报可用的状态采样。</div>
-              </div>
-              <div v-else class="component-cards">
-                <div
-                  v-for="item in nodeCompItems"
-                  :key="item.component + ':' + (item.instance_id || '')"
-                  class="component-card"
-                >
-                  <div class="flex items-center gap8">
-                    <span class="component-title">{{ componentLabel(item.component) }}</span>
-                    <span class="mono-sm dim">{{ item.component }}</span>
-                    <span class="grow"></span>
-                    <el-tag size="small" :type="livenessMeta(item.liveness).type" effect="plain">
-                      {{ livenessMeta(item.liveness).text }}
-                    </el-tag>
-                  </div>
-                  <div class="component-line">
-                    <span>就绪
-                      <span class="pill" :class="pillOf(readinessMeta(item.readiness).type)">{{ readinessMeta(item.readiness).text }}</span>
-                    </span>
-                    <span>质量
-                      <span class="pill" :class="pillOf(qualityMeta(item.quality).type)">{{ qualityMeta(item.quality).text }}</span>
-                    </span>
-                  </div>
-                  <div class="component-line">
-                    最近心跳 {{ ageText(item.age_sec) }}
-                    <span v-if="item.stale" class="pill warn">陈旧</span>
-                  </div>
-                  <div v-if="item.quality_reason" class="component-reason">
-                    {{ qualityReasonText(item.quality_reason) }}
-                  </div>
-                  <div class="component-line mono-sm">实例 {{ item.instance_id || '未知' }}</div>
-                  <div class="component-line mono-sm">
-                    观测 {{ fullTime(item.observed_at) }} · 接收 {{ fullTime(item.received_at) }}
-                  </div>
-                  <div class="component-line mono-sm">
-                    最近证据 {{ fullTime(item.last_seen_at) }} · 来源 {{ item.evidence_source || '—' }}
-                  </div>
-                </div>
-              </div>
-              <div class="mt8 dim small">snapshot_revision {{ nodeCompRevision ?? '—' }}</div>
-            </div>
-          </el-tab-pane>
+          
 
         </el-tabs>
       </div>
@@ -802,34 +739,91 @@
       <div class="dialog-body">
         <div class="grid-2">
           <div>
-            <div class="field-label">名称 <span class="req">*</span></div>
+            <div class="field-label"><span class="req">*</span><span class="label-text">名称</span></div>
             <el-input v-model="createForm.name" size="small" maxlength="64" placeholder="例如：运行机-01" @input="clearFieldError('name')" />
             <div v-if="createFieldErrors.name" class="field-error">{{ createFieldErrors.name }}</div>
           </div>
           <div>
-            <div class="field-label">地址 <span class="req">*</span></div>
-            <el-input v-model="createForm.ip" size="small" placeholder="例如：192.168.1.21" @input="clearFieldError('ip')" />
+            <div class="label-row">
+              <div class="field-label"><span class="req">*</span><span class="label-text">地址</span></div>
+              <el-button
+                class="scan-btn"
+                size="small"
+                text
+                type="primary"
+                :loading="scanning"
+                :disabled="creating"
+                @click="scanLan"
+              >扫描本网段</el-button>
+            </div>
+            <el-select
+              v-model="createForm.ip"
+              size="small"
+              filterable
+              allow-create
+              default-first-option
+              clearable
+              fit-input-width
+              placeholder="手输地址，或扫描后从下拉选，例如 192.168.1.21"
+              style="width: 100%"
+              @input="onIpInput"
+              @change="onIpChange"
+              @blur="onIpBlur"
+              @keydown.esc="onIpCancel"
+            >
+              <el-option v-for="ip in ipOptions" :key="ip" :label="ip" :value="ip" />
+            </el-select>
             <div v-if="createFieldErrors.ip" class="field-error">{{ createFieldErrors.ip }}</div>
           </div>
         </div>
-        <div class="mt12">
-          <div class="field-label">安装目录 <span class="req">*</span></div>
-          <el-input
-            v-model="createForm.install_dir"
-            size="small"
-            placeholder="例如 /opt/dfc/node"
-            @input="clearFieldError('install_dir')"
-          />
-          <div v-if="createFieldErrors.install_dir" class="field-error">{{ createFieldErrors.install_dir }}</div>
+        <div class="grid-3 mt12">
+          <div>
+            <div class="field-label"><span class="req">*</span><span class="label-text">操作系统</span></div>
+            <el-select
+              v-model="createForm.os"
+              size="small"
+              placeholder="选择目标机系统"
+              style="width: 100%"
+              @change="clearFieldError('os')"
+            >
+              <el-option label="Windows" value="windows" />
+              <el-option label="Linux" value="linux" />
+            </el-select>
+            <div v-if="createFieldErrors.os" class="field-error">{{ createFieldErrors.os }}</div>
+          </div>
+          <div>
+            <div class="field-label"><span class="req">*</span><span class="label-text">平台架构</span></div>
+            <el-select
+              v-model="createForm.arch"
+              size="small"
+              placeholder="选择 CPU 架构"
+              style="width: 100%"
+              @change="clearFieldError('arch')"
+            >
+              <el-option label="x86_64" value="amd64" />
+              <el-option label="arm64" value="arm64" />
+            </el-select>
+            <div v-if="createFieldErrors.arch" class="field-error">{{ createFieldErrors.arch }}</div>
+          </div>
+          <div>
+            <div class="field-label"><span class="req">*</span><span class="label-text">安装目录</span></div>
+            <el-input
+              v-model="createForm.install_dir"
+              size="small"
+              :placeholder="installDirPlaceholder"
+              @input="clearFieldError('install_dir')"
+            />
+            <div v-if="createFieldErrors.install_dir" class="field-error">{{ createFieldErrors.install_dir }}</div>
+          </div>
         </div>
         <div class="grid-3 mt12">
           <div>
-            <div class="field-label">SSH 端口 <span class="req">*</span></div>
+            <div class="field-label"><span class="req">*</span><span class="label-text">SSH 端口</span></div>
             <el-input v-model="createForm.ssh_port" size="small" placeholder="22" @input="clearFieldError('ssh_port')" />
             <div v-if="createFieldErrors.ssh_port" class="field-error">{{ createFieldErrors.ssh_port }}</div>
           </div>
           <div>
-            <div class="field-label">SSH 账号 <span class="req">*</span></div>
+            <div class="field-label"><span class="req">*</span><span class="label-text">SSH 账号</span></div>
             <el-input
               v-model="createForm.username"
               size="small"
@@ -840,7 +834,7 @@
             <div v-if="createFieldErrors.username" class="field-error">{{ createFieldErrors.username }}</div>
           </div>
           <div>
-            <div class="field-label">SSH 口令 <span class="req">*</span></div>
+            <div class="field-label"><span class="req">*</span><span class="label-text">SSH 口令</span></div>
             <el-input
               v-model="createForm.password"
               type="password"
@@ -979,6 +973,59 @@
     </el-dialog>
 
 
+    <!-- 编辑基本信息（只改登记事实，凭据仍走「替换凭据」） -->
+    <el-dialog v-model="editOpen" title="编辑节点" width="560px" :close-on-click-modal="false">
+      <div class="dialog-body" v-loading="editLoading">
+        <div class="grid-2">
+          <div>
+            <div class="field-label"><span class="req">*</span><span class="label-text">名称</span></div>
+            <el-input v-model="editForm.name" size="small" maxlength="64" placeholder="例如：运行机-01" />
+            <div v-if="editFieldErrors.name" class="field-error">{{ editFieldErrors.name }}</div>
+          </div>
+          <div>
+            <div class="field-label"><span class="req">*</span><span class="label-text">地址</span></div>
+            <el-input v-model="editForm.ip" size="small" placeholder="IP 或主机名" />
+            <div v-if="editFieldErrors.ip" class="field-error">{{ editFieldErrors.ip }}</div>
+          </div>
+        </div>
+        <div class="grid-3 mt12">
+          <div>
+            <div class="field-label"><span class="req">*</span><span class="label-text">操作系统</span></div>
+            <el-select v-model="editForm.os" size="small" style="width: 100%">
+              <el-option label="Windows" value="windows" />
+              <el-option label="Linux" value="linux" />
+            </el-select>
+            <div v-if="editFieldErrors.os" class="field-error">{{ editFieldErrors.os }}</div>
+          </div>
+          <div>
+            <div class="field-label"><span class="req">*</span><span class="label-text">平台架构</span></div>
+            <el-select v-model="editForm.arch" size="small" style="width: 100%">
+              <el-option label="x86_64" value="amd64" />
+              <el-option label="arm64" value="arm64" />
+            </el-select>
+            <div v-if="editFieldErrors.arch" class="field-error">{{ editFieldErrors.arch }}</div>
+          </div>
+          <div>
+            <div class="field-label"><span class="req">*</span><span class="label-text">安装目录</span></div>
+            <el-input v-model="editForm.install_dir" size="small" :placeholder="editInstallPlaceholder" />
+            <div v-if="editFieldErrors.install_dir" class="field-error">{{ editFieldErrors.install_dir }}</div>
+          </div>
+        </div>
+        <div class="grid-2 mt12">
+          <div>
+            <div class="field-label"><span class="label-text">SSH 端口</span></div>
+            <el-input v-model="editForm.ssh_port" size="small" placeholder="22" />
+            <div v-if="editFieldErrors.ssh_port" class="field-error">{{ editFieldErrors.ssh_port }}</div>
+          </div>
+        </div>
+        <ErrorAlert v-if="editError" :error="editError" class="mt12" />
+      </div>
+      <template #footer>
+        <el-button size="small" @click="editOpen = false">取消</el-button>
+        <el-button size="small" type="primary" :loading="editSaving" @click="submitEdit">保存</el-button>
+      </template>
+    </el-dialog>
+
     <!-- 替换凭据 -->
     <el-dialog v-model="credOpen" title="替换凭据" width="480px" :close-on-click-modal="false">
       <div class="dialog-body">
@@ -1079,7 +1126,7 @@
 </template>
 
 <script setup>
-import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { useRoute } from 'vue-router'
 import ErrorAlert from '@/components/prod/ErrorAlert.vue'
@@ -1095,8 +1142,9 @@ import {
   putNodeQuota,
   registerNodeOperation,
   replaceNodeCredentials,
+  updateNode,
 } from '@/api/nodes'
-import { newIdempotencyKey } from '@/api/client'
+import api, { newIdempotencyKey } from '@/api/client'
 import { getNodeRuntimeLogs } from '@/api/serviceLog'
 import { getNodeComponentsStatus } from '@/api/components'
 import { arrayOf, copyText, errInfo, pageOf } from '@/utils/prod'
@@ -1165,7 +1213,7 @@ async function batchDelete() {
   }
   batchBusy.value = ''
   clearBatch()
-  await load()
+  await reloadFresh()
   if (failed) {
     ElMessage.warning(`批量删除完成：成功 ${ok} 个，失败 ${failed} 个（原因见单条删除）。`)
   } else {
@@ -1258,6 +1306,13 @@ async function load() {
   } finally {
     loading.value = false
   }
+}
+
+// 写操作（新增/删除/配额/下线）之后必须换一页：冻结页身份会让服务端原样返回旧页，
+// 已删除的节点仍留在里面。清掉 `snapshotId` 再取，才是一次真正的新读。
+async function reloadFresh() {
+  snapshotId.value = ''
+  await load()
 }
 
 // ---------------------------------------------------------------- 实时通道（§7.6 / §9.6）
@@ -1719,6 +1774,88 @@ async function loadOps() {
   }
 }
 
+// ---------------------------------------------------------------- 编辑基本信息
+const editOpen = ref(false)
+const editLoading = ref(false)
+const editSaving = ref(false)
+const editError = ref(null)
+const editRow = ref(null)
+const editForm = reactive({
+  name: '',
+  ip: '',
+  os: '',
+  arch: '',
+  install_dir: '',
+  ssh_port: '22',
+})
+const editFieldErrors = reactive({})
+
+const editInstallPlaceholder = computed(() =>
+  editForm.os === 'windows' ? '例如 D:\\\\DFC\\\\node' : '例如 /opt/dfc/node',
+)
+
+async function openEdit(row) {
+  editError.value = null
+  for (const key of Object.keys(editFieldErrors)) delete editFieldErrors[key]
+  editRow.value = row
+  editLoading.value = true
+  editOpen.value = true
+  try {
+    // 列表投影不含安装目录，编辑前按 id 取一次详情（详情多出 install_dir 等非秘密事实）
+    const detail = await api.get(`/nodes/${encodeURIComponent(row.id)}`)
+    editForm.name = detail.name || ''
+    editForm.ip = detail.ip || ''
+    editForm.os = detail.os || ''
+    editForm.arch = detail.arch || ''
+    editForm.install_dir = detail.install_dir || ''
+    editForm.ssh_port = detail.ssh_port ? String(detail.ssh_port) : '22'
+  } catch (e) {
+    editError.value = errInfo(e)
+  } finally {
+    editLoading.value = false
+  }
+}
+
+function validateEdit() {
+  for (const key of Object.keys(editFieldErrors)) delete editFieldErrors[key]
+  if (!editForm.name.trim()) editFieldErrors.name = '请填写节点名称'
+  if (!editForm.ip.trim()) editFieldErrors.ip = '请填写 IP 或主机名'
+  if (!editForm.os) editFieldErrors.os = '请选择操作系统'
+  if (!editForm.arch) editFieldErrors.arch = '请选择平台架构'
+  if (!editForm.install_dir.trim()) editFieldErrors.install_dir = '请填写安装目录'
+  const portText = String(editForm.ssh_port ?? '').trim()
+  const port = portText === '' ? 22 : Number(portText)
+  if (!Number.isInteger(port) || port < 1 || port > 65535) {
+    editFieldErrors.ssh_port = '请填写 1–65535 的端口'
+  }
+  return !Object.keys(editFieldErrors).length
+}
+
+async function submitEdit() {
+  if (!validateEdit()) return
+  const portText = String(editForm.ssh_port ?? '').trim()
+  const sshPort = portText === '' ? 22 : Number(portText)
+  editSaving.value = true
+  editError.value = null
+  try {
+    await updateNode(editRow.value.id, {
+      name: editForm.name.trim(),
+      ip: editForm.ip.trim(),
+      os: editForm.os,
+      arch: editForm.arch,
+      install_dir: editForm.install_dir.trim(),
+      ssh_port: sshPort,
+    })
+    ElMessage.success('节点基本信息已更新。')
+    editOpen.value = false
+    await reloadFresh()
+  } catch (e) {
+    editError.value = errInfo(e)
+  } finally {
+    editSaving.value = false
+  }
+}
+
 // ---------------------------------------------------------------- 新增节点
 const createOpen = ref(false)
 const creating = ref(false)
@@ -1726,11 +1863,115 @@ const createError = ref(null)
 const createForm = reactive({
   name: '',
   ip: '',
+  os: '',
+  arch: '',
   install_dir: '',
   ssh_port: '22',
   username: '',
   password: '',
 })
+
+// 地址是「可输入 + 可下拉选」：候选 = 已登记节点的地址 + 本机记下的最近输入。
+// 网段扫描只在用户点「扫描本网段」时手动触发一次（`POST /nodes/discover`，仅私网、
+// 仅 TCP 22 建连），不做后台/定时扫描；候选 = 本次命中 + 已登记地址 + 本机输入历史。
+const IP_HISTORY_KEY = 'dfc.node.ipHistory'
+const IP_HISTORY_MAX = 12
+
+function readStoredIps() {
+  try {
+    const raw = window.localStorage.getItem(IP_HISTORY_KEY)
+    const list = raw ? JSON.parse(raw) : []
+    return Array.isArray(list) ? list.filter((s) => typeof s === 'string') : []
+  } catch (e) {
+    return []
+  }
+}
+
+const storedIps = ref(readStoredIps())
+
+const ipHistory = computed(() => {
+  const seen = new Set()
+  for (const row of rows.value) {
+    const ip = String(row?.ip || '').trim()
+    if (ip) seen.add(ip)
+  }
+  for (const ip of storedIps.value) {
+    const text = String(ip || '').trim()
+    if (text) seen.add(text)
+  }
+  return [...seen]
+})
+
+// 下拉候选 = 本次扫描命中（置顶，只存在内存里）∪ 已登记节点地址 ∪ 本机手输历史。
+// 扫描结果不写 localStorage：网段会变，缓存下来只会让过期地址一直挂在候选里。
+const scanning = ref(false)
+const scannedIps = ref([])
+
+const ipOptions = computed(() => {
+  const seen = new Set()
+  const out = []
+  for (const ip of [...scannedIps.value, ...ipHistory.value]) {
+    const text = String(ip || '').trim()
+    if (text && !seen.has(text)) {
+      seen.add(text)
+      out.push(text)
+    }
+  }
+  return out
+})
+
+/**
+ * 扫描本机所在网段：`POST /nodes/discover`，请求体 `{cidr: null}` 让后端自己挑网段。
+ * 响应 `{code:0,data:{cidr, items:[{ip,port,reachable,latency_ms}], truncated, generated_at}}`。
+ * 只把 `reachable === true` 的地址并入下拉候选（置顶、去重），不改动已填的 createForm.ip；
+ * 失败只提示，不重试（client 层也不自动重试）。/24 逐个探测可能要十几秒，超时单独放宽到 30s。
+ */
+async function scanLan() {
+  if (scanning.value) return
+  scanning.value = true
+  try {
+    const data = await api.post('/nodes/discover', { cidr: null }, { timeout: 30000 })
+    const items = Array.isArray(data?.items) ? data.items : []
+    const hits = []
+    for (const item of items) {
+      if (!item || item.reachable !== true) continue
+      const ip = String(item.ip || '').trim()
+      if (ip && !hits.includes(ip)) hits.push(ip)
+    }
+    scannedIps.value = hits
+    if (!hits.length) {
+      // 零结果要说清口径：探测只认「22 端口能建 TCP 连接」，Windows 主机、路由器
+      // 和没装 sshd 的 Linux 都不会出现——否则用户会以为是扫描坏了。
+      ElMessage.warning({
+        message: `扫描 ${data?.cidr || '本网段'} 共 ${
+          data?.scanned ?? '—'
+        } 个地址，没有发现开着 22 端口的主机。只探测 22 端口的 TCP 建连，家用路由器/Windows 主机一般不开；可直接手输 IP 登记。`,
+        duration: 8000,
+      })
+    } else {
+      ElMessage.success(
+        `扫描 ${data?.cidr || '本网段'}：${hits.length} 个可达地址已置顶到下拉候选${data?.truncated ? '（结果已截断）' : ''}`,
+      )
+    }
+  } catch (e) {
+    const info = errInfo(e)
+    ElMessage.warning(`扫描失败：${info?.message || '请稍后重试'}`)
+  } finally {
+    scanning.value = false
+  }
+}
+
+function rememberIp(ip) {
+  const text = String(ip || '').trim()
+  if (!text) return
+  const next = [text, ...storedIps.value.filter((x) => x !== text)].slice(0, IP_HISTORY_MAX)
+  storedIps.value = next
+  try {
+    window.localStorage.setItem(IP_HISTORY_KEY, JSON.stringify(next))
+  } catch (e) {
+    // 存不下不影响登记，只是下次没候选
+  }
+}
 
 // 校验错误贴字段展示：空值不提交，逐项提示
 const createFieldErrors = reactive({})
@@ -1739,10 +1980,46 @@ function clearFieldError(key) {
   if (createFieldErrors[key]) delete createFieldErrors[key]
 }
 
+// el-select 的 allow-create 只在「回车/点选」时把输入写回 v-model；失焦（点别的字段、直接点「登记节点」）
+// 会把已经敲好的地址丢掉。这里用输入事件记下原文，失焦时兜底写回 createForm.ip，保证「输入即生效」。
+const ipTyped = ref('')
+const ipDirty = ref(false)
+
+function onIpInput(event) {
+  if (event?.target?.tagName !== 'INPUT') return
+  ipDirty.value = true
+  ipTyped.value = String(event.target.value ?? '')
+}
+
+function onIpChange(value) {
+  createForm.ip = String(value ?? '')
+  clearFieldError('ip')
+  ipDirty.value = false
+  ipTyped.value = ''
+}
+
+function onIpBlur() {
+  if (ipDirty.value) {
+    const typed = ipTyped.value.trim()
+    if (typed !== String(createForm.ip || '').trim()) createForm.ip = typed
+    clearFieldError('ip')
+  }
+  ipDirty.value = false
+  ipTyped.value = ''
+}
+
+// Esc 是「放弃这次输入」：清掉草稿，失焦时就不会把被放弃的文字写回去
+function onIpCancel() {
+  ipDirty.value = false
+  ipTyped.value = ''
+}
+
 function validateCreate() {
   for (const key of Object.keys(createFieldErrors)) delete createFieldErrors[key]
   if (!createForm.name.trim()) createFieldErrors.name = '请填写节点名称'
   if (!createForm.ip.trim()) createFieldErrors.ip = '请填写节点地址'
+  if (!createForm.os) createFieldErrors.os = '请选择操作系统'
+  if (!createForm.arch) createFieldErrors.arch = '请选择平台架构'
   if (!createForm.install_dir.trim()) createFieldErrors.install_dir = '请填写安装目录（绝对路径）'
   const portText = String(createForm.ssh_port ?? '').trim()
   const sshPort = portText === '' ? NaN : Number(portText)
@@ -1753,6 +2030,11 @@ function validateCreate() {
   if (!createForm.password) createFieldErrors.password = '请填写 SSH 口令'
   return !Object.keys(createFieldErrors).length
 }
+
+// 目录写法跟着「操作系统」变：Windows 是盘符路径，Linux 是 /opt 下级目录。
+const installDirPlaceholder = computed(() =>
+  createForm.os === 'windows' ? '例如 D:\\DFC\\node' : '例如 /opt/dfc/node',
+)
 
 const createErrorHint = computed(() => {
   const code = createError.value?.err
@@ -1775,6 +2057,11 @@ function openCreate() {
   for (const key of Object.keys(createFieldErrors)) delete createFieldErrors[key]
   createForm.name = ''
   createForm.ip = ''
+  createForm.os = ''
+  createForm.arch = ''
+  scannedIps.value = []
+  ipDirty.value = false
+  ipTyped.value = ''
   createForm.install_dir = ''
   createForm.ssh_port = '22'
   createForm.username = ''
@@ -1792,17 +2079,21 @@ async function submitCreate() {
     const body = {
       name: createForm.name.trim(),
       ip: createForm.ip.trim(),
+      os: createForm.os,
+      arch: createForm.arch,
       install_dir: createForm.install_dir.trim(),
       ssh_port: sshPort,
       username: createForm.username.trim(),
       password: createForm.password,
     }
     await createNode(body)
+    // 登记成功后把地址记进本机历史，下次新增时下拉里就有它
+    rememberIp(body.ip)
     // 口令只在这一处进入请求体：提交后立刻从表单里抹掉，不留在内存里的响应式对象中太久
     createForm.password = ''
     ElMessage.success('已登记为待上线，等节点上报心跳。')
     createOpen.value = false
-    await load()
+    await reloadFresh()
   } catch (e) {
     createError.value = errInfo(e)
   } finally {
@@ -1837,7 +2128,7 @@ async function quickControl(row, kind) {
     if (kind === 'resume') body.drain_operation_id = row.active_drain_operation_id
     await registerNodeOperation(row.id, body, { idempotencyKey: newIdempotencyKey() })
     ElMessage.success(kind === 'drain' ? '已登记下线，任务结束后停机。' : '已登记恢复派工。')
-    await load()
+    await reloadFresh()
   } catch (e) {
     const info = errInfo(e)
     if (e?.err === 'node.control_conflict') {
@@ -2004,6 +2295,7 @@ const quotaSaving = ref(false)
 const quotaError = ref(null)
 const quotaEditing = ref(false)
 const quotaDraft = ref(1)
+const quotaInput = ref(null)
 
 const quotaMax = computed(() => {
   const cores = logicalCoresOf(detailRow.value)
@@ -2027,6 +2319,7 @@ function startQuotaEdit() {
   quotaDraft.value = typeof detailRow.value.quota === 'number' ? detailRow.value.quota : 1
   quotaError.value = null
   quotaEditing.value = true
+  nextTick(() => quotaInput.value?.focus?.())
 }
 
 async function saveQuotaInline() {
@@ -2046,7 +2339,7 @@ async function saveQuotaInline() {
     })
     ElMessage.success('配额已更新。')
     quotaEditing.value = false
-    await load()
+    await reloadFresh()
     const fresh = rows.value.find((r) => r.id === (updated?.id || detailRow.value.id))
     if (fresh) detailRow.value = fresh
   } catch (e) {
@@ -2207,7 +2500,7 @@ async function submitUninstall() {
     )
     uninstallOpen.value = false
     detailOpen.value = false
-    await load()
+    await reloadFresh()
   } catch (e) {
     uninstallError.value = errInfo(e)
     const blocked = blockedSentences(blockedReasonsOf(e))
@@ -2273,21 +2566,6 @@ function queueComponentStates(list) {
 watch(rows, (list) => queueComponentStates(list))
 
 // ---------------------------------------------------------------- 行操作分发
-function onRowCommand(command, row) {
-  if (!row) return
-  if (!isDeleted(row)) {
-    if (command === 'ops') return openOps(row)
-    if (command === 'processes') return openProcesses(row)
-    if (command === 'logs') return openLogs(row)
-    if (command === 'terminal') return openTerminal(row)
-    if (command === 'credentials') return openCredentials(row)
-    if (command === 'drain') return quickControl(row, 'drain')
-    if (command === 'resume') return quickControl(row, 'resume')
-    if (command === 'uninstall') return openUninstall(row)
-    return
-  }
-  ElMessage.info('节点已删除，不能再操作。')
-}
 
 onMounted(async () => {
   await load()
@@ -2295,8 +2573,15 @@ onMounted(async () => {
   const deepNodeId = String(route.query.node || '')
   if (deepNodeId) {
     const hit = rows.value.find((r) => r.id === deepNodeId)
-    if (hit) openDetail(hit)
-    else ElMessage.info('未找到该节点，可能已删除或不在当前一页。')
+    if (hit) {
+      openDetail(hit)
+      // 深链可指定详情标签（告警目标跳转：组件→components、容量→capacity）
+      const deepTab = String(route.query.tab || '')
+      if (['overview', 'capacity', 'preflight', 'components', 'ops'].includes(deepTab)) {
+        detailTab.value = deepTab
+        onDetailTab(deepTab)
+      }
+    } else ElMessage.info('未找到该节点，可能已删除或不在当前一页。')
   }
   // 订阅与上面那次 HTTP 用同一 page/size/filter，拿到的才是同一页
   client.subscribe([subscribeParams()])
@@ -2316,6 +2601,31 @@ onBeforeUnmount(() => {
 .layout-stack {
   display: block;
 }
+.detail-fields {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px 20px;
+  margin: 0 0 12px;
+  padding: 14px 16px;
+  border: 1px solid var(--dfc-line);
+  border-radius: var(--dfc-radius);
+  background: var(--dfc-surface-2);
+}
+.detail-fields .df-full {
+  grid-column: 1 / -1;
+}
+.detail-fields dt {
+  font-size: 12px;
+  line-height: 18px;
+  color: var(--dfc-text-3);
+}
+.detail-fields dd {
+  margin: 2px 0 0;
+  font-size: 13px;
+  line-height: 20px;
+  color: var(--dfc-text);
+  word-break: break-all;
+}
 .ml8 {
   margin-left: 8px;
 }
@@ -2329,10 +2639,37 @@ onBeforeUnmount(() => {
   font-size: 12px;
   color: var(--dfc-text-2);
   margin-bottom: 4px;
+  /* 星号恒在字段名左侧且紧贴：显式 flex + order，任何写法都不会被推到右侧空白处 */
+  display: flex;
+  align-items: baseline;
+  justify-content: flex-start;
+  gap: 0;
+  text-align: left;
 }
 .req {
-  margin-left: 2px;
+  order: 0;
+  margin-left: 0;
+  margin-right: 2px;
   color: var(--dfc-danger, #dc2626);
+}
+.field-label .label-text {
+  order: 1;
+}
+.label-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 4px;
+}
+.label-row .field-label {
+  margin-bottom: 0;
+}
+.scan-btn {
+  flex: none;
+  height: auto;
+  padding: 0;
+  font-size: 12px;
 }
 .field-error {
   margin-top: 3px;
@@ -2534,13 +2871,16 @@ onBeforeUnmount(() => {
   line-height: 1;
 }
 .inline-edit:hover { color: var(--el-color-primary-light-3); }
-.quota-inline {
+/* 配额原地编辑：数值格里换成 输入框 + 保存/取消，窄屏自动折行 */
+.quota-cell-edit {
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: 6px;
   flex-wrap: wrap;
-  margin: 8px 0 4px;
+  font-weight: 400;
 }
+.quota-cell-edit :deep(.el-input-number) { width: 116px; }
+.quota-hint { margin: 8px 0 0; }
 /* 配额区标题行：标题在左、修改入口贴右，不再漂在卡片底部 */
 .quota-head {
   display: flex;

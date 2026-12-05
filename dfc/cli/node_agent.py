@@ -292,6 +292,8 @@ def main(argv: list[str] | None = None) -> int:
         extra_handlers=((common.LeaseHeldError, common.EXIT_LEASE),),
         role="node",
         preflight=_startup_preflight,
+        # 控制面自报（§9.17.4）：节点协调进程同样自报 alive/ready。
+        self_report=True,
     )
 
 

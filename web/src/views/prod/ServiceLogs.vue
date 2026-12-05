@@ -3,8 +3,8 @@
 
   · 上区：系统服务（控制面进程）的运行状态；清单随服务增减，不在文案里写死数量。
     状态只做展示：没有上报就是 unknown / null，不推导、不补默认值。
-  · 下区：点选某个服务后，按「scope + component + instance_id 精确一致」找日志来源，
-    找不齐就明确说「无日志来源 / 进程标识不一致」，绝不对其它进程或同类首项降级。
+  · 下区：点选某个服务后，按「scope + component」找日志来源（不再绑定进程标识 instance_id），
+    找不到就明确说「无日志来源」，绝不拿其它组件顶替。
   · 日志查看器保留 5s 有界轮询（仅当前选中组件、最多一个在途）、409 游标过期重取尾。
   · 节点组件状态不在此页展示：旧深链 /service-logs?node_id=... 直接引导到「节点管理」，
     避免同一份状态出现第二个不同步的入口。
@@ -71,10 +71,8 @@
                 </span>
                 <span v-if="row.stale" class="pill danger"><span class="dot-sm"></span>数据陈旧</span>
               </div>
-              <div class="component-sub">最近心跳 {{ heartbeatText(row) }}</div>
               <div class="component-sub">最近上报 {{ row.last_seen_at ? fullTime(row.last_seen_at) : '—' }}</div>
               <div v-if="row.quality_reason" class="component-reason">{{ plainReason(row.quality_reason) }}</div>
-              <div class="component-sub mono-sm">进程标识 {{ row.instance_id || '未知' }} · {{ evidenceText(row) }}</div>
             </div>
           </div>
 
@@ -139,77 +137,12 @@
           <div class="toolbar">
             <el-switch v-model="autoRefresh" size="small" active-text="自动刷新" />
             <el-button size="small" :loading="tailLoading" @click="refreshTail">刷新</el-button>
-            <el-button size="small" text :loading="sourceState === 'loading'" @click="openLogs">重新匹配来源</el-button>
             <el-button size="small" text @click="closeLogs">关闭</el-button>
           </div>
         </div>
 
         <div class="card-body">
           <!-- 身份：契约 §9.17 的 component:instance@host:pid，按段展示；缺哪段写「未提供」，不补默认值 -->
-          <div class="src-bar">
-            <div class="src-ident">
-              <span class="src-cap">日志身份</span>
-              <span class="src-seg">
-                <span class="src-k">组件</span>
-                <span class="mono src-v">{{ selected.component }}</span>
-              </span>
-              <span class="src-colon">:</span>
-              <span class="src-seg">
-                <span class="src-k">进程</span>
-                <span class="mono src-v" :class="{ 'is-null': !selected.instance_id }">{{ selected.instance_id || '未提供' }}</span>
-              </span>
-              <span class="src-colon">@</span>
-              <span class="src-seg">
-                <span class="src-k">节点</span>
-                <span class="mono src-v" :class="{ 'is-null': !selected.node_id }">{{ selected.node_id || '未提供' }}</span>
-              </span>
-            </div>
-            <div class="src-actions">
-              <el-tooltip
-                v-if="selected.node_id"
-                content="到节点管理查看该节点的容量、组件与预检"
-                placement="top"
-              >
-                <el-button size="small" text @click="jumpNode">节点详情</el-button>
-              </el-tooltip>
-              <el-tooltip content="到运行监控按执行查看调度" placement="top">
-                <el-button size="small" text @click="goRuntime">运行监控</el-button>
-              </el-tooltip>
-            </div>
-          </div>
-
-          <!-- 容量 / spool 状态条：只显示接口真的给了的读数，其余写口径 -->
-          <div v-if="source" class="cap-strip">
-            <div class="cap-item">
-              <span class="cap-k">采集状态</span>
-              <span class="pill" :class="collectionTone"><span class="dot-sm"></span>{{ collectionText }}</span>
-            </div>
-            <div class="cap-item">
-              <span class="cap-k">来源世代</span>
-              <span class="cap-v mono">{{ source.source_generation == null ? '—' : source.source_generation }}</span>
-            </div>
-            <div class="cap-item">
-              <span class="cap-k">缓存窗口</span>
-              <span class="cap-v mono">{{ cacheWindow }}</span>
-            </div>
-            <div class="cap-item">
-              <span class="cap-k">最近接收</span>
-              <span class="cap-v mono">{{ source.last_received_at ? fullTime(source.last_received_at) : '—' }}</span>
-            </div>
-            <div class="cap-item">
-              <span class="cap-k">缺口</span>
-              <span class="cap-v">{{ gapText }}</span>
-            </div>
-            <div class="cap-item">
-              <span class="cap-k">来源登记</span>
-              <span class="cap-v mono" title="接口每次最多扫描 256 个来源">{{ sourceTotal }} / 256</span>
-            </div>
-          </div>
-          <div v-if="source" class="cap-note">
-            容量口径：单源 4 × 16 MiB、保留 14 天；上报 spool 32 MiB/源、128 MiB/节点；接口 spool 64 MiB/源、1 GiB 全局（可观测性设计 §3.3）。
-            接口不返回实时字节读数，这里不编造占用率。
-          </div>
-
           <div class="filters">
             <el-select v-model="level" size="small" class="w110" placeholder="全部级别" @change="onFilterChange">
               <el-option v-for="l in LEVELS" :key="l.value || 'all'" :label="l.label" :value="l.value" />
@@ -238,16 +171,7 @@
             <span class="filter-hint">关键字只过滤已加载的这一页</span>
           </div>
 
-          <div v-if="sourceState === 'loading'" class="cell-note dim">正在按组件与进程标识匹配日志来源…</div>
-
-          <el-alert
-            v-else-if="sourceState === 'instance_missing'"
-            type="warning"
-            :closable="false"
-            show-icon
-            title="进程标识不一致：状态缺少进程标识"
-            description="无法确认日志来源属于当前进程；为避免串读其它进程，这里不选任何来源，也不回退到同类首项。"
-          />
+          <div v-if="sourceState === 'loading'" class="cell-note dim">正在按组件匹配日志来源…</div>
 
           <el-alert
             v-else-if="sourceState === 'no_source'"
@@ -255,16 +179,7 @@
             :closable="false"
             show-icon
             title="无日志来源"
-            :description="'当前没有登记 ' + selected.component + (selected.instance_id ? ' / ' + selected.instance_id : '') + ' 的日志来源；上报接通后这里会出现最近日志。'"
-          />
-
-          <el-alert
-            v-else-if="sourceState === 'mismatch'"
-            type="warning"
-            :closable="false"
-            show-icon
-            title="进程标识不一致"
-            :description="'已登记来源的进程标识与当前组件状态不一致，不能猜用其它进程的日志。候选进程标识：' + (candidates.map((c) => c.instance_id || '（无进程标识）').join('、') || '无')"
+            :description="'当前没有登记 ' + selected.component + ' 的日志来源；上报接通后这里会出现最近日志。'"
           />
 
           <el-alert
@@ -515,11 +430,6 @@ function plainReason(reason) {
   return (REASON_TEXT[text] || text).replace(/证据/g, '上报')
 }
 
-function evidenceText(row) {
-  if (!row.evidence_source || row.evidence_source === 'none') return '无上报来源'
-  return '来源 ' + row.evidence_source
-}
-
 /* ---------------- 依赖服务（数据库等，基本连接探测） ---------------- */
 const dependencies = ref([])
 const depsLoading = ref(false)
@@ -615,8 +525,7 @@ const selected = ref(null)
 const source = ref(null)
 /** 本次扫描到的来源登记数（接口不返回 total，按分页累计） */
 const sourceTotal = ref(0)
-const candidates = ref([])
-const sourceState = ref('idle') // idle | loading | ready | no_source | instance_missing | mismatch | error
+const sourceState = ref('idle') // idle | loading | ready | no_source | unavailable | error
 const sourceError = ref(null)
 const viewerSeq = ref(0)
 
@@ -632,7 +541,6 @@ function resetLogs() {
   viewerSeq.value++
   stopPoll()
   source.value = null
-  candidates.value = []
   sourceState.value = 'idle'
   sourceError.value = null
   entriesError.value = null
@@ -673,14 +581,18 @@ async function collectSources() {
 
 function applyMatch(all) {
   const target = selected.value
-  // 契约：scope + component + instance_id 全部一致才算同一来源，绝不降级到同类首项。
+  // 按 user 要求不再绑定进程标识（instance_id）：同一 scope + component 即同一来源，
+  // 只按 采集可用 > 代次大 > 最近接收 收敛，绝不拿别的组件顶替。
   const sameClass = all.filter((s) => s && s.scope === 'control' && s.component === target.component)
   if (!sameClass.length) return { state: 'no_source', source: null, candidates: [] }
-  if (!target.instance_id) return { state: 'instance_missing', source: null, candidates: sameClass }
-  const exact = sameClass.filter((s) => s.instance_id === target.instance_id)
-  if (!exact.length) return { state: 'mismatch', source: null, candidates: sameClass }
-  exact.sort((a, b) => Number(b.source_generation ?? 0) - Number(a.source_generation ?? 0))
-  const best = exact[0]
+  const rank = (s) => (s.collection_state === 'available' ? 1 : 0)
+  sameClass.sort(
+    (a, b) =>
+      rank(b) - rank(a) ||
+      Number(b.source_generation ?? 0) - Number(a.source_generation ?? 0) ||
+      String(b.last_received_at ?? '').localeCompare(String(a.last_received_at ?? '')),
+  )
+  const best = sameClass[0]
   return {
     state: best.collection_state === 'unavailable' ? 'unavailable' : 'ready',
     source: best,
@@ -695,14 +607,12 @@ async function openLogs() {
   sourceState.value = 'loading'
   sourceError.value = null
   source.value = null
-  candidates.value = []
   try {
     const all = await collectSources()
     if (seq !== viewerSeq.value) return
     sourceTotal.value = all.length
     const matched = applyMatch(all)
     if (seq !== viewerSeq.value) return
-    candidates.value = matched.candidates
     source.value = matched.source
     sourceState.value = matched.state
     if (matched.state === 'ready') {
@@ -756,37 +666,6 @@ const visibleItems = computed(() => {
 })
 
 /* ---------------- 日志：身份 / 容量 / 跳转 ---------------- */
-const COLLECTION_TEXT = {
-  available: '采集可用',
-  stale: '采集已过期',
-  unavailable: '采集不可用',
-}
-const COLLECTION_TONE = { available: 'ok', stale: 'warn', unavailable: 'danger' }
-
-const collectionText = computed(() => COLLECTION_TEXT[source.value?.collection_state] || '未标明')
-const collectionTone = computed(() => COLLECTION_TONE[source.value?.collection_state] || 'muted')
-
-/** 缓存窗口：oldest_available_at → last_received_at；缺一端就写「未提供」。 */
-const cacheWindow = computed(() => {
-  const s = source.value
-  if (!s) return '—'
-  const from = s.oldest_available_at ? fullTime(s.oldest_available_at) : '未提供'
-  const to = s.last_received_at ? fullTime(s.last_received_at) : '未提供'
-  return `${from} → ${to}`
-})
-
-/** 缺口：契约给了 gaps 就报数量与区间，没给就写「未报告」，不写 0。 */
-const gapText = computed(() => {
-  const gaps = source.value?.gaps
-  if (!Array.isArray(gaps)) return '未报告'
-  if (!gaps.length) return '无缺口'
-  const first = gaps[0] || {}
-  const range = first.from_sequence != null || first.to_sequence != null
-    ? `（${first.from_sequence ?? '?'}–${first.to_sequence ?? '?'}）`
-    : ''
-  return `${gaps.length} 处${range}`
-})
-
 /** 空表要分三种：没缓存 / 过滤后为空 / 服务端确实没有这一窗口的日志。 */
 const emptyText = computed(() => {
   if (keyword.value.trim() || traceId.value.trim()) {
@@ -804,16 +683,6 @@ async function copyTrace(row) {
   const ok = await copyText(row.trace_id)
   if (ok) ElMessage.success('trace_id 已复制')
   else ElMessage.warning('复制失败，请手动选中 trace_id')
-}
-
-function jumpNode() {
-  const nodeId = selected.value?.node_id
-  if (!nodeId) return
-  router.push({ path: '/nodes', query: { node: nodeId } })
-}
-
-function goRuntime() {
-  router.push({ path: '/executions' })
 }
 
 function timeRange() {
@@ -923,6 +792,13 @@ onMounted(async () => {
   if (!canSee.value) return
   loadDependencies()
   await loadStatus()
+  // 深链：告警 target「control_service.<role>」映射成组件名后直接打开该组件的日志。
+  const deepComponent = String(route.query.component || '').trim()
+  if (deepComponent) {
+    const hit = rows.value.find((r) => r.component === deepComponent)
+    if (hit) selectComponent(hit)
+    else ElMessage.info(`未找到组件 ${deepComponent} 的日志来源。`)
+  }
   // 旧深链：节点组件状态已统一到「节点管理」，这里不再重复实现查询入口。
   if (String(route.query.node_id || '').trim()) {
     ElMessage.info('节点组件状态请到「节点管理」查看。')
@@ -1019,64 +895,6 @@ onBeforeUnmount(() => {
 .cell-note { padding: 4px 0; font-size: 13px; }
 .hint { font-size: 12px; color: var(--dfc-text-2); }
 .mono-sm { font-family: var(--dfc-mono, ui-monospace, SFMono-Regular, Menlo, monospace); font-size: 12px; }
-
-/* ── 日志身份条 ───────────────────────────────────────── */
-.src-bar {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-  flex-wrap: wrap;
-  padding: 9px 12px;
-  border: 1px solid var(--dfc-line);
-  border-radius: var(--dfc-radius-sm);
-  background: var(--dfc-surface-2);
-}
-.src-ident { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; min-width: 0; }
-.src-cap {
-  font-size: 11.5px;
-  color: var(--dfc-text-3);
-  letter-spacing: 0.02em;
-  margin-right: 2px;
-}
-.src-seg {
-  display: inline-flex;
-  align-items: baseline;
-  gap: 5px;
-  min-width: 0;
-  padding: 2px 8px;
-  border: 1px solid var(--dfc-line-strong);
-  border-radius: var(--dfc-radius-xs);
-  background: var(--dfc-surface);
-}
-.src-k { font-size: 11px; color: var(--dfc-text-3); }
-.src-v {
-  font-size: 12px;
-  color: var(--dfc-text);
-  max-width: 260px;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-.src-v.is-null { color: var(--dfc-warn); }
-.src-colon { color: var(--dfc-text-3); font-family: var(--dfc-mono, monospace); }
-.src-actions { display: inline-flex; align-items: center; gap: 4px; }
-
-/* ── 容量 / spool 状态条 ──────────────────────────────── */
-.cap-strip {
-  display: flex;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: 6px 18px;
-  padding: 8px 12px;
-  border: 1px dashed var(--dfc-line-strong);
-  border-radius: var(--dfc-radius-sm);
-  background: var(--dfc-surface);
-}
-.cap-item { display: inline-flex; align-items: center; gap: 6px; min-width: 0; }
-.cap-k { font-size: 11.5px; color: var(--dfc-text-3); white-space: nowrap; }
-.cap-v { font-size: 12px; color: var(--dfc-text-2); white-space: nowrap; }
-.cap-note { font-size: 11.5px; line-height: 1.7; color: var(--dfc-text-3); }
 
 .filters .w190 { width: 190px; }
 .filter-hint { font-size: 11.5px; color: var(--dfc-text-3); }

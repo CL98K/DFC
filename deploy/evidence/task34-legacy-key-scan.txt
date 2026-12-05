@@ -1,0 +1,89 @@
+task34 生产库旧键（legacy canvas key）历史图诊断
+==============================================================================
+time        : 2026-12-06T00:46:48.075174+08:00
+database    : dfc @ 127.0.0.1:5432 (user postgres)
+server      : PostgreSQL 19.0 on x86_64-windows, compiled by msvc-19.44.35230, 64-bit
+mode        : 只读（仅 SELECT），未写入、未建表、未改数据
+
+判定口径（直接 import dfc/services/model/model.py，非本脚本自造）
+  resource 旧键 : SPEC_KEYS_CHECKED_ELSEWHERE['resource'] = resource_kind, datasource_id, datasource_table, resource_version
+  operator 旧键 : FLAT_OPERATOR_KEYS = op, op_version
+  对应实现 : _resource_spec_problems（model.py:2207，契约 :917） / flat_operator_problem（model.py:1870，契约 :915）
+  同口径测试 : tests/integration/test_legacy_key_graph.py（6 passed，DFC_TEST_DB=dfc_test_legacyscan 实测）
+  同口径受理 : dfc/services/model/publish.py:328 graph_semantics_problem
+数据位置（从代码查得）
+  草稿/当前图 : dfc_model + dfc_model_node.spec_json（TEXT JSON）
+  发布/历史快照 : dfc_asset_snapshot.snapshot_json -> 'nodes'（asset_kind='model'）
+
+扫描 SQL
+  SELECT m.id            AS model_id,
+         m.name          AS model_name,
+         m.version       AS model_version,
+         m.status        AS model_status,
+         m.deleted_at    AS deleted_at,
+         n.node_id       AS node_id,
+         n.node_type     AS node_type,
+         n.title         AS title,
+         n.spec_json     AS spec_json
+    FROM dfc_model m
+    LEFT JOIN dfc_model_node n ON n.model_id = m.id
+   ORDER BY m.id, n.node_id
+  --
+  SELECT snapshot_id, asset_kind, kind, asset_id, version, snapshot_json
+    FROM dfc_asset_snapshot
+   WHERE asset_kind = 'model'
+   ORDER BY created_at, snapshot_id
+
+计数
+  dfc_model 行数                : 0
+  其中已逻辑删除                : 0
+  有节点的草稿图数              : 0
+  草稿节点数                    : 0
+  模型快照数（已发布/历史）     : 0
+  快照节点数                    : 0
+  总图数（草稿+快照）           : 0
+  spec_json 非 JSON 对象条数    : 0
+  命中节点数                    : 0
+
+命中样例
+  （无）
+
+判定器自检（正/负例）
+  [ok] resource / 旧键 resource_kind+resource_version: got=['resource_kind', 'resource_version'] expected=['resource_kind', 'resource_version']
+  [ok] resource / 旧键 datasource_id+datasource_table: got=['datasource_id', 'datasource_table'] expected=['datasource_id', 'datasource_table']
+  [ok] operator / 平铺 op/op_version: got=['op', 'op_version'] expected=['op', 'op_version']
+  [ok] resource / 当前四键: got=[] expected=[]
+  [ok] operator / 当前 operator_ref: got=[] expected=[]
+  [ok] start / 开始节点合法 spec: got=[] expected=[]
+
+结论
+  PASS（零命中），但为**空集上的平凡结论**：库内没有任何模型图，扫描 0 张图，不能据此证明历史旧键图不存在。
+  要得到有意义的「历史图零命中」，需在有模型数据的库上重跑本脚本（--dbname <库>）。
+
+跨库对照（只读 SELECT；这些库不是 dfc 主库，仅用于证明判定器在真实数据上可用）
+  其它库总数      : 132
+  扫描成功        : 132（跳过/失败 0）
+  含模型图的库    : 13
+  db | 草稿图/快照图 | 命中
+   dfc_test_gate | 1/2 | 0
+   dfc_test_lead_legacy | 1/1 | 0
+   dfc_test_lead_wref2 | 1/0 | 0
+   dfc_test_legacyscan | 1/1 | 0
+   dfc_test_modelinv2 | 1/0 | 0
+   dfc_test_t117 | 0/1 | 0
+   dfc_test_t126 | 1/0 | 0
+   dfc_test_t144 | 0/1 | 0
+   dfc_test_t147 | 1/1 | 0
+   dfc_test_t34 | 1/0 | 0
+   dfc_test_xref2 | 1/0 | 0
+   dfc_test_xref8 | 1/1 | 0
+   dfc_test_xref9 | 1/0 | 0
+  其它库命中合计  : 0
+  （跨库对照同样零命中：本机现有历史/测试数据里也没有旧键图）
+  说明            : 对照证明「有真实模型数据时不误报」；旧键命中能力由上面的判定器自检正例覆盖。
+
+DEPLOY 侧核对（只记录事实，不安装/不切换版本）
+  deploy/pg/README.md:65 要求生产 PG 17.x；本机 SELECT version() 输出见上（19.0）。
+  两者不能互替：本证据只证明「本机 19.0 dev 库」的扫描结果，不代表生产 17.x。
+
+exit code   : 0

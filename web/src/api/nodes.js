@@ -6,6 +6,7 @@
  *  · GET    /nodes?include_deleted=true        已删除节点历史（O 权限）
  *  · POST   /nodes                             登记节点
  *           {name!,ip!,install_dir!,ssh_port?,username!,password!,os?,arch?}
+ *  · PUT    /nodes/{id}                       编辑基本信息（I；UI 需求，契约待登记）
  *  · PUT    /nodes/{id}/credentials            替换凭据 {username!,password!}（I；只回非秘密回执）
  *  · DELETE /nodes/{id}                        I；{expected_control_revision}（服务端自动分流 200 清理 / 202 卸载）
  *  · GET    /nodes/{id}/bootstrap              按平台给安装元数据（制品与预检要求），只读
@@ -73,6 +74,15 @@ export function deleteNode(nodeId, { expectedRevision }, options) {
     { expected_control_revision: expectedRevision },
     options,
   )
+}
+
+/**
+ * 编辑节点基本信息（名称 / 地址 / 平台 / 架构 / 安装目录 / SSH 端口）。
+ * 契约尚未登记该入口（见 docs/impl/文档与实现差异.md）；凭据仍只走
+ * `PUT /nodes/{id}/credentials`，这里不接受账号口令。需要幂等键（I）。
+ */
+export function updateNode(nodeId, body, { idempotencyKey } = {}) {
+  return api.idempotentPut(base(nodeId), body, { idempotencyKey })
 }
 
 /** 安装元数据：制品清单、摘要、大小与运行时预检要求（只读，不触发任何动作） */

@@ -648,6 +648,9 @@ def main(argv: Sequence[str] | None = None) -> int:
         argv=argv,
         extra_handlers=((LeaseHeld, common.EXIT_LEASE),),
         role="scheduler",
+        # 控制面自报（§9.17.4）：让 `dfc-scheduler` 在系统状态页有真实心跳，
+        # 而不是「无心跳=没起来」把跑着的调度器显示成未启动。
+        self_report=True,
     )
 
 

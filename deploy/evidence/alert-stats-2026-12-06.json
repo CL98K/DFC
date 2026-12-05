@@ -1,0 +1,626 @@
+{
+  "captured_at": "2026-12-06 00:54:39",
+  "base_url": "http://127.0.0.1:8899",
+  "endpoint": "GET /api/v1/alerts/stats",
+  "commit_context": "dev 拓扑（start-all.ps1 -NodeId node_152e1c7ed0a5 -Monitor），admin/111111 登录令牌",
+  "acceptance": {
+    "query": "granularity=day&from=2026-12-01 00:00:00&to=2026-12-06 00:00:00",
+    "http_status": 200,
+    "response": {
+      "code": 0,
+      "message": "ok",
+      "data": {
+        "from": "2026-12-01 00:00:00",
+        "to": "2026-12-06 00:00:00",
+        "granularity": "day",
+        "coarsened": false,
+        "buckets": [
+          {
+            "start": "2026-12-01 00:00:00",
+            "end": "2026-12-02 00:00:00",
+            "count": 0,
+            "open": 0,
+            "acknowledged": 0,
+            "acked": 0,
+            "active": 0,
+            "resolved": 0
+          },
+          {
+            "start": "2026-12-02 00:00:00",
+            "end": "2026-12-03 00:00:00",
+            "count": 0,
+            "open": 0,
+            "acknowledged": 0,
+            "acked": 0,
+            "active": 0,
+            "resolved": 0
+          },
+          {
+            "start": "2026-12-03 00:00:00",
+            "end": "2026-12-04 00:00:00",
+            "count": 0,
+            "open": 0,
+            "acknowledged": 0,
+            "acked": 0,
+            "active": 0,
+            "resolved": 0
+          },
+          {
+            "start": "2026-12-04 00:00:00",
+            "end": "2026-12-05 00:00:00",
+            "count": 0,
+            "open": 0,
+            "acknowledged": 0,
+            "acked": 0,
+            "active": 0,
+            "resolved": 0
+          },
+          {
+            "start": "2026-12-05 00:00:00",
+            "end": "2026-12-06 00:00:00",
+            "count": 0,
+            "open": 0,
+            "acknowledged": 0,
+            "acked": 0,
+            "active": 0,
+            "resolved": 0
+          },
+          {
+            "start": "2026-12-06 00:00:00",
+            "end": "2026-12-07 00:00:00",
+            "count": 0,
+            "open": 0,
+            "acknowledged": 0,
+            "acked": 0,
+            "active": 0,
+            "resolved": 0
+          }
+        ],
+        "summary": {
+          "total": 0,
+          "open": 0,
+          "acknowledged": 0,
+          "active": 0,
+          "resolved": 0,
+          "critical": 0,
+          "warning": 0,
+          "info": 0,
+          "distinct_targets": 0,
+          "acked": 0
+        },
+        "generated_at": "2026-12-06 00:54:39"
+      }
+    },
+    "buckets_continuous": true,
+    "bucket_starts": [
+      "2026-12-01 00:00:00",
+      "2026-12-02 00:00:00",
+      "2026-12-03 00:00:00",
+      "2026-12-04 00:00:00",
+      "2026-12-05 00:00:00",
+      "2026-12-06 00:00:00"
+    ]
+  },
+  "checks": [
+    {
+      "label": "默认窗口 auto/最近24h（有真实数据）",
+      "query": "(无参数)",
+      "http_status": 200,
+      "brief": {
+        "status": "200",
+        "code": 0,
+        "granularity": "hour",
+        "coarsened": false,
+        "from": "2026-12-05 00:54:39",
+        "to": "2026-12-06 00:54:39",
+        "bucket_count": 25,
+        "first_bucket_start": "2026-12-05 00:00:00",
+        "last_bucket_start": "2026-12-06 00:00:00",
+        "sum_bucket_count": 6,
+        "summary": {
+          "total": 6,
+          "open": 6,
+          "acknowledged": 0,
+          "active": 6,
+          "resolved": 0,
+          "critical": 1,
+          "warning": 5,
+          "info": 0,
+          "distinct_targets": 6,
+          "acked": 0
+        },
+        "generated_at": "2026-12-06 00:54:39"
+      },
+      "response": {
+        "code": 0,
+        "message": "ok",
+        "data": {
+          "from": "2026-12-05 00:54:39",
+          "to": "2026-12-06 00:54:39",
+          "granularity": "hour",
+          "coarsened": false,
+          "buckets": [
+            {
+              "start": "2026-12-05 00:00:00",
+              "end": "2026-12-05 01:00:00",
+              "count": 0,
+              "open": 0,
+              "acknowledged": 0,
+              "acked": 0,
+              "active": 0,
+              "resolved": 0
+            },
+            {
+              "start": "2026-12-05 01:00:00",
+              "end": "2026-12-05 02:00:00",
+              "count": 0,
+              "open": 0,
+              "acknowledged": 0,
+              "acked": 0,
+              "active": 0,
+              "resolved": 0
+            },
+            {
+              "start": "2026-12-05 02:00:00",
+              "end": "2026-12-05 03:00:00",
+              "count": 0,
+              "open": 0,
+              "acknowledged": 0,
+              "acked": 0,
+              "active": 0,
+              "resolved": 0
+            },
+            {
+              "start": "2026-12-05 03:00:00",
+              "end": "2026-12-05 04:00:00",
+              "count": 0,
+              "open": 0,
+              "acknowledged": 0,
+              "acked": 0,
+              "active": 0,
+              "resolved": 0
+            },
+            {
+              "start": "2026-12-05 04:00:00",
+              "end": "2026-12-05 05:00:00",
+              "count": 0,
+              "open": 0,
+              "acknowledged": 0,
+              "acked": 0,
+              "active": 0,
+              "resolved": 0
+            },
+            {
+              "start": "2026-12-05 05:00:00",
+              "end": "2026-12-05 06:00:00",
+              "count": 0,
+              "open": 0,
+              "acknowledged": 0,
+              "acked": 0,
+              "active": 0,
+              "resolved": 0
+            },
+            {
+              "start": "2026-12-05 06:00:00",
+              "end": "2026-12-05 07:00:00",
+              "count": 0,
+              "open": 0,
+              "acknowledged": 0,
+              "acked": 0,
+              "active": 0,
+              "resolved": 0
+            },
+            {
+              "start": "2026-12-05 07:00:00",
+              "end": "2026-12-05 08:00:00",
+              "count": 0,
+              "open": 0,
+              "acknowledged": 0,
+              "acked": 0,
+              "active": 0,
+              "resolved": 0
+            },
+            {
+              "start": "2026-12-05 08:00:00",
+              "end": "2026-12-05 09:00:00",
+              "count": 0,
+              "open": 0,
+              "acknowledged": 0,
+              "acked": 0,
+              "active": 0,
+              "resolved": 0
+            },
+            {
+              "start": "2026-12-05 09:00:00",
+              "end": "2026-12-05 10:00:00",
+              "count": 0,
+              "open": 0,
+              "acknowledged": 0,
+              "acked": 0,
+              "active": 0,
+              "resolved": 0
+            },
+            {
+              "start": "2026-12-05 10:00:00",
+              "end": "2026-12-05 11:00:00",
+              "count": 0,
+              "open": 0,
+              "acknowledged": 0,
+              "acked": 0,
+              "active": 0,
+              "resolved": 0
+            },
+            {
+              "start": "2026-12-05 11:00:00",
+              "end": "2026-12-05 12:00:00",
+              "count": 0,
+              "open": 0,
+              "acknowledged": 0,
+              "acked": 0,
+              "active": 0,
+              "resolved": 0
+            },
+            {
+              "start": "2026-12-05 12:00:00",
+              "end": "2026-12-05 13:00:00",
+              "count": 0,
+              "open": 0,
+              "acknowledged": 0,
+              "acked": 0,
+              "active": 0,
+              "resolved": 0
+            },
+            {
+              "start": "2026-12-05 13:00:00",
+              "end": "2026-12-05 14:00:00",
+              "count": 0,
+              "open": 0,
+              "acknowledged": 0,
+              "acked": 0,
+              "active": 0,
+              "resolved": 0
+            },
+            {
+              "start": "2026-12-05 14:00:00",
+              "end": "2026-12-05 15:00:00",
+              "count": 0,
+              "open": 0,
+              "acknowledged": 0,
+              "acked": 0,
+              "active": 0,
+              "resolved": 0
+            },
+            {
+              "start": "2026-12-05 15:00:00",
+              "end": "2026-12-05 16:00:00",
+              "count": 0,
+              "open": 0,
+              "acknowledged": 0,
+              "acked": 0,
+              "active": 0,
+              "resolved": 0
+            },
+            {
+              "start": "2026-12-05 16:00:00",
+              "end": "2026-12-05 17:00:00",
+              "count": 0,
+              "open": 0,
+              "acknowledged": 0,
+              "acked": 0,
+              "active": 0,
+              "resolved": 0
+            },
+            {
+              "start": "2026-12-05 17:00:00",
+              "end": "2026-12-05 18:00:00",
+              "count": 0,
+              "open": 0,
+              "acknowledged": 0,
+              "acked": 0,
+              "active": 0,
+              "resolved": 0
+            },
+            {
+              "start": "2026-12-05 18:00:00",
+              "end": "2026-12-05 19:00:00",
+              "count": 0,
+              "open": 0,
+              "acknowledged": 0,
+              "acked": 0,
+              "active": 0,
+              "resolved": 0
+            },
+            {
+              "start": "2026-12-05 19:00:00",
+              "end": "2026-12-05 20:00:00",
+              "count": 0,
+              "open": 0,
+              "acknowledged": 0,
+              "acked": 0,
+              "active": 0,
+              "resolved": 0
+            },
+            {
+              "start": "2026-12-05 20:00:00",
+              "end": "2026-12-05 21:00:00",
+              "count": 0,
+              "open": 0,
+              "acknowledged": 0,
+              "acked": 0,
+              "active": 0,
+              "resolved": 0
+            },
+            {
+              "start": "2026-12-05 21:00:00",
+              "end": "2026-12-05 22:00:00",
+              "count": 0,
+              "open": 0,
+              "acknowledged": 0,
+              "acked": 0,
+              "active": 0,
+              "resolved": 0
+            },
+            {
+              "start": "2026-12-05 22:00:00",
+              "end": "2026-12-05 23:00:00",
+              "count": 0,
+              "open": 0,
+              "acknowledged": 0,
+              "acked": 0,
+              "active": 0,
+              "resolved": 0
+            },
+            {
+              "start": "2026-12-05 23:00:00",
+              "end": "2026-12-06 00:00:00",
+              "count": 0,
+              "open": 0,
+              "acknowledged": 0,
+              "acked": 0,
+              "active": 0,
+              "resolved": 0
+            },
+            {
+              "start": "2026-12-06 00:00:00",
+              "end": "2026-12-06 01:00:00",
+              "count": 6,
+              "open": 6,
+              "acknowledged": 0,
+              "acked": 0,
+              "active": 6,
+              "resolved": 0
+            }
+          ],
+          "summary": {
+            "total": 6,
+            "open": 6,
+            "acknowledged": 0,
+            "active": 6,
+            "resolved": 0,
+            "critical": 1,
+            "warning": 5,
+            "info": 0,
+            "distinct_targets": 6,
+            "acked": 0
+          },
+          "generated_at": "2026-12-06 00:54:39"
+        }
+      }
+    },
+    {
+      "label": "显式 hour 超 400 桶 → 强制 day 并 coarsened",
+      "query": "granularity=hour&from=2026-09-01 00:00:00&to=2026-12-06 00:00:00",
+      "http_status": 200,
+      "brief": {
+        "status": "200",
+        "code": 0,
+        "granularity": "day",
+        "coarsened": true,
+        "from": "2026-09-01 00:00:00",
+        "to": "2026-12-06 00:00:00",
+        "bucket_count": 97,
+        "first_bucket_start": "2026-09-01 00:00:00",
+        "last_bucket_start": "2026-12-06 00:00:00",
+        "sum_bucket_count": 0,
+        "summary": {
+          "total": 0,
+          "open": 0,
+          "acknowledged": 0,
+          "active": 0,
+          "resolved": 0,
+          "critical": 0,
+          "warning": 0,
+          "info": 0,
+          "distinct_targets": 0,
+          "acked": 0
+        },
+        "generated_at": "2026-12-06 00:54:39"
+      },
+      "response_excerpt": {
+        "code": 0,
+        "message": "ok",
+        "data": {
+          "from": "2026-09-01 00:00:00",
+          "to": "2026-12-06 00:00:00",
+          "granularity": "day",
+          "coarsened": true,
+          "summary": {
+            "total": 0,
+            "open": 0,
+            "acknowledged": 0,
+            "active": 0,
+            "resolved": 0,
+            "critical": 0,
+            "warning": 0,
+            "info": 0,
+            "distinct_targets": 0,
+            "acked": 0
+          },
+          "generated_at": "2026-12-06 00:54:39"
+        },
+        "buckets_head": [
+          {
+            "start": "2026-09-01 00:00:00",
+            "end": "2026-09-02 00:00:00",
+            "count": 0,
+            "open": 0,
+            "acknowledged": 0,
+            "acked": 0,
+            "active": 0,
+            "resolved": 0
+          },
+          {
+            "start": "2026-09-02 00:00:00",
+            "end": "2026-09-03 00:00:00",
+            "count": 0,
+            "open": 0,
+            "acknowledged": 0,
+            "acked": 0,
+            "active": 0,
+            "resolved": 0
+          }
+        ],
+        "buckets_tail": [
+          {
+            "start": "2026-12-05 00:00:00",
+            "end": "2026-12-06 00:00:00",
+            "count": 0,
+            "open": 0,
+            "acknowledged": 0,
+            "acked": 0,
+            "active": 0,
+            "resolved": 0
+          },
+          {
+            "start": "2026-12-06 00:00:00",
+            "end": "2026-12-07 00:00:00",
+            "count": 0,
+            "open": 0,
+            "acknowledged": 0,
+            "acked": 0,
+            "active": 0,
+            "resolved": 0
+          }
+        ],
+        "note": "完整 97 个桶已省略，只留首尾各 2 个"
+      }
+    },
+    {
+      "label": "跨 1070 天 → 截断到最近 400 天，from 回显入参",
+      "query": "granularity=auto&from=2024-01-01 00:00:00&to=2026-12-06 00:00:00",
+      "http_status": 200,
+      "brief": {
+        "status": "200",
+        "code": 0,
+        "granularity": "day",
+        "coarsened": true,
+        "from": "2024-01-01 00:00:00",
+        "to": "2026-12-06 00:00:00",
+        "bucket_count": 400,
+        "first_bucket_start": "2025-11-02 00:00:00",
+        "last_bucket_start": "2026-12-06 00:00:00",
+        "sum_bucket_count": 0,
+        "summary": {
+          "total": 0,
+          "open": 0,
+          "acknowledged": 0,
+          "active": 0,
+          "resolved": 0,
+          "critical": 0,
+          "warning": 0,
+          "info": 0,
+          "distinct_targets": 0,
+          "acked": 0
+        },
+        "generated_at": "2026-12-06 00:54:39"
+      },
+      "response_excerpt": {
+        "code": 0,
+        "message": "ok",
+        "data": {
+          "from": "2024-01-01 00:00:00",
+          "to": "2026-12-06 00:00:00",
+          "granularity": "day",
+          "coarsened": true,
+          "summary": {
+            "total": 0,
+            "open": 0,
+            "acknowledged": 0,
+            "active": 0,
+            "resolved": 0,
+            "critical": 0,
+            "warning": 0,
+            "info": 0,
+            "distinct_targets": 0,
+            "acked": 0
+          },
+          "generated_at": "2026-12-06 00:54:39"
+        },
+        "buckets_head": [
+          {
+            "start": "2025-11-02 00:00:00",
+            "end": "2025-11-03 00:00:00",
+            "count": 0,
+            "open": 0,
+            "acknowledged": 0,
+            "acked": 0,
+            "active": 0,
+            "resolved": 0
+          },
+          {
+            "start": "2025-11-03 00:00:00",
+            "end": "2025-11-04 00:00:00",
+            "count": 0,
+            "open": 0,
+            "acknowledged": 0,
+            "acked": 0,
+            "active": 0,
+            "resolved": 0
+          }
+        ],
+        "buckets_tail": [
+          {
+            "start": "2026-12-05 00:00:00",
+            "end": "2026-12-06 00:00:00",
+            "count": 0,
+            "open": 0,
+            "acknowledged": 0,
+            "acked": 0,
+            "active": 0,
+            "resolved": 0
+          },
+          {
+            "start": "2026-12-06 00:00:00",
+            "end": "2026-12-07 00:00:00",
+            "count": 0,
+            "open": 0,
+            "acknowledged": 0,
+            "acked": 0,
+            "active": 0,
+            "resolved": 0
+          }
+        ],
+        "note": "完整 400 个桶已省略，只留首尾各 2 个"
+      }
+    }
+  ],
+  "db_cross_check": {
+    "note": "对同一 24h 窗口直接用 SQL 复核端点聚合值",
+    "window": "2026-12-05 00:53:46 → 2026-12-06 00:53:46 (Asia/Shanghai)",
+    "sql": "SELECT count(*), count(DISTINCT target), count(*) FILTER (WHERE lower(status)=ANY(%s)), count(*) FILTER (WHERE lower(condition_state)='resolved'), 等级 CASE 归一后的 critical/warning FROM dfc_alert WHERE ts BETWEEN ...",
+    "row": {
+      "n": 6,
+      "targets": 6,
+      "acked": 0,
+      "resolved": 0,
+      "critical": 1,
+      "warning": 5
+    },
+    "matches_endpoint_summary": true
+  },
+  "unit_tests": {
+    "command": "PYTHONPATH=\".;TEMP\" python -m pytest tests/unit/test_alert_stats.py -p no:cacheprovider -q",
+    "result": "19 passed",
+    "note": "任务原命令带 -p no:tmpdir 时 tests/conftest.py:147 的 autouse _import_scratch(tmp_path) 找不到 fixture，仓库内所有用例都 ERROR，与本端点无关"
+  }
+}

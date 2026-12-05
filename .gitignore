@@ -3,6 +3,7 @@ __pycache__/
 .venv/
 venv/
 data/
+TEMP/
 logs/*
 !logs/.gitkeep
 node_modules/

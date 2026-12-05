@@ -191,10 +191,10 @@
             <el-table-column label="操作" :width="opColWidth" align="right" fixed="right">
               <template #default="{ row }">
                 <div class="row-actions">
-                  <el-button v-if="canMaintain && row.kind === 'user'" link size="small" :loading="busyOp === row.op" @click="openEdit(row)">编辑</el-button>
-                  <el-button link size="small" @click="openDetail(row)">详情</el-button>
+                  <el-button type="primary" v-if="canMaintain && row.kind === 'user'" link size="small" :loading="busyOp === row.op" @click="openEdit(row)">编辑</el-button>
+                  <el-button type="primary" link size="small" @click="openDetail(row)">详情</el-button>
                   <el-dropdown v-if="hasMoreActions(row)" trigger="click" @command="(command) => onRowCommand(command, row)">
-                    <el-button link size="small" :loading="busyOp === row.op">更多</el-button>
+                    <el-button type="primary" link size="small" :loading="busyOp === row.op">更多</el-button>
                     <template #dropdown>
                       <el-dropdown-menu>
                         <el-dropdown-item
@@ -327,7 +327,7 @@
               <el-table-column label="操作" width="132" fixed="right">
                 <template #default="{ row }">
                   <div class="row-actions">
-                    <el-button
+                    <el-button type="primary"
                       v-if="canMaintain && detail.kind === 'user'"
                       link
                       size="small"

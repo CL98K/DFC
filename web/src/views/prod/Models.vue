@@ -196,29 +196,27 @@
               <el-table-column label="负责人" width="96" show-overflow-tooltip>
                 <template #default="{ row }">{{ row.owner || '—' }}</template>
               </el-table-column>
+              <el-table-column label="创建时间" width="170">
+                <template #default="{ row }">
+                  <span class="mono small nowrap">{{ fullTime(row.created_at) }}</span>
+                </template>
+              </el-table-column>
               <el-table-column label="更新时间" width="170">
                 <template #default="{ row }">
                   <span class="mono small nowrap">{{ fullTime(row.updated_at) }}</span>
                 </template>
               </el-table-column>
-              <el-table-column label="操作" width="132" align="right" fixed="right">
+              <el-table-column label="操作" width="150" align="right" fixed="right">
                 <template #default="{ row }">
                   <div class="row-actions" @click.stop>
-                    <el-button
+                    <el-button type="primary" v-if="canEdit" link size="small" @click="openEdit(row)">编辑</el-button>
+                    <el-button v-if="canDelete" link size="small" type="danger" @click="removeModel(row)">删除</el-button>
+                    <el-button type="primary"
                       link
                       size="small"
-                      @click="$router.push(`/models/${encodeURIComponent(row.id)}`)"
-                    >详情</el-button>
-                    <el-dropdown trigger="click" @command="(command) => onRowCommand(command, row)">
-                      <el-button link size="small">更多</el-button>
-                      <template #dropdown>
-                        <el-dropdown-menu>
-                          <el-dropdown-item v-if="canEdit" command="edit">编辑</el-dropdown-item>
-                          <el-dropdown-item command="move" :disabled="!workspaceId || !categoryOptions.length">移动</el-dropdown-item>
-                          <el-dropdown-item v-if="canDelete" command="delete" class="is-danger">删除</el-dropdown-item>
-                        </el-dropdown-menu>
-                      </template>
-                    </el-dropdown>
+                      :disabled="!workspaceId || !categoryOptions.length"
+                      @click="openMove(row)"
+                    >移动</el-button>
                   </div>
                 </template>
               </el-table-column>
@@ -621,12 +619,6 @@ const scopeLabel = computed(() => {
   const hit = categoryOptions.value.find((c) => c.id === categoryId.value)
   return `${ws} · ${hit ? hit.name : '指定分类'}`
 })
-
-function onRowCommand(command, row) {
-  if (command === 'move') openMove(row)
-  else if (command === 'edit') openEdit(row)
-  else if (command === 'delete') removeModel(row)
-}
 
 /** 请求序号：切空间/分类时并发请求可能乱序返回，只认最后一次 */
 let loadSeq = 0

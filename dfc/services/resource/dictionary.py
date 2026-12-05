@@ -3608,6 +3608,13 @@ async def list_version_rows(
         ) from None
     try:
         decoded = codec.decode(version.get("payload") or b"")
+    except codec.ResourceWorksetError:
+        # 能力不足与内容损坏必须分开报（架构 §3.2.3 / 测试与验收 C-RESOURCE-CODEC）：
+        # 工作集超限时数据本身是好的，让用户「重新发布」只会白费一次发布。
+        raise ApiError(
+            "common.internal_error",
+            "资源版本只读解析失败：当前解析/外排工作集超过本机实现上限",
+        ) from None
     except Exception:  # noqa: BLE001 - 损坏的 payload 只可能是运维事故，回 503 太隐晦
         raise ApiError(
             "common.internal_error",

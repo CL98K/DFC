@@ -434,7 +434,7 @@ async def list_models(
     # 不能依赖数据库本地化排序（`ORDER BY id` 受 collation 影响）。
     rows = await db.fetch_all(
         "SELECT id, name, version, current_version, promoted_at, publication_operation_id,"
-        "       status, owner, updated_at, descr,"
+        "       status, owner, created_at, updated_at, descr,"
         "       workspace_id, category_id, draft_revision"
         f"  FROM dfc_model{where}",
         tuple(params),
@@ -455,6 +455,7 @@ async def list_models(
             "publication_operation_id": row["publication_operation_id"],
             "status": _status_out(row),
             "owner": row["owner"],
+            "created_at": _dt_text(row["created_at"]),
             "updated_at": _dt_text(row["updated_at"]),
             "desc": row["descr"],
             "workspace_id": row["workspace_id"],

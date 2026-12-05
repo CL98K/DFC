@@ -480,6 +480,48 @@ async function submit() {
   padding: 2px 12px;
 }
 
+/* 光标与输入文字在**任何**状态下都必须是深色：输入框底色恒为白，若 caret/文字
+ * 继承了浅色（深色板上的白色文本、或浏览器 UA 主题），悬停/聚焦时会看不见
+ * 闪烁光标与已输入内容。占位提示同理，统一压到次级文本色，保证可读。 */
+.auth-main :deep(.el-input__inner),
+.auth-main :deep(.el-input__inner:hover),
+.auth-main :deep(.el-input__inner:focus) {
+  color: var(--dfc-text);
+  caret-color: var(--dfc-text);
+}
+
+.auth-main :deep(.el-input__inner::placeholder) {
+  color: var(--dfc-text-3);
+}
+
+/* ---------------------------------------------------- 输入区底色恒为纯白
+ * 账号 / 口令输入框在**任何**状态下底色都必须是 #fff：常态、hover、focus
+ * （含 .is-focus / :focus-within）、disabled（改密后回跳等场景）、表单错误态，
+ * 以及浏览器自动填充（Chrome 会给 autofill 的 input 刷淡黄/淡蓝底）。
+ * 只覆盖背景色，不碰 box-shadow —— 聚焦蓝环与错误红环仍由 Element Plus 提供。
+ * 作用域限定在 .auth-main 内，不动 assets/main.css 的全局令牌（避免波及其它视图）。 */
+.auth-main :deep(.el-input__wrapper),
+.auth-main :deep(.el-input__wrapper:hover),
+.auth-main :deep(.el-input__wrapper.is-focus),
+.auth-main :deep(.el-input__wrapper:focus-within),
+.auth-main :deep(.el-input.is-disabled .el-input__wrapper),
+.auth-main :deep(.el-form-item.is-error .el-input__wrapper) {
+  background-color: #fff;
+}
+
+/* 自动填充：用 1000px 内阴影盖住 UA 的 autofill 底色，文字色仍走 dfc 文本色；
+ * transition 9999s 是兜底，防止个别内核在动画结束态回刷背景。 */
+.auth-main :deep(.el-input__inner:-webkit-autofill),
+.auth-main :deep(.el-input__inner:-webkit-autofill:hover),
+.auth-main :deep(.el-input__inner:-webkit-autofill:focus),
+.auth-main :deep(.el-input__inner:-webkit-autofill:active) {
+  -webkit-box-shadow: 0 0 0 1000px #fff inset;
+  box-shadow: 0 0 0 1000px #fff inset;
+  -webkit-text-fill-color: var(--dfc-text);
+  caret-color: var(--dfc-text);
+  transition: background-color 9999s ease-in-out 0s;
+}
+
 .submit {
   width: 100%;
   margin-top: 6px;

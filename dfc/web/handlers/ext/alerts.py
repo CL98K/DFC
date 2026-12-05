@@ -91,6 +91,43 @@ class AlertListHandler(ApiHandler):
         self.write_json(data)
 
 
+class AlertStatsHandler(ApiHandler):
+    """`GET /alerts/stats`（契约 §9.15）：可见集合内的趋势桶 + 汇总。
+
+    `?scope=` / `?workspace_id=` / `?execution_id=` / `?node_id=` 的含义与 `/alerts`
+    逐字相同（同一份服务层 `_visible_where`）；`?from` / `?to` 与列表同格式同语义，
+    缺省是最近 24 小时；`?granularity=auto|hour|day` 缺省 `auto`（跨度 ≤48h 出小时桶，
+    否则天桶），桶数超上限会降级为天桶并回 `coarsened: true`。
+
+    读权限与列表**完全一致**：`required_perms` 表达不了分半授权，这里只声明「要求
+    登录」，判权交给服务层 `assert_alert_read`，且是本方法的第一个动作（D-203）——
+    统计里的数字本身就是信息，先数再过滤等于越权泄露。
+
+    **路由顺序有要求**：Tornado 取 ROUTES 里第一个匹配的模式，本类必须排在
+    `/api/v1/alerts/([^/]+)` 之前，否则 `stats` 会被详情路由当成 `alert_id` 吃掉
+    （回 `alert.not_found` 404）。
+    """
+
+    required_perms = {}
+    auth_only_methods = frozenset({"GET"})
+
+    async def get(self) -> None:
+        alerts_service.assert_alert_read(self.current_user)
+        self.write_json(
+            await alerts_service.stats(
+                self.db,
+                user=self.current_user,
+                scope_filter=_arg(self, "scope"),
+                workspace_id=_arg(self, "workspace_id"),
+                execution_id=_arg(self, "execution_id"),
+                node_id=_arg(self, "node_id"),
+                date_from=_arg(self, "from"),
+                date_to=_arg(self, "to"),
+                granularity=_arg(self, "granularity"),
+            )
+        )
+
+
 class AlertDetailHandler(ApiHandler):
     """`GET /alerts/{id}`（契约 §9.15）：结构化归属 + 可见范围。
 
@@ -171,5 +208,7 @@ class AlertAckHandler(ApiHandler):
 ROUTES = [
     (r"/api/v1/alerts", AlertListHandler),
     (r"/api/v1/alerts/([^/]+)/ack", AlertAckHandler),
+    # 静态段必须排在 `([^/]+)` 之前，否则 `stats` 会被详情路由吃掉
+    (r"/api/v1/alerts/stats", AlertStatsHandler),
     (r"/api/v1/alerts/([^/]+)", AlertDetailHandler),
 ]
