@@ -1,0 +1,35 @@
+FILE api.log size=552926 mtime=1796297572
+FILE healthcheck.out size=3388 mtime=1796270035
+FILE install-dryrun.out size=450 mtime=1796269913
+FILE monitor.log size=2069834 mtime=1796306671
+FILE nats.err.log size=2311 mtime=1796267150
+FILE nats.log size=5905 mtime=1796294475
+FILE nats.out.log size=2316 mtime=1796267354
+FILE node.log size=207138 mtime=1796297786
+FILE resource.log size=30025 mtime=1796297772
+FILE sched.log size=686220 mtime=1796297789
+FILE worker.log size=1860146 mtime=1796269545
+== api.log bytes=552926
+   lines=1531 nonascii_lines=186 utf8_invalid=186 gbk_decodable_of_invalid=186
+   first invalid line 1: b'{"ts": "2026-12-03T11:27:24.805+08:00", "level": "WARNING", "logger": "dfc.prefl'
+   last invalid line 1529: b'{"ts": "2026-12-03T19:32:51.861+08:00", "level": "ERROR", "logger": "tornado.app'
+   first invalid ts=2026-12-03T11:27:24.805+08:00
+   last invalid ts=2026-12-03T19:32:51.861+08:00
+== resource.log bytes=30025
+   lines=153 nonascii_lines=16 utf8_invalid=16 gbk_decodable_of_invalid=16
+   first invalid line 1: b'{"ts": "2026-12-03T11:27:23.624+08:00", "level": "WARNING", "logger": "dfc.prefl'
+   last invalid line 97: b'{"ts": "2026-12-03T18:43:11.042+08:00", "level": "INFO", "logger": "dfc-resource'
+   first invalid ts=2026-12-03T11:27:23.624+08:00
+   last invalid ts=2026-12-03T18:43:11.042+08:00
+== node.log bytes=207138
+   lines=790 nonascii_lines=22 utf8_invalid=22 gbk_decodable_of_invalid=22
+   first invalid line 1: b'{"ts": "2026-12-03T11:27:23.677+08:00", "level": "WARNING", "logger": "dfc.prefl'
+   last invalid line 468: b'{"ts": "2026-12-03T18:43:11.110+08:00", "level": "INFO", "logger": "dfc-node", "'
+   first invalid ts=2026-12-03T11:27:23.677+08:00
+   last invalid ts=2026-12-03T18:43:11.110+08:00
+== monitor.log bytes=2069834
+   lines=6090 nonascii_lines=480 utf8_invalid=480 gbk_decodable_of_invalid=480
+   first invalid line 1: b'2026-12-03T11:12:40.312+08:00 INFO dfc-monitor role=dfc-monitor pid=48436 \xbf\xd8\xd6\xc6\xc3\xe6'
+   last invalid line 5651: b'{"ts": "2026-12-03T21:58:46.451+08:00", "level": "INFO", "logger": "dfc.web.hand'
+   first invalid ts=None
+   last invalid ts=2026-12-03T21:58:46.451+08:00

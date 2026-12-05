@@ -1,0 +1,89 @@
+<style scoped>
+.small { font-size: 12px; }
+.wrap { flex-wrap: wrap; }
+.mt8 { margin-top: 8px; }
+.unit { font-size: 13px; color: var(--dfc-text-3); font-weight: 500; margin-left: 2px; }
+.warn-text { color: #d97706; }
+.prog { display: flex; flex-direction: column; gap: 6px; }
+.prog :deep(.el-progress) { width: 100%; line-height: 0; }
+.prog .cell-sub { line-height: 1.5; }
+.link { color: var(--dfc-primary); text-decoration: none; }
+.link:hover { text-decoration: underline; }
+.flow-name { font-weight: 650; font-size: 14px; color: var(--dfc-text); }
+.flow-sub { font-size: 12px; margin-top: 2px; }
+
+/* 统计块可点击：整块是 router-link，样式对齐 .stat 但不能有下划线/默认蓝。
+   等高靠 grid 拉伸 + 脚注 margin-top:auto 贴底，主数值与脚注在每张卡里对齐。 */
+.stat-link {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  color: inherit;
+  text-decoration: none;
+  cursor: pointer;
+  transition: border-color 0.15s, box-shadow 0.15s, transform 0.15s;
+}
+.stat-link .stat-value { font-size: 24px; }
+.stat-link .stat-foot { margin-top: auto; padding-top: 8px; }
+.stat-link:hover {
+  border-color: var(--dfc-primary);
+  box-shadow: 0 2px 10px rgba(37, 99, 235, 0.12);
+  transform: translateY(-1px);
+}
+.stat-link:hover .stat-label { color: var(--dfc-primary); }
+
+/* 首屏下半区：最近执行（主）+ 告警概况（次）；两卡各自按内容高度，不互相撑高 */
+.overview-grid { align-items: start; }
+.overview-grid > .card + .card { margin-top: 0; }
+@media (max-width: 1180px) {
+  .overview-grid { grid-template-columns: minmax(0, 1fr); }
+  .overview-grid > .card + .card { margin-top: var(--dfc-gap); }
+}
+
+/* 表格内空态：收紧内边距，避免把卡片撑成插画墙 */
+.table-empty { padding: 22px 16px; gap: 4px; }
+
+/* 速查未加载：一行提示 + 主操作，整卡高度控制在 120px 内 */
+.lazy-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  min-height: 56px;
+}
+
+/* 卡片头右侧操作簇：说明文字 + 日期选择器同处一行，窄屏换行不挤压 */
+.tag-line {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+.date-pick { width: 148px; }
+
+/* 处理数据（按小时）：容器高度写死 200px，24 根等宽柱条，纯 CSS，无图表库依赖 */
+.chart-box { height: 200px; }
+.hourly-chart { display: flex; align-items: flex-end; gap: 3px; height: 100%; }
+.hourly-col { flex: 1 1 0; min-width: 0; height: 100%; display: flex; flex-direction: column; }
+.hourly-bar { flex: 1; min-height: 0; display: flex; align-items: flex-end; justify-content: center; cursor: default; }
+.hourly-bar:hover .hourly-fill { filter: brightness(0.9); }
+.hourly-fill {
+  width: 100%;
+  /* 零值 / 缺值也保留 2px 基线，避免整根柱消失 */
+  min-height: 2px;
+  border-radius: 2px 2px 0 0;
+  background: #93c5fd;
+  transition: height 0.2s ease;
+}
+/* 零值柱：更浅的灰蓝（区分「真的是 0」与「有量」） */
+.hourly-fill.is-zero { background: #e2e8f5; }
+/* 当前小时：主色（放在 is-zero 之后，0 行时也靠主色标出位置） */
+.hourly-fill.is-now { background: var(--dfc-primary); }
+.hourly-x {
+  height: 16px; line-height: 16px; margin-top: 4px;
+  font-size: 11px; color: var(--dfc-text-3); text-align: center;
+}
+.chart-meta { margin-top: 10px; }
+.chart-empty { padding: 30px 16px; }
+</style>

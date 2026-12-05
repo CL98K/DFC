@@ -1,0 +1,22 @@
+<service>
+  <!-- WinSW 2.x 模板。由 install-services.ps1 渲染为 C:\ProgramData\dfc\servicectl\bin\<id>.xml。
+       平文本中的 @@TOKEN@@ 由安装脚本替换；不要手改生成物。 -->
+  <id>@@ID@@</id>
+  <name>@@NAME@@</name>
+  <description>@@DESC@@ (DFC, env file: @@ENVFILE@@)</description>
+  <executable>@@PYTHON@@</executable>
+  <!-- stdout 被 WinSW 按本地代码页捕获，python 侧统一 UTF-8（与 run_with_env.py 双保险） -->
+  <env name="PYTHONIOENCODING" value="utf-8" />
+  <arguments>@@ARGS@@</arguments>
+  <workingdirectory>@@REPO@@</workingdirectory>
+  <logpath>@@LOGDIR@@</logpath>
+  <logmode>roll-by-size</logmode>
+  <sizeThreshold>10485760</sizeThreshold>
+  <keepFiles>8</keepFiles>
+  <onfailure action="restart" delay="10 sec"/>
+  <onfailure action="restart" delay="30 sec"/>
+  <resetfailure>1 hour</resetfailure>
+  <stoptimeout>20 sec</stoptimeout>
+  <startmode>Automatic</startmode>
+  <delayedAutoStart>false</delayedAutoStart>
+</service>

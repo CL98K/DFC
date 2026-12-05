@@ -1,0 +1,247 @@
+<template>
+  <div class="page">
+    <div class="page-head">
+      <div class="page-heading">
+        <h1 class="page-title">系统设置</h1>
+        <p class="page-desc">
+          全局运行参数。保存时只提交改动过的键，并携带 If-Match 做并发控制，避免覆盖他人的并发修改。
+        </p>
+      </div>
+      <div class="page-actions">
+        <el-button size="small" :loading="loading" @click="load">刷新</el-button>
+        <el-button v-if="canWrite" size="small" type="primary" :loading="saving" :disabled="!dirty" @click="save()">
+          保存改动（{{ dirtyKeys.length }}）
+        </el-button>
+      </div>
+    </div>
+
+    <ErrorAlert v-if="error" :error="error" class="mb12" @retry="load">
+      <template #hint>
+        <span v-if="error.err === 'setting.block_too_large'" class="hint-warn">
+          块大小超出上限：块行数 / 块字节数 / 块最大延迟需在服务端允许的区间内。
+        </span>
+        <span v-else-if="error.err === 'common.bad_param'" class="hint-warn">
+          参数越界：block_max_latency_ms 必须在 100..60000；heartbeat_task 必须小于 heartbeat_node。
+        </span>
+        <span v-else-if="error.err === 'setting.retention_below_min'" class="hint-warn">
+          保留天数低于下限：执行块 / 日志 1 天，执行记录 / 告警 7 天，审计 90 天，登录尝试 1 天。
+        </span>
+        <span v-else-if="error.err === 'setting.version_conflict'" class="hint-warn">
+          设置已被他人修改（版本冲突）。已重新读取最新值，请复核后再提交你的改动。
+        </span>
+        <span v-else-if="error.err === 'common.precondition_required'" class="hint-warn">
+          缺少或失效的 If-Match 前置条件。已重新读取最新 revision，请复核后再提交。
+        </span>
+      </template>
+    </ErrorAlert>
+
+    <div class="settings-wrap">
+      <div class="card meta-card">
+        <div class="card-body tight meta-row">
+          <div class="flex items-center wrap gap8">
+            <span class="pill" :class="ifMatch ? 'ok' : 'danger'">
+              <span class="dot-sm"></span>{{ ifMatch ? 'If-Match 就绪' : '缺少 If-Match' }}
+            </span>
+            <span class="pill mono">revision {{ meta.revision ?? '—' }}</span>
+            <span class="pill mono break-all">etag {{ meta.etag || '服务器未下发' }}</span>
+          </div>
+          <div class="dim small">
+            最后修改
+            <span class="mono">{{ form.updated_at || '—' }}</span>
+            ·
+            <span>{{ form.updated_by || '—' }}</span>
+          </div>
+        </div>
+        <div v-if="!loading && !ifMatch" class="empty-box meta-empty">
+          <div class="empty-title">没有拿到并发前置条件</div>
+          <div class="empty-desc">服务端未返回 revision / etag，此时保存会被拒绝。请先刷新，确认版本后再修改。</div>
+        </div>
+      </div>
+
+      <el-form label-position="top" size="small" :disabled="!canWrite" class="settings-form">
+        <!-- 分块与容量 -->
+        <div class="card">
+          <div class="card-head">
+            <div class="card-title"><span class="dot"></span>分块与容量</div>
+            <span class="dim small">影响执行分块与数据保留量</span>
+          </div>
+          <div class="card-body">
+            <div class="form-grid">
+              <el-form-item :class="{ 'is-dirty': touched.has('block_rows') }">
+                <template #label>
+                  <span class="field-name">块行数</span>
+                  <span class="field-key mono">block_rows</span>
+                </template>
+                <el-input-number v-model="form.block_rows" :min="1" :step="1000" @change="touch('block_rows')" />
+                <div class="field-hint">每个块的目标行数</div>
+              </el-form-item>
+
+              <el-form-item :class="{ 'is-dirty': touched.has('block_bytes_mb') }">
+                <template #label>
+                  <span class="field-name">块字节上限</span>
+                  <span class="field-key mono">block_bytes_mb</span>
+                </template>
+                <el-input-number v-model="form.block_bytes_mb" :min="1" @change="touch('block_bytes_mb')" />
+                <div class="field-hint">单块字节上限（MB）</div>
+              </el-form-item>
+
+              <el-form-item :class="{ 'is-dirty': touched.has('block_max_latency_ms') }">
+                <template #label>
+                  <span class="field-name">块最大延迟</span>
+                  <span class="field-key mono">block_max_latency_ms</span>
+                </template>
+                <el-input-number
+                  v-model="form.block_max_latency_ms"
+                  :min="100"
+                  :max="60000"
+                  :step="100"
+                  @change="touch('block_max_latency_ms')"
+                />
+                <div class="field-hint">允许区间 100–60000 ms</div>
+              </el-form-item>
+
+              <el-form-item :class="{ 'is-dirty': touched.has('retention_age_min') }">
+                <template #label>
+                  <span class="field-name">保留分钟数</span>
+                  <span class="field-key mono">retention_age_min</span>
+                </template>
+                <el-input-number v-model="form.retention_age_min" :min="1" @change="touch('retention_age_min')" />
+                <div class="field-hint">按时间清理的保留窗口</div>
+              </el-form-item>
+
+              <el-form-item :class="{ 'is-dirty': touched.has('retention_bytes_gb') }">
+                <template #label>
+                  <span class="field-name">保留容量</span>
+                  <span class="field-key mono">retention_bytes_gb</span>
+                </template>
+                <el-input-number v-model="form.retention_bytes_gb" :min="1" @change="touch('retention_bytes_gb')" />
+                <div class="field-hint">数据保留容量上限（GB）</div>
+              </el-form-item>
+            </div>
+          </div>
+        </div>
+
+        <!-- 心跳与校验 -->
+        <div class="card">
+          <div class="card-head">
+            <div class="card-title"><span class="dot"></span>心跳与校验</div>
+            <span class="dim small">任务失联判定与流程结构校验</span>
+          </div>
+          <div class="card-body">
+            <div class="form-grid">
+              <el-form-item :class="{ 'is-dirty': touched.has('heartbeat_node') }">
+                <template #label>
+                  <span class="field-name">节点心跳</span>
+                  <span class="field-key mono">heartbeat_node</span>
+                </template>
+                <el-input-number v-model="form.heartbeat_node" :min="1" @change="touch('heartbeat_node')" />
+                <div class="field-hint">节点心跳间隔（秒）</div>
+              </el-form-item>
+
+              <el-form-item :class="{ 'is-dirty': touched.has('heartbeat_task') }">
+                <template #label>
+                  <span class="field-name">任务心跳</span>
+                  <span class="field-key mono">heartbeat_task</span>
+                </template>
+                <el-input-number v-model="form.heartbeat_task" :min="1" @change="touch('heartbeat_task')" />
+                <div class="field-hint">必须小于节点心跳</div>
+              </el-form-item>
+
+              <el-form-item :class="{ 'is-dirty': touched.has('missing_times') }">
+                <template #label>
+                  <span class="field-name">允许丢失次数</span>
+                  <span class="field-key mono">missing_times</span>
+                </template>
+                <el-input-number v-model="form.missing_times" :min="1" @change="touch('missing_times')" />
+                <div class="field-hint">连续丢失多少次判定任务失联</div>
+              </el-form-item>
+
+              <el-form-item :class="{ 'is-dirty': touched.has('max_chain') }">
+                <template #label>
+                  <span class="field-name">最长链</span>
+                  <span class="field-key mono">max_chain</span>
+                </template>
+                <el-input-number v-model="form.max_chain" :min="1" @change="touch('max_chain')" />
+                <div class="field-hint">流程结构校验的默认上限</div>
+              </el-form-item>
+
+              <el-form-item :class="{ 'is-dirty': touched.has('grayscale_blocks') }">
+                <template #label>
+                  <span class="field-name">灰度块数</span>
+                  <span class="field-key mono">grayscale_blocks</span>
+                </template>
+                <el-input-number v-model="form.grayscale_blocks" :min="1" @change="touch('grayscale_blocks')" />
+                <div class="field-hint">灰度发布每批处理的块数</div>
+              </el-form-item>
+
+              <el-form-item :class="{ 'is-dirty': touched.has('require_manual_confirm') }">
+                <template #label>
+                  <span class="field-name">人工确认</span>
+                  <span class="field-key mono">require_manual_confirm</span>
+                </template>
+                <el-switch v-model="form.require_manual_confirm" @change="touch('require_manual_confirm')" />
+                <div class="field-hint">开启后发布 / 上线需人工二次确认</div>
+              </el-form-item>
+            </div>
+          </div>
+        </div>
+
+        <!-- 数据保留天数 -->
+        <div class="card">
+          <div class="card-head">
+            <div class="card-title"><span class="dot"></span>数据保留天数</div>
+            <span v-if="meta.effective_at" class="dim small">
+              生效于 <span class="mono">{{ meta.effective_at }}</span>
+            </span>
+          </div>
+          <div class="card-body">
+            <div class="form-grid">
+              <el-form-item
+                v-for="k in RETENTION_KEYS"
+                :key="k.key"
+                :class="{ 'is-dirty': touched.has(k.key) }"
+              >
+                <template #label>
+                  <span class="field-name">{{ k.label }}</span>
+                  <span class="field-key mono">{{ k.key }}</span>
+                </template>
+                <el-input-number
+                  v-model="form[k.key]"
+                  :min="k.min"
+                  :max="3650"
+                  :step="1"
+                  @change="touch(k.key)"
+                />
+                <div class="field-hint">最少 {{ k.min }} 天 · 默认 {{ k.default }} 天 · 上限 3650</div>
+              </el-form-item>
+            </div>
+          </div>
+        </div>
+      </el-form>
+
+      <div v-if="canWrite" class="save-bar">
+        <div class="save-info">
+          <div class="save-title">
+            <span class="pill" :class="dirty ? 'warn' : ''">
+              <span class="dot-sm"></span>{{ dirty ? '待保存 ' + dirtyKeys.length + ' 项' : '没有待保存改动' }}
+            </span>
+          </div>
+          <div class="dim small">保存只提交改动键，并携带 If-Match；冲突时不会覆盖他人的修改。</div>
+        </div>
+        <div class="flex gap8">
+          <el-button size="small" :disabled="!dirty" @click="load">重新读取</el-button>
+          <el-button size="small" type="primary" :loading="saving" :disabled="!dirty" @click="save()">
+            保存改动
+          </el-button>
+        </div>
+      </div>
+
+      <div v-else class="read-note card">
+        <div class="card-body tight flex between items-center gap12">
+          <span class="dim small">当前账号只读：设置修改需要「用户与角色管理」维护权限。</span>
+          <span class="pill">只读</span>
+        </div>
+      </div>
+    </div>
+  </div>
+</template>

@@ -1,0 +1,7 @@
+target nats://127.0.0.1:4222 as dfc-api (password hidden)
+PASS case1-correct-creds: connected, jetstream streams=0, roundtrip on dfc.exec.> ok
+PASS case2-wrong-password: wrong password -> refused (Error)
+PASS case3-no-creds: no credentials -> refused (Error)
+PASS case4-no-tls: no TLS keys -> refused (SSLCertVerificationError)
+PASS case5-acl: publish outside dfc.exec.>/_INBOX was rejected
+ALL PASS

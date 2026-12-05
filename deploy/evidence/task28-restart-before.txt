@@ -1,0 +1,9 @@
+== before 2026-12-03T11:05:33+08:00
+  TCP    0.0.0.0:4222           0.0.0.0:0              LISTENING       64356
+  TCP    0.0.0.0:8222           0.0.0.0:0              LISTENING       64356
+  TCP    [::]:4222              [::]:0                 LISTENING       64356
+  TCP    [::]:8222              [::]:0                 LISTENING       64356
+-- monitor tree
+"python.exe","51856","Console","10","24,728 K"
+-- readyz
+{"ok": true, "role": "api", "instance": "api-0", "dependencies": {"database": {"state": "ok", "reason_code": "ok", "checked_at": "2026-12-03 11:05:33"}, "schema": {"state": "ok", "reason_code": "ok", "checked_at": "2026-12-03 11:05:33"}, "keyring": {"state": "ok", "reason_code": "ok", "checked_at": "2026-12-03 11:05:33"}, "settings": {"state": "ok", "reason_code": "ok", "checked_at": "2026-12-03 11:05:33"}, "lease": {"state": "unknown", "reason_code": "lease_missing", "checked_at": "2026-12-03 11:05:33"}, "backup": {"state": "unknown", "reason_code": "backup_unknown", "checked_at": "2026-12-03 11:05:33"}}}

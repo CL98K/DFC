@@ -1,0 +1,36 @@
+# DFC 资源控制 systemd 单元模板 —— **未在任何真实环境验证**（模板，按部署机实际路径/账号校正后再用）。
+# 安装：sudo cp deploy/systemd/dfc-resource.service /etc/systemd/system/ && sudo systemctl daemon-reload
+# 前置：已建 dfc 系统用户与组；/etc/dfc/dfc-resource.env 存在且为 600 root:dfc；venv 已装 psycopg[binary]。
+# 单实例：resource 持 `resource` 角色的生命周期 OS 锁，重复进程会被拒绝。
+# 与 dfc-monitor.service 二选一：用 monitor 管这一控制时不要 enable 本单元。
+
+[Unit]
+Description=DFC 资源控制 (resource)
+Documentation=file:/opt/dfc/deploy/README.md
+After=network-online.target postgresql.service
+Wants=network-online.target
+Requires=postgresql.service
+
+[Service]
+Type=simple
+User=dfc
+Group=dfc
+WorkingDirectory=/opt/dfc
+EnvironmentFile=/etc/dfc/dfc-resource.env
+Environment=PYTHONUNBUFFERED=1
+# 入口：python -m dfc.cli.resource（采样间隔默认 300s，用 --interval 覆盖）
+ExecStart=/opt/dfc/.venv/bin/python -m dfc.cli.resource
+Restart=on-failure
+RestartSec=5
+TimeoutStopSec=30
+KillSignal=SIGTERM
+# 加固
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=/opt/dfc/logs /opt/dfc/data
+LimitNOFILE=65535
+
+[Install]
+WantedBy=multi-user.target

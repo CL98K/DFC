@@ -1,0 +1,12 @@
+{
+  "attempt": 1,
+  "epoch": 1,
+  "execution_id": "exec-iso",
+  "format": "dfc.execution_inputs.v1",
+  "inputs": [],
+  "manifest_sha256": "",
+  "ok": true,
+  "reason": "",
+  "resource_set_id": "",
+  "step_id": "step-iso"
+}

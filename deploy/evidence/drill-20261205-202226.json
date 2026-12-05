@@ -1,0 +1,130 @@
+{
+  "ok": false,
+  "executed": true,
+  "authorized": true,
+  "dry_run": false,
+  "drill_db": "dfc_test_lead_verify_drill_20261205122226",
+  "source_db": "dfc_test_lead_verify",
+  "artifact": "C:\\Users\\black\\AppData\\Local\\Temp\\pytest-of-black\\pytest-3209\\test_run_drill_rejects_discont0\\staging\\dfc_test_lead_verify-full-20261205T122225Z-bkp_e24089ffcdc3.dump",
+  "staging": "C:\\Users\\black\\AppData\\Local\\Temp\\pytest-of-black\\pytest-3209\\test_run_drill_rejects_discont0\\staging",
+  "operator": "tester",
+  "endpoint": "127.0.0.1:5432",
+  "app_version": "0.1.0",
+  "plan_created_at": "2026-12-05T12:22:26.917141+00:00",
+  "generated_at_local": "2026-12-05T20:22:26+08:00",
+  "generated_at_utc": "2026-12-05T12:22:26+00:00",
+  "started_at": "2026-12-05T20:22:26+08:00",
+  "finished_at": "2026-12-05T20:22:26+08:00",
+  "duration_s": 0.0,
+  "steps": [
+    {
+      "step": "create_db",
+      "title": "建隔离库",
+      "status": "failed",
+      "duration_s": 0.0,
+      "evidence": null,
+      "error": "wal_discontinuous: WAL 证据不连续（reversed_interval）：checkpoint LSN 0/9 晚于采集时刻的当前 LSN 0/1，两者不可能来自同一次采集"
+    },
+    {
+      "step": "restore",
+      "title": "还原",
+      "status": "skipped",
+      "duration_s": null,
+      "evidence": null,
+      "error": "已在 create_db 中止"
+    },
+    {
+      "step": "migrate",
+      "title": "迁移",
+      "status": "skipped",
+      "duration_s": null,
+      "evidence": null,
+      "error": "已在 create_db 中止"
+    },
+    {
+      "step": "smoke",
+      "title": "冒烟查询",
+      "status": "skipped",
+      "duration_s": null,
+      "evidence": null,
+      "error": "已在 create_db 中止"
+    },
+    {
+      "step": "metrics",
+      "title": "埋点核对",
+      "status": "skipped",
+      "duration_s": null,
+      "evidence": null,
+      "error": "已在 create_db 中止"
+    },
+    {
+      "step": "cleanup",
+      "title": "清理",
+      "status": "ok",
+      "duration_s": 0.0,
+      "evidence": {
+        "dropped": false,
+        "reason": "隔离库未创建，无需清理"
+      },
+      "error": null
+    }
+  ],
+  "aborted_at": "create_db",
+  "evidence_path": "C:\\Users\\black\\Desktop\\WorkerSpace\\DFC\\deploy\\evidence\\drill-20261205-202226.json",
+  "protects": "postgresql-only（不含对象存储/异地副本/连续 WAL/密钥本体）",
+  "plan": {
+    "drill_db": "dfc_test_lead_verify_drill_20261205122226",
+    "source_db": "dfc_test_lead_verify",
+    "artifact": "C:\\Users\\black\\AppData\\Local\\Temp\\pytest-of-black\\pytest-3209\\test_run_drill_rejects_discont0\\staging\\dfc_test_lead_verify-full-20261205T122225Z-bkp_e24089ffcdc3.dump",
+    "staging": "C:\\Users\\black\\AppData\\Local\\Temp\\pytest-of-black\\pytest-3209\\test_run_drill_rejects_discont0\\staging",
+    "operator": "tester",
+    "endpoint": "127.0.0.1:5432",
+    "app_version": "0.1.0",
+    "created_at": "2026-12-05T12:22:26.917141+00:00",
+    "steps": [
+      {
+        "name": "create_db",
+        "title": "建隔离库",
+        "action": "CREATE DATABASE <drill_db>（隔离实例上的临时库，绝不在生产库上恢复）",
+        "evidence_hint": "隔离库名、所在 host:port、建库耗时"
+      },
+      {
+        "name": "restore",
+        "title": "还原",
+        "action": "pg_restore -d <drill_db> <artifact>（口令只经 PGPASSWORD）",
+        "evidence_hint": "产物文件名、字节数、pg_restore 返回码与 stderr 尾部"
+      },
+      {
+        "name": "migrate",
+        "title": "迁移",
+        "action": "在恢复库上执行 apply_schema，把结构收敛到当前冻结 manifest（只补不删）",
+        "evidence_hint": "apply_schema 结论（ready/initialized/repaired）与 manifest 摘要"
+      },
+      {
+        "name": "smoke",
+        "title": "冒烟查询",
+        "action": "核对 dfc_schema_version 摘要与核心表行数（与源库逐表比对）",
+        "evidence_hint": "恢复库核心表张数、逐表行数差异、schema 版本"
+      },
+      {
+        "name": "metrics",
+        "title": "埋点核对",
+        "action": "核对 dfc_role_module 行数 = 角色数 × 模块数，抽查 dfc_node 密文可解性",
+        "evidence_hint": "grants/roles、密钥指纹、密文抽查结论（只记 key_id 与指纹，不落明文）"
+      },
+      {
+        "name": "cleanup",
+        "title": "清理",
+        "action": "DROP DATABASE <drill_db>（先踢残留连接）",
+        "evidence_hint": "是否删除成功；失败时记错误，隔离库可能残留"
+      }
+    ],
+    "notes": [
+      "需人工逐次授权（§6.4）：本计划本身不构成授权，不自动执行",
+      "隔离库必须在隔离实例上，不得在生产实例重建",
+      "覆盖范围：postgresql-only（不含对象存储/异地副本/连续 WAL/密钥本体）"
+    ],
+    "protects": "postgresql-only（不含对象存储/异地副本/连续 WAL/密钥本体）"
+  },
+  "conclusion": "演练失败（create_db）：wal_discontinuous: WAL 证据不连续（reversed_interval）：checkpoint LSN 0/9 晚于采集时刻的当前 LSN 0/1，两者不可能来自同一次采集"
+}

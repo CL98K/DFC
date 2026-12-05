@@ -1,0 +1,36 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  Windows 节点服务的参考定义（WinSW）。**摘要登记在 deploy/winsw/SHA256SUMS**：
+  改了本文件就必须重算摘要，否则 `dfc.services.node.winsw.verify_template()` 会拒绝
+  把它当作「校验过的形状」（错误码 os.target_unverified）。
+
+  真实定义不手写：install 时由 dfc-servicectl 按同一结构渲染到
+  <install_dir>\services\dfc-nats.xml / dfc-worker.xml / dfc-report.xml
+  （dfc/cli/servicectl.py:1574-1657）。本文件是那份渲染结果的**参考形状**，
+  用来核对外部交付/人工改动后的定义没有跑出约定（见 winsw.verify_service_xml）。
+
+  正文里「两个 @ 夹 EXTRA」的那一行是参数与环境变量行位：nats 放
+  <arguments>-c <conf></arguments>，worker/report 放 <env .../> 与
+  <startarguments>...。渲染时由 winsw.render() 填充，没有额外行时整行删除。
+  （这里刻意不写出占位符本身，否则注释也会被替换。）
+
+  约定（注册前逐条核对，详见 winsw.verify_service_xml）：
+  - <id> 必须是 dfc-nats / dfc-worker / dfc-report 之一；
+  - <executable> 必须落在 <install_dir>\bin 的固定文件名上；
+  - <workingdirectory> / <logpath> 不得跑出 <install_dir>；
+  - <startmode> 必须是 Manual：自启等于绕过 install 的显式核验；需要自启时人工改
+    并在 deploy/evidence/task35-winrm-winlock.md 留下证据；
+  - <stoptimeout> 必须是 <数字>sec / <数字>min；<log mode> 必须是 WinSW 认识的模式。
+-->
+<service>
+  <id>@@ID@@</id>
+  <name>@@NAME@@</name>
+  <description>@@DESCRIPTION@@</description>
+  <executable>@@EXECUTABLE@@</executable>
+  @@EXTRA@@
+  <workingdirectory>@@WORKINGDIRECTORY@@</workingdirectory>
+  <logpath>@@LOGPATH@@</logpath>
+  <log mode="roll"/>
+  <stoptimeout>@@STOPTIMEOUT@@</stoptimeout>
+  <startmode>@@STARTMODE@@</startmode>
+</service>

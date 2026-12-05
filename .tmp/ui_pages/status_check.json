@@ -1,0 +1,26 @@
+[
+ {
+  "name": "status_services",
+  "chars": 903,
+  "shot": "C:\\Users\\black\\Desktop\\WorkerSpace\\DFC\\.tmp\\ui_pages\\status_services.png",
+  "extra": "all_unknown=True"
+ },
+ {
+  "name": "status_viewer_no_instance",
+  "chars": 987,
+  "shot": "C:\\Users\\black\\Desktop\\WorkerSpace\\DFC\\.tmp\\ui_pages\\status_viewer_no_instance.png",
+  "extra": "no_source_or_mismatch"
+ },
+ {
+  "name": "status_node_404",
+  "chars": 931,
+  "shot": "C:\\Users\\black\\Desktop\\WorkerSpace\\DFC\\.tmp\\ui_pages\\status_node_404.png",
+  "extra": "404_friendly=True"
+ },
+ {
+  "name": "status_permissions_row",
+  "chars": 345,
+  "shot": "C:\\Users\\black\\Desktop\\WorkerSpace\\DFC\\.tmp\\ui_pages\\status_permissions_row.png",
+  "extra": "row_found rows=1 has_switch=True switch_disabled=True"
+ }
+]

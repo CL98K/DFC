@@ -1,0 +1,387 @@
+<template>
+  <div class="page">
+    <div class="page-head">
+      <div class="page-heading">
+        <h1 class="page-title">权限管理</h1>
+        <p class="page-desc">
+          用户账号、角色与权限矩阵。矩阵是三态（完全 / 只读 / 无），内置角色的矩阵由服务端锁定。
+        </p>
+      </div>
+      <div class="page-actions">
+        <el-button size="small" :loading="loadingUsers" @click="loadUsers">刷新</el-button>
+      </div>
+    </div>
+
+    <el-tabs v-model="tab" class="perm-tabs">
+      <!-- ============ 用户 ============ -->
+      <el-tab-pane label="用户" name="users">
+        <div class="card">
+          <div class="card-head">
+            <div class="card-title"><span class="dot"></span>账号列表</div>
+            <div class="flex gap8">
+              <el-input v-model="userKeyword" size="small" clearable placeholder="账号 / 姓名" style="width: 180px" />
+              <el-button v-if="canWrite" size="small" type="primary" @click="openUser()">新增用户</el-button>
+            </div>
+          </div>
+          <div v-if="userError" class="card-body tight error-pad">
+            <ErrorAlert :error="userError" @retry="loadUsers">
+              <template #hint>
+                <span v-if="userError.err === 'user.exists'" class="hint-warn">账号已存在，换一个账号名。</span>
+                <span v-else-if="userError.err === 'user.role_locked'" class="hint-warn">
+                  该用户的角色被锁定（通常是最后一个超级管理员，不允许降级）。
+                </span>
+                <span v-else-if="userError.err === 'user.role_conflict'" class="hint-warn">
+                  该用户正被其它操作改动，刷新后按最新状态重试。
+                </span>
+              </template>
+            </ErrorAlert>
+          </div>
+          <div class="card-body flush">
+            <div class="table-scroll">
+              <el-table v-loading="loadingUsers" :data="shownUsers" size="small" row-key="id">
+                <el-table-column label="账号" width="170">
+                  <template #default="{ row }">
+                    <div class="cell-main mono">{{ row.account }}</div>
+                    <div class="cell-sub mono break-all">{{ row.id }}</div>
+                  </template>
+                </el-table-column>
+                <el-table-column prop="name" label="姓名" width="110" />
+                <el-table-column label="角色" width="160">
+                  <template #default="{ row }">
+                    <span class="pill">
+                      <span class="dot-sm" :style="{ background: roleColor(row.role) || 'currentColor' }"></span>
+                      {{ row.role_title || row.role || '—' }}
+                    </span>
+                    <div class="cell-sub mono">{{ row.role || '—' }}</div>
+                  </template>
+                </el-table-column>
+                <el-table-column prop="dept" label="部门" min-width="130">
+                  <template #default="{ row }">{{ row.dept || '—' }}</template>
+                </el-table-column>
+                <el-table-column label="状态" width="90">
+                  <template #default="{ row }">
+                    <span class="pill" :class="row.status === '启用' ? 'ok' : ''">
+                      <span class="dot-sm"></span>{{ row.status || '未知' }}
+                    </span>
+                  </template>
+                </el-table-column>
+                <el-table-column label="最近登录" width="168">
+                  <template #default="{ row }"><span class="mono small">{{ row.last_login || '—' }}</span></template>
+                </el-table-column>
+                <el-table-column label="操作" width="170" fixed="right">
+                  <template #default="{ row }">
+                    <div class="row-actions">
+                      <el-button v-if="canWrite" link size="small" @click="openUser(row)">编辑</el-button>
+                      <el-button v-if="canWrite" link size="small" @click="doReset(row)">重置口令</el-button>
+                    </div>
+                  </template>
+                </el-table-column>
+                <template #empty>
+                  <div class="empty-box table-empty">
+                    <div class="empty-icon">☰</div>
+                    <div class="empty-title">没有用户</div>
+                    <div class="empty-desc">调整搜索关键字；或新增一个账号并分配角色。</div>
+                  </div>
+                </template>
+              </el-table>
+            </div>
+          </div>
+        </div>
+      </el-tab-pane>
+
+      <!-- ============ 角色 ============ -->
+      <el-tab-pane label="角色" name="roles">
+        <div class="card">
+          <div class="card-head">
+            <div class="card-title"><span class="dot"></span>角色列表</div>
+            <div class="flex gap8 items-center">
+              <span class="dim small num">自定义角色 {{ customRoleCount }} / 20</span>
+              <el-button v-if="canWrite" size="small" type="primary" @click="openRole()">新增角色</el-button>
+            </div>
+          </div>
+          <div v-if="roleError" class="card-body tight error-pad">
+            <ErrorAlert :error="roleError" @retry="loadRoles">
+              <template #hint>
+                <span v-if="roleError.err === 'role.exists'" class="hint-warn">角色 key 已存在。</span>
+                <span v-else-if="roleError.err === 'role.limit_exceeded'" class="hint-warn">自定义角色已达 20 个上限。</span>
+                <span v-else-if="roleError.err === 'role.builtin_locked'" class="hint-warn">内置角色（super / auditor / normal）不可修改。</span>
+                <span v-else-if="roleError.err === 'role.in_use'" class="hint-warn">还有用户属于该角色，先把这些用户改到别的角色。</span>
+                <span v-else-if="roleError.err === 'perm.reserved_group'" class="hint-warn">该角色 key 属于保留名，不能自定义占用。</span>
+              </template>
+            </ErrorAlert>
+          </div>
+          <div class="card-body flush">
+            <div class="table-scroll">
+              <el-table v-loading="loadingRoles" :data="roles" size="small" row-key="key">
+                <el-table-column label="key" width="160">
+                  <template #default="{ row }"><span class="mono small">{{ row.key }}</span></template>
+                </el-table-column>
+                <el-table-column label="名称" width="150">
+                  <template #default="{ row }">{{ row.name || '—' }}</template>
+                </el-table-column>
+                <el-table-column prop="desc" label="说明" min-width="220">
+                  <template #default="{ row }">{{ row.desc || '—' }}</template>
+                </el-table-column>
+                <el-table-column label="类型" width="100">
+                  <template #default="{ row }">
+                    <span class="pill" :class="row.builtin ? 'info' : 'ok'">
+                      <span class="dot-sm"></span>{{ row.builtin ? '内置' : '自定义' }}
+                    </span>
+                  </template>
+                </el-table-column>
+                <el-table-column label="用户数" width="90" align="right">
+                  <template #default="{ row }"><span class="num">{{ fmtInt(row.user_count) }}</span></template>
+                </el-table-column>
+                <el-table-column label="操作" width="150" fixed="right">
+                  <template #default="{ row }">
+                    <div class="row-actions">
+                      <el-button v-if="canWrite" link size="small" :disabled="row.builtin" @click="openRole(row)">编辑</el-button>
+                      <el-button v-if="canWrite" link size="small" type="danger" :disabled="row.builtin" @click="doDeleteRole(row)">
+                        删除
+                      </el-button>
+                    </div>
+                  </template>
+                </el-table-column>
+                <template #empty>
+                  <div class="empty-box table-empty">
+                    <div class="empty-icon">☰</div>
+                    <div class="empty-title">没有角色</div>
+                    <div class="empty-desc">内置角色由服务端初始化；也可以新增一个自定义角色。</div>
+                  </div>
+                </template>
+              </el-table>
+            </div>
+          </div>
+        </div>
+      </el-tab-pane>
+
+      <!-- ============ 权限矩阵 ============ -->
+      <el-tab-pane label="权限矩阵" name="matrix">
+        <div class="split-aside matrix-layout">
+          <aside class="card role-aside">
+            <div class="card-head">
+              <div class="card-title"><span class="dot"></span>角色</div>
+              <span class="dim small num">{{ permRoles.length }}</span>
+            </div>
+            <div class="role-list">
+              <div
+                v-for="r in permRoles"
+                :key="r.key"
+                class="role-item"
+                :class="{ locked: isLockedRole(r.key), dirty: pending[r.key]?.size }"
+              >
+                <div class="role-main">
+                  <span class="role-name">{{ r.name || r.key }}</span>
+                  <span class="mono small dim">{{ r.key }}</span>
+                </div>
+                <div class="role-meta">
+                  <span v-if="isLockedRole(r.key)" class="pill">锁定</span>
+                  <span v-else-if="pending[r.key]?.size" class="pill warn">已改 {{ pending[r.key].size }}</span>
+                  <span v-else class="dim small">可编辑</span>
+                </div>
+              </div>
+              <div v-if="!permRoles.length" class="empty-box small-empty">
+                <div class="empty-title">暂无角色</div>
+              </div>
+            </div>
+            <div class="role-foot dim small">
+              super / auditor 的矩阵由契约锁定；其余角色改名后按列保存。矩阵列较多时可横向滚动。
+            </div>
+          </aside>
+
+          <section class="card matrix-card">
+            <div class="card-head">
+              <div class="card-title">
+                <span class="dot"></span>矩阵
+                <span class="card-sub">{{ matrix.length }} 组动作 × {{ permRoles.length }} 角色</span>
+              </div>
+              <div class="toolbar">
+                <span v-if="permRevision != null" class="pill info mono">rev {{ permRevision }}</span>
+                <el-button size="small" :loading="loadingPerm" @click="loadPerm">刷新</el-button>
+                <el-button
+                  v-if="canWrite"
+                  size="small"
+                  type="primary"
+                  :disabled="!dirtyRoles.length"
+                  :loading="permSaving"
+                  @click="savePerm"
+                >保存（{{ dirtyRoles.length }}）</el-button>
+              </div>
+            </div>
+
+            <ErrorAlert
+              v-if="permError"
+              :error="permError"
+              class="matrix-alert"
+              @retry="loadPerm"
+            >
+              <template #hint>
+                <span v-if="permError.err === 'perm.role_builtin_locked'" class="hint-warn">
+                  super / auditor 的权限由契约固定，不能改。
+                </span>
+              </template>
+            </ErrorAlert>
+
+            <div class="matrix-legend">
+              <span class="legend-item"><span class="lv-glyph lv-full">✓</span>完全</span>
+              <span class="legend-item"><span class="lv-glyph lv-read">◐</span>只读</span>
+              <span class="legend-item"><span class="lv-glyph lv-none">—</span>无</span>
+              <span class="spacer"></span>
+              <span class="dim small">点击格子切换三态；已改角色在左侧标记。</span>
+            </div>
+
+            <div class="card-body flush">
+              <div class="table-scroll matrix-scroll">
+                <el-table
+                  v-loading="loadingPerm"
+                  :data="matrix"
+                  size="small"
+                  border
+                  class="matrix-table"
+                  :style="{ minWidth: (220 + permRoles.length * 124) + 'px' }"
+                >
+                  <el-table-column label="功能组 / 动作" width="210" fixed>
+                    <template #default="{ row }">
+                      <div class="cell-main">{{ row.group }}</div>
+                      <div class="cell-sub mono">{{ row.action }}</div>
+                    </template>
+                  </el-table-column>
+                  <el-table-column
+                    v-for="r in permRoles"
+                    :key="r.key"
+                    width="124"
+                    align="center"
+                  >
+                    <template #header>
+                      <div class="th-role">
+                        <div class="th-name">{{ r.name || r.key }}</div>
+                        <div class="th-key mono">{{ r.key }}</div>
+                        <span v-if="isLockedRole(r.key)" class="th-lock">锁定</span>
+                      </div>
+                    </template>
+                    <template #default="{ row }">
+                      <el-dropdown
+                        v-if="canWrite && !isLockedRole(r.key)"
+                        trigger="click"
+                        placement="bottom"
+                        @command="(v) => setLevel(row, r.key, v)"
+                      >
+                        <button
+                          type="button"
+                          class="level-btn"
+                          :class="'lv-' + (levelOf(row, r.key) || 'none')"
+                          title="点击切换权限"
+                        >
+                          <span class="lv-glyph">{{ levelOf(row, r.key) === 'full' ? '✓' : levelOf(row, r.key) === 'read' ? '◐' : '—' }}</span>
+                        </button>
+                        <template #dropdown>
+                          <el-dropdown-menu>
+                            <el-dropdown-item command="full">完全</el-dropdown-item>
+                            <el-dropdown-item command="read">只读</el-dropdown-item>
+                            <el-dropdown-item command="none">无</el-dropdown-item>
+                          </el-dropdown-menu>
+                        </template>
+                      </el-dropdown>
+                      <span
+                        v-else
+                        class="level-btn is-locked"
+                        :class="'lv-' + (levelOf(row, r.key) || 'none')"
+                        :title="isLockedRole(r.key) ? '由契约锁定' : '当前账号只读'"
+                      >
+                        <span class="lv-glyph">{{ levelOf(row, r.key) === 'full' ? '✓' : levelOf(row, r.key) === 'read' ? '◐' : '—' }}</span>
+                      </span>
+                    </template>
+                  </el-table-column>
+                  <template #empty>
+                    <div class="empty-box table-empty">
+                      <div class="empty-icon">☰</div>
+                      <div class="empty-title">没有权限数据</div>
+                      <div class="empty-desc">权限契约加载后会显示功能组与动作；先刷新再试。</div>
+                    </div>
+                  </template>
+                </el-table>
+              </div>
+            </div>
+
+            <div class="table-foot">
+              <span class="dim small">保存按角色分开发请求，每个角色只提交其改动过的（功能组, 动作）条目。</span>
+              <span class="dim small nowrap">super / auditor 列只读</span>
+            </div>
+          </section>
+        </div>
+      </el-tab-pane>
+    </el-tabs>
+
+    <!-- 用户新增 / 编辑 -->
+    <el-dialog v-model="userOpen" :title="userForm.id ? '编辑用户' : '新增用户'" width="480px">
+      <ErrorAlert v-if="userFormError" :error="userFormError" class="mb12" />
+      <el-form label-width="82px" size="small">
+        <el-form-item label="账号" required>
+          <el-input v-model="userForm.account" :disabled="!!userForm.id" placeholder="登录账号" />
+        </el-form-item>
+        <el-form-item label="姓名" required>
+          <el-input v-model="userForm.name" placeholder="真实姓名" />
+        </el-form-item>
+        <el-form-item label="角色">
+          <el-select v-model="userForm.role" style="width: 100%" placeholder="默认 normal">
+            <el-option v-for="r in roles" :key="r.key" :value="r.key" :label="`${r.name || r.key}（${r.key}）`" />
+          </el-select>
+        </el-form-item>
+        <el-form-item label="部门">
+          <el-input v-model="userForm.dept" placeholder="可选" />
+        </el-form-item>
+        <el-form-item v-if="!userForm.id" label="初始口令">
+          <el-input v-model="userForm.password" placeholder="留空则由服务端生成一次性口令" />
+        </el-form-item>
+        <el-form-item v-if="userForm.id" label="状态">
+          <el-select v-model="userForm.status" style="width: 100%">
+            <el-option value="启用" label="启用" />
+            <el-option value="禁用" label="禁用" />
+          </el-select>
+        </el-form-item>
+      </el-form>
+      <template #footer>
+        <el-button size="small" @click="userOpen = false">取消</el-button>
+        <el-button size="small" type="primary" :loading="userSaving" @click="saveUser">保存</el-button>
+      </template>
+    </el-dialog>
+
+    <!-- 一次性口令展示 -->
+    <el-dialog v-model="secretOpen" title="一次性口令" width="440px">
+      <div class="dim small mb12">口令只在此刻显示一次，请立即转交用户并提醒其首次登录后修改。</div>
+      <div class="secret-box mono">{{ secretText }}</div>
+      <template #footer>
+        <el-button size="small" @click="copyText(secretText)">复制</el-button>
+        <el-button size="small" type="primary" @click="secretOpen = false">我已记下</el-button>
+      </template>
+    </el-dialog>
+
+    <!-- 角色新增 / 编辑 -->
+    <el-dialog v-model="roleOpen" :title="roleForm.editing ? '编辑角色' : '新增角色'" width="480px">
+      <ErrorAlert v-if="roleFormError" :error="roleFormError" class="mb12" />
+      <el-form label-width="82px" size="small">
+        <el-form-item label="key" :required="!roleForm.editing">
+          <el-input v-model="roleForm.key" :disabled="roleForm.editing" placeholder="小写字母开头，如 data_steward" />
+        </el-form-item>
+        <el-form-item label="名称" required>
+          <el-input v-model="roleForm.name" placeholder="中文角色名" />
+        </el-form-item>
+        <el-form-item label="说明">
+          <el-input v-model="roleForm.desc" type="textarea" :rows="2" placeholder="可选" />
+        </el-form-item>
+        <el-form-item label="颜色">
+          <el-input v-model="roleForm.color" placeholder="#2563eb（可选）" />
+        </el-form-item>
+        <el-form-item v-if="!roleForm.editing" label="复制自">
+          <el-select v-model="roleForm.copy_from" clearable style="width: 100%" placeholder="可选：从现有角色复制矩阵">
+            <el-option v-for="r in roles" :key="r.key" :value="r.key" :label="`${r.name || r.key}（${r.key}）`" />
+          </el-select>
+        </el-form-item>
+      </el-form>
+      <template #footer>
+        <el-button size="small" @click="roleOpen = false">取消</el-button>
+        <el-button size="small" type="primary" :loading="roleSaving" @click="saveRole">保存</el-button>
+      </template>
+    </el-dialog>
+  </div>
+</template>

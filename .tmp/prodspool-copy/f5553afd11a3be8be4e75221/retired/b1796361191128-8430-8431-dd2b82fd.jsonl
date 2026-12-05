@@ -1,0 +1,2 @@
+{"e":{"level":"INFO","logger":"tornado.access","msg":"200 GET /favicon.svg (127.0.0.1) 4.59ms","sequence":8430,"truncated":false,"ts":"2026-12-04T09:37:44.367Z"},"h":"ca30df92f889250556ddafb093ab7cd023d9c481f459dce3cf141b8a9d546465"}
+{"e":{"level":"INFO","logger":"dfc.app","msg":"节点删除收尾：完成 0 台，仍阻塞 1 台（共 1 台登记了删除意图）","sequence":8431,"truncated":false,"ts":"2026-12-04T09:37:44.770Z"},"h":"569b1cf248e351f8ed002d91ef9f0707f42438d7b0054521c83a1e9138387367"}

@@ -1,0 +1,54 @@
+# DFC NATS systemd 单元模板 —— **未在真实部署机验证**（本次只在仓库环境用 `nats-server -t` 校验了配置语法）。
+# 安装：deploy/nats/install.sh 会自动装（推荐），或手动：
+#   sudo cp deploy/nats/systemd/dfc-nats.service /etc/systemd/system/
+#   sudo systemctl daemon-reload && sudo systemctl enable --now dfc-nats
+# 前置（install.sh 已做）：/usr/local/bin/nats-server（0755）、/etc/dfc/nats.conf（0600 dfc:dfc）、
+#   /var/lib/dfc/nats（0700 dfc:dfc，JetStream store_dir）。
+#
+# 客户端连接串（api/worker 侧的环境变量，**不是本单元的变量**）：
+#   DFC_BUS=nats
+#   DFC_NATS_URL=nats://<种子地址>:4222        # 代码默认 nats://127.0.0.1:4222
+# 客户端 TLS 与凭据五键（同样属于 api/worker 进程，由 dfc/config.py 读取，组合校验在
+# dfc/runtime/transport/nats_backend.py::_connect_options）：
+#   DFC_NATS_TLS_CA      CA 文件路径；未配使用系统信任库
+#   DFC_NATS_TLS_VERIFY  实现默认 `1`；生产须为 `1` 并验证证书信任链及服务端名称。
+#                        `0` 只放宽校验（自签/实验），仍走 TLS 握手、不降级明文
+#   DFC_NATS_USER + DFC_NATS_PASSWORD   凭据由部署独立配置、**必须成对**（secure 模板里
+#                        api/worker/observer 各用自己那对；不共用全局 token，也不用 HTTP Bearer）
+#   DFC_NATS_TOKEN       与账号/口令**互斥**，同时给是配置错误
+# 只给一半凭据不会退回匿名：连接阶段直接抛 ConfigError，也不以鉴权失败降级明文。
+# 边界：五键已由现有配置与 tracker 确认，**不代表 routes、轮换、8222 访问控制已验**
+# （nats-linux.conf 的 http_port 现绑全网卡、cluster 段整段注释；secure 模板的 api 与
+# worker 账号权限块尚未分离）。普通目录/API/审计只返回安全配置状态，不返回秘密原值。
+# 本单元不读 EnvironmentFile：nats-server 的全部配置都在 /etc/dfc/nats.conf 里（端口/JetStream/集群）。
+# JetStream 是内嵌的，无需 etcd/外部存储；崩溃恢复由 store_dir 落盘保证。
+
+[Unit]
+Description=DFC NATS Server (数织云 Data Fabric Cloud 消息总线)
+Documentation=file:/opt/dfc/deploy/nats/README.md
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=dfc
+Group=dfc
+WorkingDirectory=/var/lib/dfc/nats
+ExecStart=/usr/local/bin/nats-server -c /etc/dfc/nats.conf
+# SIGTERM → 优雅退出（上游 server/signal.go：SIGTERM 分支 s.Shutdown() + WaitForShutdown()）
+KillSignal=SIGTERM
+Restart=always
+RestartSec=5
+# JetStream 落盘 + 客户端重连窗口，显式给足退出时间再 SIGKILL
+TimeoutStopSec=40
+# 加固
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+# ProtectSystem=strict 下全盘只读，只放开 JetStream 数据目录；/etc/dfc/nats.conf 只被读取
+ReadWritePaths=/var/lib/dfc/nats
+LimitNOFILE=65535
+
+[Install]
+WantedBy=multi-user.target

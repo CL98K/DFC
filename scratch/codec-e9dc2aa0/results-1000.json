@@ -1,0 +1,860 @@
+{
+  "python": "3.13.3 (tags/v3.13.3:6280bb5, Apr  8 2025, 14:47:33) [MSC v.1943 64 bit (AMD64)]",
+  "platform": "Windows-10-10.0.19045-SP0",
+  "logical_cpus": 16,
+  "packages": {
+    "pyarrow": "22.0.0",
+    "msgpack": "1.2.1",
+    "protobuf": "6.33.2",
+    "psutil": "7.0.0"
+  },
+  "notes": [
+    "uncompressed; single process per codec/case; warmup then five rounds; no network, hashing, IO or operator execution",
+    "same canonical Python row input and row output; frozen schema setup excluded; Arrow byte-copy included",
+    "JSON uses Python nonstandard NaN/Infinity for semantic probe, not a strict interoperable JSON candidate",
+    "MessagePack arrays and Protobuf columns require external frozen schema; Arrow includes schema",
+    "RSS sampled at 1ms, baseline after warmup; not a precise allocation or simultaneous-pipeline bound"
+  ],
+  "results": [
+    {
+      "case": "narrow",
+      "codec": "pickle5",
+      "rows": 1000,
+      "columns": 3,
+      "bytes": 22776,
+      "within_8_mib": true,
+      "semantic_roundtrip": true,
+      "rss_baseline_mib": 43.2,
+      "rss_sampled_peak_mib": 43.29,
+      "rss_sampled_delta_mib": 0.09,
+      "timings_ms": {
+        "encode": [
+          0.3003,
+          0.3478,
+          0.2829,
+          0.2646,
+          0.3143
+        ],
+        "decode_rows": [
+          0.3256,
+          0.3216,
+          0.3069,
+          0.2937,
+          0.315
+        ],
+        "roundtrip": [
+          0.6259,
+          0.6694,
+          0.5898,
+          0.5583,
+          0.6293
+        ]
+      },
+      "median_ms": {
+        "encode": 0.3,
+        "decode_rows": 0.315,
+        "roundtrip": 0.626
+      }
+    },
+    {
+      "case": "narrow",
+      "codec": "json-python",
+      "rows": 1000,
+      "columns": 3,
+      "bytes": 39761,
+      "within_8_mib": true,
+      "semantic_roundtrip": true,
+      "rss_baseline_mib": 43.16,
+      "rss_sampled_peak_mib": 43.27,
+      "rss_sampled_delta_mib": 0.1,
+      "timings_ms": {
+        "encode": [
+          0.9814,
+          0.9748,
+          1.0028,
+          1.013,
+          1.0029
+        ],
+        "decode_rows": [
+          0.8666,
+          0.8337,
+          0.8412,
+          0.8443,
+          0.8538
+        ],
+        "roundtrip": [
+          1.848,
+          1.8085,
+          1.844,
+          1.8573,
+          1.8567
+        ]
+      },
+      "median_ms": {
+        "encode": 1.003,
+        "decode_rows": 0.844,
+        "roundtrip": 1.848
+      }
+    },
+    {
+      "case": "narrow",
+      "codec": "msgpack-map",
+      "rows": 1000,
+      "columns": 3,
+      "bytes": 29619,
+      "within_8_mib": true,
+      "semantic_roundtrip": true,
+      "rss_baseline_mib": 43.28,
+      "rss_sampled_peak_mib": 43.41,
+      "rss_sampled_delta_mib": 0.13,
+      "timings_ms": {
+        "encode": [
+          0.3149,
+          0.2789,
+          0.2783,
+          0.2949,
+          0.2763
+        ],
+        "decode_rows": [
+          0.4083,
+          0.3655,
+          0.3743,
+          0.373,
+          0.3565
+        ],
+        "roundtrip": [
+          0.7232,
+          0.6444,
+          0.6526,
+          0.6679,
+          0.6328
+        ]
+      },
+      "median_ms": {
+        "encode": 0.279,
+        "decode_rows": 0.373,
+        "roundtrip": 0.653
+      }
+    },
+    {
+      "case": "narrow",
+      "codec": "msgpack-array",
+      "rows": 1000,
+      "columns": 3,
+      "bytes": 13619,
+      "within_8_mib": true,
+      "semantic_roundtrip": true,
+      "rss_baseline_mib": 43.42,
+      "rss_sampled_peak_mib": 43.54,
+      "rss_sampled_delta_mib": 0.12,
+      "timings_ms": {
+        "encode": [
+          0.5392,
+          1.1115,
+          0.502,
+          0.5216,
+          0.5206
+        ],
+        "decode_rows": [
+          0.7768,
+          0.8237,
+          1.1461,
+          0.7994,
+          0.7715
+        ],
+        "roundtrip": [
+          1.316,
+          1.9352,
+          1.6481,
+          1.321,
+          1.2921
+        ]
+      },
+      "median_ms": {
+        "encode": 0.522,
+        "decode_rows": 0.799,
+        "roundtrip": 1.321
+      }
+    },
+    {
+      "case": "narrow",
+      "codec": "arrow",
+      "rows": 1000,
+      "columns": 3,
+      "bytes": 16608,
+      "within_8_mib": true,
+      "semantic_roundtrip": true,
+      "rss_baseline_mib": 84.69,
+      "rss_sampled_peak_mib": 84.73,
+      "rss_sampled_delta_mib": 0.04,
+      "timings_ms": {
+        "encode": [
+          0.6117,
+          0.6041,
+          0.9218,
+          0.9193,
+          0.6477
+        ],
+        "decode_rows": [
+          2.9222,
+          1.8978,
+          1.9999,
+          1.8797,
+          1.9883
+        ],
+        "roundtrip": [
+          3.5339,
+          2.5019,
+          2.9217,
+          2.799,
+          2.636
+        ]
+      },
+      "median_ms": {
+        "encode": 0.648,
+        "decode_rows": 1.988,
+        "roundtrip": 2.799
+      }
+    },
+    {
+      "case": "narrow",
+      "codec": "protobuf-row",
+      "rows": 1000,
+      "columns": 3,
+      "bytes": 15936,
+      "within_8_mib": true,
+      "semantic_roundtrip": true,
+      "rss_baseline_mib": 43.61,
+      "rss_sampled_peak_mib": 43.78,
+      "rss_sampled_delta_mib": 0.17,
+      "timings_ms": {
+        "encode": [
+          3.6933,
+          2.5568,
+          1.9858,
+          1.7648,
+          2.2192
+        ],
+        "decode_rows": [
+          6.2664,
+          4.3315,
+          3.5728,
+          3.4398,
+          4.0409
+        ],
+        "roundtrip": [
+          9.9597,
+          6.8883,
+          5.5586,
+          5.2046,
+          6.2601
+        ]
+      },
+      "median_ms": {
+        "encode": 2.219,
+        "decode_rows": 4.041,
+        "roundtrip": 6.26
+      }
+    },
+    {
+      "case": "narrow",
+      "codec": "protobuf-column",
+      "rows": 1000,
+      "columns": 3,
+      "bytes": 11719,
+      "within_8_mib": true,
+      "semantic_roundtrip": true,
+      "rss_baseline_mib": 43.28,
+      "rss_sampled_peak_mib": 43.37,
+      "rss_sampled_delta_mib": 0.09,
+      "timings_ms": {
+        "encode": [
+          1.433,
+          1.4807,
+          1.3569,
+          1.3207,
+          1.254
+        ],
+        "decode_rows": [
+          1.7656,
+          1.958,
+          1.6691,
+          1.6239,
+          1.5914
+        ],
+        "roundtrip": [
+          3.1986,
+          3.4387,
+          3.026,
+          2.9446,
+          2.8454
+        ]
+      },
+      "median_ms": {
+        "encode": 1.357,
+        "decode_rows": 1.669,
+        "roundtrip": 3.026
+      }
+    },
+    {
+      "case": "mixed",
+      "codec": "pickle5",
+      "rows": 1000,
+      "columns": 8,
+      "bytes": 70661,
+      "within_8_mib": true,
+      "semantic_roundtrip": true,
+      "rss_baseline_mib": 43.66,
+      "rss_sampled_peak_mib": 43.77,
+      "rss_sampled_delta_mib": 0.11,
+      "timings_ms": {
+        "encode": [
+          0.5821,
+          0.6075,
+          0.6537,
+          0.5822,
+          0.5841
+        ],
+        "decode_rows": [
+          0.7562,
+          0.7709,
+          0.7819,
+          0.8282,
+          0.7428
+        ],
+        "roundtrip": [
+          1.3383,
+          1.3784,
+          1.4356,
+          1.4104,
+          1.3269
+        ]
+      },
+      "median_ms": {
+        "encode": 0.584,
+        "decode_rows": 0.771,
+        "roundtrip": 1.378
+      }
+    },
+    {
+      "case": "mixed",
+      "codec": "json-python",
+      "rows": 1000,
+      "columns": 8,
+      "bytes": 163956,
+      "within_8_mib": true,
+      "semantic_roundtrip": true,
+      "rss_baseline_mib": 43.9,
+      "rss_sampled_peak_mib": 44.7,
+      "rss_sampled_delta_mib": 0.8,
+      "timings_ms": {
+        "encode": [
+          2.4966,
+          2.4744,
+          1.9935,
+          2.3968,
+          2.0857
+        ],
+        "decode_rows": [
+          2.8672,
+          2.6313,
+          2.1311,
+          2.2072,
+          2.0972
+        ],
+        "roundtrip": [
+          5.3638,
+          5.1057,
+          4.1246,
+          4.604,
+          4.1829
+        ]
+      },
+      "median_ms": {
+        "encode": 2.397,
+        "decode_rows": 2.207,
+        "roundtrip": 4.604
+      }
+    },
+    {
+      "case": "mixed",
+      "codec": "msgpack-map",
+      "rows": 1000,
+      "columns": 8,
+      "bytes": 130885,
+      "within_8_mib": true,
+      "semantic_roundtrip": true,
+      "rss_baseline_mib": 44.21,
+      "rss_sampled_peak_mib": 44.31,
+      "rss_sampled_delta_mib": 0.1,
+      "timings_ms": {
+        "encode": [
+          0.962,
+          0.8803,
+          0.8661,
+          0.9365,
+          0.8978
+        ],
+        "decode_rows": [
+          1.8634,
+          1.4697,
+          1.3324,
+          1.3509,
+          1.5226
+        ],
+        "roundtrip": [
+          2.8254,
+          2.35,
+          2.1985,
+          2.2874,
+          2.4204
+        ]
+      },
+      "median_ms": {
+        "encode": 0.898,
+        "decode_rows": 1.47,
+        "roundtrip": 2.35
+      }
+    },
+    {
+      "case": "mixed",
+      "codec": "msgpack-array",
+      "rows": 1000,
+      "columns": 8,
+      "bytes": 81285,
+      "within_8_mib": true,
+      "semantic_roundtrip": true,
+      "rss_baseline_mib": 43.91,
+      "rss_sampled_peak_mib": 44.09,
+      "rss_sampled_delta_mib": 0.18,
+      "timings_ms": {
+        "encode": [
+          1.1378,
+          1.0262,
+          0.9678,
+          0.9615,
+          1.0272
+        ],
+        "decode_rows": [
+          1.636,
+          1.7076,
+          1.5005,
+          1.4901,
+          1.4189
+        ],
+        "roundtrip": [
+          2.7738,
+          2.7338,
+          2.4683,
+          2.4516,
+          2.4461
+        ]
+      },
+      "median_ms": {
+        "encode": 1.026,
+        "decode_rows": 1.5,
+        "roundtrip": 2.468
+      }
+    },
+    {
+      "case": "mixed",
+      "codec": "arrow",
+      "rows": 1000,
+      "columns": 8,
+      "bytes": 99576,
+      "within_8_mib": true,
+      "semantic_roundtrip": true,
+      "rss_baseline_mib": 85.82,
+      "rss_sampled_peak_mib": 85.88,
+      "rss_sampled_delta_mib": 0.06,
+      "timings_ms": {
+        "encode": [
+          1.6713,
+          1.4974,
+          1.4408,
+          1.4866,
+          1.736
+        ],
+        "decode_rows": [
+          8.8983,
+          8.2612,
+          9.271,
+          8.506,
+          9.3464
+        ],
+        "roundtrip": [
+          10.5696,
+          9.7586,
+          10.7118,
+          9.9926,
+          11.0824
+        ]
+      },
+      "median_ms": {
+        "encode": 1.497,
+        "decode_rows": 8.898,
+        "roundtrip": 10.57
+      }
+    },
+    {
+      "case": "mixed",
+      "codec": "protobuf-row",
+      "rows": 1000,
+      "columns": 8,
+      "bytes": 88470,
+      "within_8_mib": true,
+      "semantic_roundtrip": true,
+      "rss_baseline_mib": 43.91,
+      "rss_sampled_peak_mib": 44.23,
+      "rss_sampled_delta_mib": 0.33,
+      "timings_ms": {
+        "encode": [
+          2.7389,
+          2.8216,
+          3.1244,
+          3.1639,
+          3.096
+        ],
+        "decode_rows": [
+          4.6708,
+          4.7026,
+          4.714,
+          4.6205,
+          5.3073
+        ],
+        "roundtrip": [
+          7.4097,
+          7.5242,
+          7.8384,
+          7.7844,
+          8.4033
+        ]
+      },
+      "median_ms": {
+        "encode": 3.096,
+        "decode_rows": 4.703,
+        "roundtrip": 7.784
+      }
+    },
+    {
+      "case": "mixed",
+      "codec": "protobuf-column",
+      "rows": 1000,
+      "columns": 8,
+      "bytes": 83855,
+      "within_8_mib": true,
+      "semantic_roundtrip": true,
+      "rss_baseline_mib": 43.88,
+      "rss_sampled_peak_mib": 44.24,
+      "rss_sampled_delta_mib": 0.36,
+      "timings_ms": {
+        "encode": [
+          4.2774,
+          4.0572,
+          4.0539,
+          3.8591,
+          3.8243
+        ],
+        "decode_rows": [
+          6.1943,
+          5.2636,
+          5.117,
+          4.8715,
+          6.1002
+        ],
+        "roundtrip": [
+          10.4717,
+          9.3208,
+          9.1709,
+          8.7306,
+          9.9245
+        ]
+      },
+      "median_ms": {
+        "encode": 4.054,
+        "decode_rows": 5.264,
+        "roundtrip": 9.321
+      }
+    },
+    {
+      "case": "wide",
+      "codec": "pickle5",
+      "rows": 1000,
+      "columns": 64,
+      "bytes": 930289,
+      "within_8_mib": true,
+      "semantic_roundtrip": true,
+      "rss_baseline_mib": 48.67,
+      "rss_sampled_peak_mib": 54.17,
+      "rss_sampled_delta_mib": 5.5,
+      "timings_ms": {
+        "encode": [
+          12.2462,
+          14.7908,
+          11.5182,
+          10.6882,
+          11.6738
+        ],
+        "decode_rows": [
+          12.8124,
+          10.2453,
+          7.3882,
+          6.6681,
+          7.0577
+        ],
+        "roundtrip": [
+          25.0586,
+          25.0361,
+          18.9064,
+          17.3563,
+          18.7315
+        ]
+      },
+      "median_ms": {
+        "encode": 11.674,
+        "decode_rows": 7.388,
+        "roundtrip": 18.906
+      }
+    },
+    {
+      "case": "wide",
+      "codec": "json-python",
+      "rows": 1000,
+      "columns": 64,
+      "bytes": 1258604,
+      "within_8_mib": true,
+      "semantic_roundtrip": true,
+      "rss_baseline_mib": 49.46,
+      "rss_sampled_peak_mib": 55.07,
+      "rss_sampled_delta_mib": 5.6,
+      "timings_ms": {
+        "encode": [
+          11.7558,
+          10.7592,
+          12.4345,
+          16.8883,
+          16.2592
+        ],
+        "decode_rows": [
+          12.8373,
+          12.5596,
+          15.1002,
+          21.494,
+          18.7298
+        ],
+        "roundtrip": [
+          24.5931,
+          23.3188,
+          27.5347,
+          38.3823,
+          34.989
+        ]
+      },
+      "median_ms": {
+        "encode": 12.434,
+        "decode_rows": 15.1,
+        "roundtrip": 27.535
+      }
+    },
+    {
+      "case": "wide",
+      "codec": "msgpack-map",
+      "rows": 1000,
+      "columns": 64,
+      "bytes": 982844,
+      "within_8_mib": true,
+      "semantic_roundtrip": true,
+      "rss_baseline_mib": 49.3,
+      "rss_sampled_peak_mib": 53.35,
+      "rss_sampled_delta_mib": 4.05,
+      "timings_ms": {
+        "encode": [
+          8.1502,
+          11.1044,
+          10.3011,
+          11.0935,
+          7.9532
+        ],
+        "decode_rows": [
+          13.2615,
+          14.4002,
+          21.276,
+          17.1502,
+          20.7132
+        ],
+        "roundtrip": [
+          21.4117,
+          25.5046,
+          31.5771,
+          28.2437,
+          28.6664
+        ]
+      },
+      "median_ms": {
+        "encode": 10.301,
+        "decode_rows": 17.15,
+        "roundtrip": 28.244
+      }
+    },
+    {
+      "case": "wide",
+      "codec": "msgpack-array",
+      "rows": 1000,
+      "columns": 64,
+      "bytes": 736844,
+      "within_8_mib": true,
+      "semantic_roundtrip": true,
+      "rss_baseline_mib": 49.17,
+      "rss_sampled_peak_mib": 53.48,
+      "rss_sampled_delta_mib": 4.32,
+      "timings_ms": {
+        "encode": [
+          8.242,
+          8.2755,
+          11.2886,
+          8.88,
+          9.679
+        ],
+        "decode_rows": [
+          11.9237,
+          12.4841,
+          12.1871,
+          11.3736,
+          12.2426
+        ],
+        "roundtrip": [
+          20.1657,
+          20.7596,
+          23.4757,
+          20.2536,
+          21.9216
+        ]
+      },
+      "median_ms": {
+        "encode": 8.88,
+        "decode_rows": 12.187,
+        "roundtrip": 20.76
+      }
+    },
+    {
+      "case": "wide",
+      "codec": "arrow",
+      "rows": 1000,
+      "columns": 64,
+      "bytes": 990520,
+      "within_8_mib": true,
+      "semantic_roundtrip": true,
+      "rss_baseline_mib": 95.37,
+      "rss_sampled_peak_mib": 99.88,
+      "rss_sampled_delta_mib": 4.51,
+      "timings_ms": {
+        "encode": [
+          18.0531,
+          14.9107,
+          15.798,
+          14.5848,
+          16.6671
+        ],
+        "decode_rows": [
+          72.3272,
+          62.828,
+          60.7718,
+          61.8232,
+          63.8858
+        ],
+        "roundtrip": [
+          90.3803,
+          77.7387,
+          76.5698,
+          76.408,
+          80.5529
+        ]
+      },
+      "median_ms": {
+        "encode": 15.798,
+        "decode_rows": 62.828,
+        "roundtrip": 77.739
+      }
+    },
+    {
+      "case": "wide",
+      "codec": "protobuf-row",
+      "rows": 1000,
+      "columns": 64,
+      "bytes": 839856,
+      "within_8_mib": true,
+      "semantic_roundtrip": true,
+      "rss_baseline_mib": 48.75,
+      "rss_sampled_peak_mib": 54.5,
+      "rss_sampled_delta_mib": 5.75,
+      "timings_ms": {
+        "encode": [
+          32.8724,
+          20.8107,
+          21.0331,
+          28.0449,
+          23.9005
+        ],
+        "decode_rows": [
+          45.7774,
+          46.8919,
+          37.6053,
+          37.9871,
+          35.7958
+        ],
+        "roundtrip": [
+          78.6498,
+          67.7026,
+          58.6384,
+          66.032,
+          59.6963
+        ]
+      },
+      "median_ms": {
+        "encode": 23.901,
+        "decode_rows": 37.987,
+        "roundtrip": 66.032
+      }
+    },
+    {
+      "case": "wide",
+      "codec": "protobuf-column",
+      "rows": 1000,
+      "columns": 64,
+      "bytes": 772435,
+      "within_8_mib": true,
+      "semantic_roundtrip": true,
+      "rss_baseline_mib": 48.65,
+      "rss_sampled_peak_mib": 55.34,
+      "rss_sampled_delta_mib": 6.69,
+      "timings_ms": {
+        "encode": [
+          51.6679,
+          53.5176,
+          59.7041,
+          52.8696,
+          57.8437
+        ],
+        "decode_rows": [
+          56.9013,
+          61.4674,
+          66.6196,
+          89.7617,
+          62.4259
+        ],
+        "roundtrip": [
+          108.5692,
+          114.985,
+          126.3237,
+          142.6313,
+          120.2696
+        ]
+      },
+      "median_ms": {
+        "encode": 53.518,
+        "decode_rows": 62.426,
+        "roundtrip": 120.27
+      }
+    }
+  ]
+}

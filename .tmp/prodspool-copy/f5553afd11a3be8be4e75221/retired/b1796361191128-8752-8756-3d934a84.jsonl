@@ -1,0 +1,5 @@
+{"e":{"level":"INFO","logger":"tornado.access","msg":"200 GET /api/v1/permissions (127.0.0.1) 43.81ms","sequence":8752,"truncated":false,"ts":"2026-12-04T09:38:04.398Z"},"h":"46969698fa8e72077547f88ba89b868a9f62c0711fb34f4893fef312abbace10"}
+{"e":{"level":"INFO","logger":"tornado.access","msg":"101 GET /api/v1/ws (127.0.0.1) 0.70ms","sequence":8753,"truncated":false,"ts":"2026-12-04T09:38:04.528Z"},"h":"5515b006a1a2a6b767953657ce3874c272353852b3e57d0cd825ba052dec1118"}
+{"e":{"level":"INFO","logger":"tornado.access","msg":"200 GET /api/v1/overview (127.0.0.1) 19.39ms","sequence":8754,"truncated":false,"ts":"2026-12-04T09:38:04.549Z"},"h":"af48d0f799f6a36e6d1216a117f13b2eab7fd552da7a3baa279fe4a4a2064838"}
+{"e":{"level":"INFO","logger":"tornado.access","msg":"304 GET /favicon.svg (127.0.0.1) 1.93ms","sequence":8755,"truncated":false,"ts":"2026-12-04T09:38:04.563Z"},"h":"7c6405db8ae1909ac567e1686f032a1e16541f8da2f5ea4710d7bbe9cfee33fa"}
+{"e":{"level":"INFO","logger":"dfc.app","msg":"节点删除收尾：完成 0 台，仍阻塞 1 台（共 1 台登记了删除意图）","sequence":8756,"truncated":false,"ts":"2026-12-04T09:38:04.806Z"},"h":"c8e79df39c7faff96593d45b21bd20de789f24811dba2efedcd7befe7a4d6b6c"}

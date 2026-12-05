@@ -1,0 +1,55 @@
+# 命令: PYTHONPATH=. DFC_TEST_DB=dfc_test_unrun DFC_PGPW=111111 DFC_SECRET_KEY=48x PYTHONIOENCODING=utf-8 python -m pytest tests/integration/test_operator_api.py tests/integration/test_operator_controls.py tests/integration/test_operator_binding.py tests/integration/test_operator_version_copy.py tests/integration/test_build_operator_io_digest.py tests/integration/test_model_canvas_spec_contract.py -q -o addopts="" -p no:cacheprovider
+# 时间: 2026-12-05 21:31:14
+============================= test session starts =============================
+platform win32 -- Python 3.13.3, pytest-9.1.1, pluggy-1.6.0 -- C:\Users\black\AppData\Local\Programs\Python\Python313\python.exe
+rootdir: C:\Users\black\Desktop\WorkerSpace\DFC
+configfile: pyproject.toml
+plugins: anyio-4.10.0, Faker-37.1.0, langsmith-0.4.59, asyncio-1.5.0, timeout-2.4.0
+asyncio: mode=Mode.STRICT, debug=False, asyncio_default_fixture_loop_scope=None, asyncio_default_test_loop_scope=function
+collecting ... collected 34 items
+
+tests/integration/test_operator_api.py::test_operator_list_and_authorization PASSED [  2%]
+tests/integration/test_operator_api.py::test_operator_detail_update_versions FAILED [  5%]
+tests/integration/test_operator_api.py::test_operator_test_three_gates PASSED [  8%]
+tests/integration/test_operator_api.py::test_operator_publish_offline_delete PASSED [ 11%]
+tests/integration/test_operator_api.py::test_operator_io_schema_sha256 FAILED [ 14%]
+tests/integration/test_operator_api.py::test_operator_schema_desc FAILED [ 17%]
+tests/integration/test_operator_controls.py::test_operator_spec_type_closed_set FAILED [ 20%]
+tests/integration/test_operator_controls.py::test_operator_controls FAILED [ 23%]
+tests/integration/test_operator_controls.py::test_model_param_values PASSED [ 26%]
+tests/integration/test_operator_binding.py::test_publish_freezes_pinned_operator_ref PASSED [ 29%]
+tests/integration/test_operator_binding.py::test_unpublished_operator_ref_rejected FAILED [ 32%]
+tests/integration/test_operator_binding.py::test_missing_operator_version_rejected FAILED [ 35%]
+tests/integration/test_operator_version_copy.py::test_operator_version_io_declarations_are_copied_verbatim PASSED [ 38%]
+tests/integration/test_operator_version_copy.py::test_copied_version_does_not_fall_back_to_default_schema PASSED [ 41%]
+tests/integration/test_operator_version_copy.py::test_copied_io_schema_sha256_matches_source_and_pattern PASSED [ 44%]
+tests/integration/test_operator_version_copy.py::test_legacy_empty_declarations_can_be_copied PASSED [ 47%]
+tests/integration/test_operator_version_copy.py::test_model_edges_keep_edge_type PASSED [ 50%]
+tests/integration/test_operator_version_copy.py::test_resource_source_config_is_copied PASSED [ 52%]
+tests/integration/test_operator_version_copy.py::test_operator_category_is_copied PASSED [ 55%]
+tests/integration/test_build_operator_io_digest.py::test_publish_freezes_operator_io_digest PASSED [ 58%]
+tests/integration/test_build_operator_io_digest.py::test_publish_rejects_null_operator_digest PASSED [ 61%]
+tests/integration/test_build_operator_io_digest.py::test_guard_passes_on_consistent_digest PASSED [ 64%]
+tests/integration/test_build_operator_io_digest.py::test_guard_rejects_tampered_digest PASSED [ 67%]
+tests/integration/test_build_operator_io_digest.py::test_guard_rejects_tampered_schema PASSED [ 70%]
+tests/integration/test_build_operator_io_digest.py::test_guard_rejects_legacy_intent PASSED [ 73%]
+tests/integration/test_build_operator_io_digest.py::test_guard_rejects_missing_version PASSED [ 76%]
+tests/integration/test_build_operator_io_digest.py::test_guard_skips_builtin_operators PASSED [ 79%]
+tests/integration/test_build_operator_io_digest.py::test_consume_accepts_legacy_dict_shape PASSED [ 82%]
+tests/integration/test_build_operator_io_digest.py::test_consume_fails_closed_on_tampered_digest PASSED [ 85%]
+tests/integration/test_build_operator_io_digest.py::test_consume_fails_closed_on_legacy_intent PASSED [ 88%]
+tests/integration/test_build_operator_io_digest.py::test_consume_builds_builtin_only_model PASSED [ 91%]
+tests/integration/test_model_canvas_spec_contract.py::test_field_declaration_contract_on_save FAILED [ 94%]
+tests/integration/test_model_canvas_spec_contract.py::test_resource_spec_contract_on_save PASSED [ 97%]
+tests/integration/test_model_canvas_spec_contract.py::test_operator_ref_contract_on_save PASSED [100%]
+
+=========================== short test summary info ===========================
+FAILED tests/integration/test_operator_api.py::test_operator_detail_update_versions
+FAILED tests/integration/test_operator_api.py::test_operator_io_schema_sha256
+FAILED tests/integration/test_operator_api.py::test_operator_schema_desc - As...
+FAILED tests/integration/test_operator_controls.py::test_operator_spec_type_closed_set
+FAILED tests/integration/test_operator_controls.py::test_operator_controls - ...
+FAILED tests/integration/test_operator_binding.py::test_unpublished_operator_ref_rejected
+FAILED tests/integration/test_operator_binding.py::test_missing_operator_version_rejected
+FAILED tests/integration/test_model_canvas_spec_contract.py::test_field_declaration_contract_on_save
+=================== 8 failed, 26 passed in 94.92s (0:01:34) ===================

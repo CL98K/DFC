@@ -1,0 +1,11 @@
+# 命令: PYTHONPATH=. DFC_TEST_DB=dfc_test_unrun DFC_PGPW=111111 DFC_SECRET_KEY=48x PYTHONIOENCODING=utf-8 python -m pytest tests/unit/test_operator_call_spec.py tests/unit/test_operator_trial_types.py tests/unit/test_model_spec_closed_set.py tests/unit/test_runtime_operators.py tests/unit/test_dcg_controls.py tests/unit/test_node_controls.py tests/unit/test_compiler_operator_ref.py -q -o addopts="" -p no:cacheprovider
+# 时间: 2026-12-05 21:26:47
+........................................................................ [ 13%]
+........................................................................ [ 26%]
+........................................................................ [ 39%]
+........................................................................ [ 53%]
+........................................................................ [ 66%]
+........................................................................ [ 79%]
+........................................................................ [ 92%]
+......................................                                   [100%]
+542 passed in 4.57s

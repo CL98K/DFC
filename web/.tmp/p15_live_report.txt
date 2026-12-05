@@ -1,0 +1,41 @@
+login -> http://127.0.0.1:8902/overview
+== settings ==
+  '按域调整' in body = False
+  '当前 revision' = False | 'ETag' = False
+  最后修改行: 最后修改 2026-11-26 08:45:50
+== workspaces ==
+  head: 织
+  head: 数织云 DFC
+  head: DATA FABRIC CLOUD
+  head: 工作台
+  head: 全局总览
+  head: 总线总览
+  副标题句数(句号计数) = 1
+  select 数 = 2
+  列宽 = [["空间名称", 280], ["模块方向", 128], ["状态", 100], ["成员", 84], ["版本", 96], ["权限版本", 96], ["", 234], ["操作", 260]]
+== operators ==
+  有空间选择器 = True
+  行数 = 9
+== alerts ==
+  行数 = 20
+  执行列链接数 = 13
+  首个链接 href = /executions/exe_f6c9344733f5
+== nodes ==
+  行数 = 3
+  kw 安装目录 = False
+  kw 硬件采样 = False
+  kw 心跳 = True
+== models == rows=2
+  url = http://127.0.0.1:8902/models
+  kw 无限画布     = False
+  kw 缩小       = False
+  kw 放大       = False
+  kw 适配       = False
+  kw 自动排版     = False
+  kw 画布结构检查   = False
+  kw 主干需      = False
+  可见折叠按钮 = 0
+== bus ==
+  'exec_' 裸 ID 出现 = False
+  星图 svg = 35
+console_errors=0

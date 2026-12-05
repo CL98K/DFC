@@ -1,0 +1,111 @@
+{
+  "format": 1,
+  "artifact": "dfc-node-source-windows-amd64.tar.gz",
+  "artifact_sha256": "0d056487dab0efd2bc14435ec78bbdf39979d47ecd34183e7c037a008abc1f2b",
+  "artifact_size_bytes": 6861419,
+  "platform": {
+    "os": "windows",
+    "arch": "amd64"
+  },
+  "runtime": {
+    "python_min_version": "3.8.10",
+    "dependencies": "user_managed",
+    "preflight": "read_only"
+  },
+  "nats": {
+    "version": "2.12.14",
+    "asset": "nats-server-v2.12.14-windows-amd64.zip",
+    "source": "deploy/nats/dist/nats-server-v2.12.14-windows-amd64.zip",
+    "binary": "nats-server.exe",
+    "sha256": "e47765d49e4b768de0a583906dbbbd9a8475f21c5ff8ac28d2110f5f2197148c",
+    "size_bytes": 6862392
+  },
+  "entrypoints": {
+    "install": "start.cmd",
+    "start": "start.cmd",
+    "stop": "stop.cmd",
+    "uninstall": "uninstall.cmd"
+  },
+  "contains": [
+    "NATS",
+    "dfc-servicectl.cmd",
+    "dfc_worker.py",
+    "dfc_report.py",
+    "dfc_preflight.py",
+    "start.cmd",
+    "stop.cmd",
+    "uninstall.cmd",
+    "dfc_node.ps1 (windows-fixed-launcher)",
+    "conf/nats-windows.conf",
+    "SHA256SUMS",
+    "dist/nats-server-v2.12.14-windows-amd64.zip"
+  ],
+  "files": [
+    {
+      "path": "dfc-servicectl.cmd",
+      "sha256": "d9f35c0e716f90521418809d15afe70788e81394410d3a241c2b39736bd3319d",
+      "size_bytes": 1097,
+      "mode": "0755"
+    },
+    {
+      "path": "start.cmd",
+      "sha256": "9511f2742c8d5b84718c5ec7ddb649f13cf491f1bdb03e14eec41498754c9f95",
+      "size_bytes": 1392,
+      "mode": "0755"
+    },
+    {
+      "path": "stop.cmd",
+      "sha256": "7fae5ea182c09704e0d5753b1dedefbf9989070e99098b3a8f315a28fd3e9f2f",
+      "size_bytes": 837,
+      "mode": "0755"
+    },
+    {
+      "path": "uninstall.cmd",
+      "sha256": "bdddd4f6b29072bf1fd7ad358c7995d249c4d59e80156df87dadd2e96d20b8aa",
+      "size_bytes": 950,
+      "mode": "0755"
+    },
+    {
+      "path": "dfc_node.ps1",
+      "sha256": "ab78bc4995df7af23aa8831164c996edd5a1ea1140b49a7f66dfe489b23b0df8",
+      "size_bytes": 21269,
+      "mode": "0644"
+    },
+    {
+      "path": "dfc_worker.py",
+      "sha256": "1b98746cbf567cbf143535cfcb7910a0fc154e77273b814ea88b320c033ad9c6",
+      "size_bytes": 1907,
+      "mode": "0644"
+    },
+    {
+      "path": "dfc_report.py",
+      "sha256": "37b0c5feb90493ffd11e6288058b09b4e45b1d7ccfa0c673bb1d0e75d1e10eb2",
+      "size_bytes": 1759,
+      "mode": "0644"
+    },
+    {
+      "path": "dfc_preflight.py",
+      "sha256": "593eb2d7cd14dcbb9136d8bedd2290ff5a54e8d2cb613d63c4d162c269b8fbd9",
+      "size_bytes": 6535,
+      "mode": "0644"
+    },
+    {
+      "path": "conf/nats-windows.conf",
+      "sha256": "07039facccd7d7d540d592faa2032b944fad5dcf134350a0e8ca37c699d780dd",
+      "size_bytes": 3198,
+      "mode": "0644"
+    },
+    {
+      "path": "SHA256SUMS",
+      "sha256": "5c3c3105405b470093a29b8c756e4bb2399ff88467cec7dfc6429cf75baddf25",
+      "size_bytes": 5487,
+      "mode": "0644"
+    },
+    {
+      "path": "dist/nats-server-v2.12.14-windows-amd64.zip",
+      "sha256": "e47765d49e4b768de0a583906dbbbd9a8475f21c5ff8ac28d2110f5f2197148c",
+      "size_bytes": 6862392,
+      "mode": "0644"
+    }
+  ]
+}

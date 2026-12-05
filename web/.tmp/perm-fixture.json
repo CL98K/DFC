@@ -1,0 +1,204 @@
+{
+ "actions": [
+  "audit.read_export",
+  "datasource.connection.manage",
+  "datasource.probe",
+  "datasource.read",
+  "execution.control",
+  "execution.read",
+  "execution.recovery",
+  "flow.draft.write",
+  "flow.publish",
+  "flow.read",
+  "identity.manage",
+  "identity.read",
+  "lineage.correct",
+  "lineage.read_export",
+  "model.draft.write",
+  "model.publish",
+  "model.read",
+  "node.operate",
+  "node.read",
+  "operator.code.manage",
+  "operator.read",
+  "operator.use",
+  "resource.draft.write",
+  "resource.import",
+  "resource.publish_refresh",
+  "resource.read",
+  "settings.read",
+  "settings.write",
+  "workspace.classify",
+  "workspace.manage",
+  "workspace.members.manage",
+  "workspace.read",
+  "workspace.references.manage"
+ ],
+ "matrix": {
+  "datasource.read": {
+   "super": "full",
+   "auditor": "read",
+   "normal": "full"
+  },
+  "datasource.connection.manage": {
+   "super": "full",
+   "auditor": "read",
+   "normal": "none"
+  },
+  "datasource.probe": {
+   "super": "full",
+   "auditor": "none",
+   "normal": "full"
+  },
+  "model.read": {
+   "super": "full",
+   "auditor": "read",
+   "normal": "full"
+  },
+  "model.draft.write": {
+   "super": "full",
+   "auditor": "none",
+   "normal": "full"
+  },
+  "model.publish": {
+   "super": "full",
+   "auditor": "none",
+   "normal": "none"
+  },
+  "operator.read": {
+   "super": "full",
+   "auditor": "none",
+   "normal": "none"
+  },
+  "operator.use": {
+   "super": "full",
+   "auditor": "none",
+   "normal": "none"
+  },
+  "operator.code.manage": {
+   "super": "full",
+   "auditor": "none",
+   "normal": "none"
+  },
+  "lineage.read_export": {
+   "super": "full",
+   "auditor": "full",
+   "normal": "full"
+  },
+  "lineage.correct": {
+   "super": "full",
+   "auditor": "none",
+   "normal": "none"
+  },
+  "resource.read": {
+   "super": "full",
+   "auditor": "none",
+   "normal": "none"
+  },
+  "resource.draft.write": {
+   "super": "full",
+   "auditor": "none",
+   "normal": "none"
+  },
+  "resource.import": {
+   "super": "full",
+   "auditor": "none",
+   "normal": "none"
+  },
+  "resource.publish_refresh": {
+   "super": "full",
+   "auditor": "none",
+   "normal": "none"
+  },
+  "flow.read": {
+   "super": "full",
+   "auditor": "read",
+   "normal": "full"
+  },
+  "flow.draft.write": {
+   "super": "full",
+   "auditor": "none",
+   "normal": "full"
+  },
+  "flow.publish": {
+   "super": "full",
+   "auditor": "none",
+   "normal": "none"
+  },
+  "execution.read": {
+   "super": "full",
+   "auditor": "read",
+   "normal": "full"
+  },
+  "execution.control": {
+   "super": "full",
+   "auditor": "none",
+   "normal": "full"
+  },
+  "execution.recovery": {
+   "super": "full",
+   "auditor": "read",
+   "normal": "none"
+  },
+  "workspace.read": {
+   "super": "full",
+   "auditor": "read",
+   "normal": "read"
+  },
+  "workspace.manage": {
+   "super": "full",
+   "auditor": "none",
+   "normal": "none"
+  },
+  "workspace.classify": {
+   "super": "full",
+   "auditor": "none",
+   "normal": "none"
+  },
+  "workspace.members.manage": {
+   "super": "full",
+   "auditor": "none",
+   "normal": "none"
+  },
+  "workspace.references.manage": {
+   "super": "full",
+   "auditor": "none",
+   "normal": "none"
+  },
+  "identity.read": {
+   "super": "full",
+   "auditor": "read",
+   "normal": "none"
+  },
+  "identity.manage": {
+   "super": "full",
+   "auditor": "none",
+   "normal": "none"
+  },
+  "node.read": {
+   "super": "full",
+   "auditor": "read",
+   "normal": "none"
+  },
+  "node.operate": {
+   "super": "full",
+   "auditor": "none",
+   "normal": "none"
+  },
+  "settings.read": {
+   "super": "full",
+   "auditor": "read",
+   "normal": "none"
+  },
+  "settings.write": {
+   "super": "full",
+   "auditor": "none",
+   "normal": "none"
+  },
+  "audit.read_export": {
+   "super": "full",
+   "auditor": "full",
+   "normal": "none"
+  }
+ }
+}

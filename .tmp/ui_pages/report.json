@@ -1,0 +1,132 @@
+[
+ {
+  "route": "/overview",
+  "chars": 642,
+  "blank": false,
+  "errs": [],
+  "bad": []
+ },
+ {
+  "route": "/datasources",
+  "chars": 401,
+  "blank": false,
+  "errs": [],
+  "bad": []
+ },
+ {
+  "route": "/models",
+  "chars": 384,
+  "blank": false,
+  "errs": [],
+  "bad": []
+ },
+ {
+  "route": "/operators",
+  "chars": 4071,
+  "blank": false,
+  "errs": [],
+  "bad": []
+ },
+ {
+  "route": "/lineage",
+  "chars": 453,
+  "blank": false,
+  "errs": [],
+  "bad": []
+ },
+ {
+  "route": "/resources",
+  "chars": 393,
+  "blank": false,
+  "errs": [],
+  "bad": []
+ },
+ {
+  "route": "/flows",
+  "chars": 372,
+  "blank": false,
+  "errs": [],
+  "bad": []
+ },
+ {
+  "route": "/executions",
+  "chars": 338,
+  "blank": false,
+  "errs": [],
+  "bad": []
+ },
+ {
+  "route": "/nodes",
+  "chars": 438,
+  "blank": false,
+  "errs": [],
+  "bad": []
+ },
+ {
+  "route": "/bus",
+  "chars": 860,
+  "blank": false,
+  "errs": [],
+  "bad": []
+ },
+ {
+  "route": "/workspaces",
+  "chars": 401,
+  "blank": false,
+  "errs": [],
+  "bad": []
+ },
+ {
+  "route": "/permissions",
+  "chars": 345,
+  "blank": false,
+  "errs": [],
+  "bad": []
+ },
+ {
+  "route": "/audits",
+  "chars": 1510,
+  "blank": false,
+  "errs": [],
+  "bad": []
+ },
+ {
+  "route": "/alerts",
+  "chars": 587,
+  "blank": false,
+  "errs": [],
+  "bad": []
+ },
+ {
+  "route": "/service-logs",
+  "chars": 903,
+  "blank": false,
+  "errs": [],
+  "bad": []
+ },
+ {
+  "route": "/schedule",
+  "chars": 526,
+  "blank": false,
+  "errs": [],
+  "bad": []
+ },
+ {
+  "route": "/settings",
+  "chars": 2542,
+  "blank": false,
+  "errs": [
+   "error: Failed to load resource: the server responded with a status of 503 (Service Unavailable)"
+  ],
+  "bad": [
+   "503 http://localhost:5173/api/v1/readiness"
+  ]
+ },
+ {
+  "route": "/password",
+  "chars": 642,
+  "blank": false,
+  "errs": [],
+  "bad": []
+ }
+]

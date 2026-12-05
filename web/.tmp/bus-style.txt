@@ -1,0 +1,225 @@
+<style scoped>
+/* ---------------------------------------------------------------- 页面骨架 */
+.main-split {
+  align-items: start;
+}
+/* 两栏里的卡片是兄弟节点，不能吃到全局 `.card + .card` 的上间距 */
+.main-split > .card + .card {
+  margin-top: 0;
+}
+
+/* 六项关键指标在 1440 一屏排成一行；窄屏退回 3 列 */
+.stat-grid.cols-6 {
+  grid-template-columns: repeat(6, minmax(0, 1fr));
+}
+.stat-grid .stat-value {
+  font-size: 22px;
+}
+.stat-grid .stat-label,
+.stat-grid .stat-foot {
+  padding-right: 0;
+}
+
+/* ---------------------------------------------------------------- 采集状态条 */
+.note-card {
+  border: 1px solid #fbe0bd;
+  border-radius: var(--dfc-radius);
+  background: var(--dfc-warn-soft);
+  padding: 12px 16px;
+  margin-bottom: var(--dfc-gap);
+}
+.note-card.is-ok {
+  border-color: #c8f0dd;
+  background: var(--dfc-success-soft);
+}
+.note-card.is-stale {
+  border-color: #fbd5d5;
+  background: var(--dfc-danger-soft);
+}
+.note-line {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+.note-line .spacer {
+  flex: 1;
+}
+.note-title {
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--dfc-text);
+}
+.note-meta {
+  margin-top: 6px;
+  line-height: 1.75;
+}
+.note-meta code {
+  padding: 0 5px;
+  border-radius: 4px;
+  background: rgba(15, 23, 42, 0.06);
+  font-family: "JetBrains Mono", Consolas, monospace;
+  font-size: 11.5px;
+  color: var(--dfc-text-2);
+}
+.note-gap {
+  margin-top: 4px;
+  color: var(--dfc-warn);
+}
+
+/* ---------------------------------------------------------------- 筛选条 */
+.filter-card {
+  margin-bottom: var(--dfc-gap);
+}
+.filter-card .filters {
+  border-bottom: 0;
+  border-radius: var(--dfc-radius);
+}
+.filters .spacer {
+  flex: 1;
+}
+.filters-sep {
+  width: 1px;
+  height: 18px;
+  margin: 0 4px;
+  background: var(--dfc-line-strong);
+}
+.filters-hint {
+  color: var(--dfc-text-3);
+  font-size: 11.5px;
+}
+
+/* ---------------------------------------------------------------- 星图舞台 */
+/* 组件自带 540–560px 的最小高度，这里给容器固定高度并让组件填满 */
+.map-stage {
+  width: 100%;
+  height: 480px;
+  min-height: 480px;
+  padding: 12px;
+}
+.map-stage :deep(.starmap),
+.map-stage :deep(.nodestar) {
+  height: 100%;
+  min-height: 0;
+}
+.map-error {
+  height: 100%;
+}
+.map-foot {
+  padding: 0 16px 12px;
+  line-height: 1.7;
+}
+
+/* ---------------------------------------------------------------- 右侧站点明细 */
+.side-card .side-kv {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px 16px;
+}
+
+/* ---------------------------------------------------------------- 表格展开区 */
+.leg-wrap {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+  padding: 12px 16px 0;
+}
+.leg-box {
+  border: 1px solid var(--dfc-line);
+  border-radius: var(--dfc-radius-sm);
+  background: var(--dfc-surface-2);
+  padding: 10px 12px;
+}
+.leg-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 6px;
+  font-size: 12.5px;
+  color: var(--dfc-text);
+}
+.leg-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 0 18px;
+}
+.leg-kv {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 4px 0;
+  border-bottom: 1px dashed var(--dfc-line);
+  font-size: 12px;
+}
+.leg-kv .k {
+  color: var(--dfc-text-3);
+  white-space: nowrap;
+}
+.leg-kv .v {
+  color: var(--dfc-text);
+  font-variant-numeric: tabular-nums;
+  text-align: right;
+}
+.frozen-box {
+  margin: 10px 16px 14px;
+  padding: 10px 12px;
+  border: 1px dashed var(--dfc-line-strong);
+  border-radius: var(--dfc-radius-sm);
+  background: var(--dfc-surface-2);
+  font-size: 12px;
+  color: var(--dfc-text-2);
+}
+.frozen-head {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+  margin-bottom: 6px;
+  color: var(--dfc-text);
+}
+.frozen-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 4px 16px;
+}
+.frozen-grid .dim {
+  display: inline-block;
+  min-width: 88px;
+  margin-right: 6px;
+}
+
+/* ---------------------------------------------------------------- 通用 */
+.mt8 {
+  margin-top: 8px;
+}
+.mt16 {
+  margin-top: 16px;
+}
+.mr6 {
+  margin-right: 6px;
+}
+.hint-warn {
+  color: var(--dfc-warn);
+}
+.warn-text {
+  color: var(--dfc-warn);
+}
+
+/* 表格选中行（星图点击执行后高亮） */
+:deep(.el-table__body tr.row-focus > td.el-table__cell) {
+  background: var(--dfc-primary-soft) !important;
+}
+:deep(.el-table .empty-block) {
+  padding: 0;
+}
+
+@media (max-width: 1180px) {
+  .leg-wrap,
+  .leg-grid,
+  .frozen-grid,
+  .side-card .side-kv {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+</style>

@@ -1,0 +1,40 @@
+# 清单 #2 / 台账 25 — WAL 迁出与保留窗（2026-12-05 21:17–21:18，realm）
+
+结论：**通过**（在 5434 隔离实例上做，未触碰 5432 服务实例的归档配置）。
+archive_mode=on、独立归档目录、`pg_stat_archiver` 计数递增且 failed=0。
+
+实例：`D:/dfc-evidence/pg/data`（PG 19.0，port 5434，initdb 新建，非生产）
+归档目录：`D:/dfc-evidence/archive`
+
+## 1) 设置（ALTER SYSTEM 写入 postgresql.auto.conf）
+ALTER SYSTEM SET archive_mode = 'on';
+ALTER SYSTEM SET archive_command = 'copy "%p" "D:/dfc-evidence/archive/%f"';
+ALTER SYSTEM SET archive_timeout = '60s';
+postgresql.auto.conf 复核：
+archive_mode = 'on'
+archive_command = 'copy "%p" "D:/dfc-evidence/archive/%f"'
+archive_timeout = '60s'
+
+## 2) 重启生效
+pg_ctl -D D:/dfc-evidence/pg/data restart -m fast
+select current_setting('archive_mode') → on
+select current_setting('archive_command') → copy "%p" "D:/dfc-evidence/archive/%f"
+
+## 3) 强制切换并观察归档器
+select pg_switch_wal() → 0/05000F58
+select 'archived='||archived_count||' failed='||failed_count||' last_archived='||last_archived_wal
+       ||' last_failed='||last_failed_wal from pg_stat_archiver
+archived=1 failed=0 last_archived=000000010000000000000005 last_failed=-
+
+归档目录落盘：
+-rwxrwxrwx 16777216 2026-12-05 21:18 D:/dfc-evidence/archive/000000010000000000000005
+
+## 4) 收尾时再次落盘（补充观察）
+`pg_ctl stop -m fast` 关闭时又归档了一段，归档目录最终有两个段：
+000000010000000000000005（21:18）、000000010000000000000006（21:23）
+说明 archive_command 不是一次性成功，关停路径也会归档；`pg_stat_archiver` 的计数是在 21:18 那个时点取的（archived=1）。
+
+## 未覆盖（记录为限制，不是失败）
+- 只验证了单次 WAL 段归档与计数，没有验证「保留窗」清理策略（设计文档 §接口契约 9.17 的保留预算
+  是日志来源预算，不是 PG WAL 保留窗）；PG 侧 WAL 保留窗没有在隔离实例上配置/验证。
+- 归档命令用的是 `copy`（单机验证用），没接对象存储/异地副本；生产 archive_command 的目标未在本机复现。

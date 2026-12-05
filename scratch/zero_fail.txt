@@ -1,0 +1,266 @@
+F                                                                        [100%]
+================================== FAILURES ===================================
+_____________ test_filter_dropping_every_row_writes_complete_fact _____________
+
+api_db = 'postgresql://postgres:111111@127.0.0.1:5432/dfc_test_buswire'
+
+    def test_filter_dropping_every_row_writes_complete_fact(api_db):
+        """`filter` 把整块都滤掉时：落 COMPLETE 事实、不写 sink、不写任何块账。"""
+        _make_tables(api_db)
+        limits = ChunkLimits(block_rows=1000, block_bytes=MAX_CHUNK_BYTES, block_latency_ms=1000)
+        plan = StepPlan(
+            execution_id=EXEC,
+            step_id=STEP,
+            name="全过滤",
+            epoch=0,
+            attempt=1,
+            trace_id="trace-zero",
+            worker="test-worker",
+            source=SourcePlan(
+                execution_id=EXEC,
+                step_id=STEP,
+                plan_id=f"plan-{STEP}",
+                source_identity={"ds_type": "postgresql", "ds": _ds(api_db), "secret": _secret()},
+                read_spec={
+                    "schema": "public",
+                    "table": Z215_SRC,
+                    "columns": ["id", "name", "amount"],
+                    "order_by": ["id"],
+                    "block_rows": 1000,
+                    "block_bytes": MAX_CHUNK_BYTES,
+                    "block_latency_ms": 1000,
+                    "partition_id": "__single__",
+                },
+                source_version={"driver": "postgresql"},
+                plan_hash="deadbeef",
+            ),
+            transform=TransformPlan(
+                execution_id=EXEC,
+                step_id=STEP,
+                operators=[{"op": "filter", "expr": "$.id > 999999"}],
+                input_schema={
+                    "fields": [
+                        {"name": "id", "type": "int"},
+                        {"name": "name", "type": "string"},
+                        {"name": "amount", "type": "decimal"},
+                    ]
+                },
+            ),
+            sink=SinkPlan(
+                execution_id=EXEC,
+                step_id=STEP,
+                target_identity={"ds_type": "postgresql", "ds": _ds(api_db), "secret": _secret()},
+                write_spec={
+                    "schema": "public",
+                    "table": Z215_DST,
+                    "mode": "upsert",
+                    "match_keys": ["id"],
+                    "mapping": {"id": "id", "name": "name", "amount": "amount"},
+                },
+                idempotency={"step": STEP},
+            ),
+        )
+    
+        async def scenario(dsn):
+            async with Database(dsn, name="t215-runner", min_size=1, max_size=2) as db:
+                runner = StepRunner(db, plan, limits=limits)
+                result = await runner.run()
+                assert result.status == "succeeded", result
+                assert result.blocks_in == 1, result
+                assert result.blocks_out == 0, result
+                assert result.rows == 0, result
+    
+                rows = await db.fetch_all(
+                    "SELECT output_manifest, output_count, manifest_sha256, state"
+                    " FROM dfc_transform_input WHERE execution_id = %s AND step_id = %s",
+                    (EXEC, STEP),
+                )
+                assert len(rows) == 1, rows
+                assert rows[0]["output_manifest"] == [], rows[0]
+                assert rows[0]["output_count"] == 0, rows[0]
+                assert rows[0]["manifest_sha256"] == jsonx.canonical_digest([]), rows[0]
+                assert rows[0]["state"] == "COMPLETE", rows[0]
+    
+                # 零产出既没有 ZERO 行，也没有 transform 输出块；sink 也没收到东西
+                assert await _zero_rows(db) == {table: 0 for table, _ in ZERO_TABLES}
+                assert int(await db.fetch_value("SELECT count(*) FROM dfc_transform_chunk")) == 0
+    
+>       _run(api_db, scenario)
+
+tests\integration\test_zero_block_semantics.py:452: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _
+
+dsn = 'postgresql://postgres:111111@127.0.0.1:5432/dfc_test_buswire'
+scenario = <function test_filter_dropping_every_row_writes_complete_fact.<locals>.scenario at 0x000001C07F1A96C0>
+
+    def _run(dsn: str, scenario) -> Any:
+        _seed(dsn)
+>       return support.run(lambda: scenario(dsn))
+               ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+tests\integration\test_zero_block_semantics.py:82: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _
+
+coro_factory = <function _run.<locals>.<lambda> at 0x000001C07F5A9F80>
+
+    def run(coro_factory) -> Any:
+        """在同步测试里驱动一整个异步场景。"""
+        _configure_event_loop()
+>       return asyncio.run(coro_factory())
+               ^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+tests\support.py:509: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _
+
+main = <coroutine object test_filter_dropping_every_row_writes_complete_fact.<locals>.scenario at 0x000001C07F095B40>
+debug = None, loop_factory = None
+
+    def run(main, *, debug=None, loop_factory=None):
+        """Execute the coroutine and return the result.
+    
+        This function runs the passed coroutine, taking care of
+        managing the asyncio event loop, finalizing asynchronous
+        generators and closing the default executor.
+    
+        This function cannot be called when another asyncio event loop is
+        running in the same thread.
+    
+        If debug is True, the event loop will be run in debug mode.
+        If loop_factory is passed, it is used for new event loop creation.
+    
+        This function always creates a new event loop and closes it at the end.
+        It should be used as a main entry point for asyncio programs, and should
+        ideally only be called once.
+    
+        The executor is given a timeout duration of 5 minutes to shutdown.
+        If the executor hasn't finished within that duration, a warning is
+        emitted and the executor is closed.
+    
+        Example:
+    
+            async def main():
+                await asyncio.sleep(1)
+                print('hello')
+    
+            asyncio.run(main())
+        """
+        if events._get_running_loop() is not None:
+            # fail fast with short traceback
+            raise RuntimeError(
+                "asyncio.run() cannot be called from a running event loop")
+    
+        with Runner(debug=debug, loop_factory=loop_factory) as runner:
+>           return runner.run(main)
+                   ^^^^^^^^^^^^^^^^
+
+..\..\..\AppData\Local\Programs\Python\Python313\Lib\asyncio\runners.py:195: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _
+
+self = <asyncio.runners.Runner object at 0x000001C07F0B6B10>
+coro = <coroutine object test_filter_dropping_every_row_writes_complete_fact.<locals>.scenario at 0x000001C07F095B40>
+context = <_contextvars.Context object at 0x000001C07BC93C80>
+
+    def run(self, coro, *, context=None):
+        """Run a coroutine inside the embedded event loop."""
+        if not coroutines.iscoroutine(coro):
+            raise ValueError("a coroutine was expected, got {!r}".format(coro))
+    
+        if events._get_running_loop() is not None:
+            # fail fast with short traceback
+            raise RuntimeError(
+                "Runner.run() cannot be called from a running event loop")
+    
+        self._lazy_init()
+    
+        if context is None:
+            context = self._context
+        task = self._loop.create_task(coro, context=context)
+    
+        if (threading.current_thread() is threading.main_thread()
+            and signal.getsignal(signal.SIGINT) is signal.default_int_handler
+        ):
+            sigint_handler = functools.partial(self._on_sigint, main_task=task)
+            try:
+                signal.signal(signal.SIGINT, sigint_handler)
+            except ValueError:
+                # `signal.signal` may throw if `threading.main_thread` does
+                # not support signals (e.g. embedded interpreter with signals
+                # not registered - see gh-91880)
+                sigint_handler = None
+        else:
+            sigint_handler = None
+    
+        self._interrupt_count = 0
+        try:
+>           return self._loop.run_until_complete(task)
+                   ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+..\..\..\AppData\Local\Programs\Python\Python313\Lib\asyncio\runners.py:118: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _
+
+self = <_WindowsSelectorEventLoop running=False closed=True debug=False>
+future = <Task finished name='Task-10' coro=<test_filter_dropping_every_row_writes_complete_fact.<locals>.scenario() done, defi...类型编码或解码', alert_id=None, chunks=[], last_offset=None)\nassert 'failed' == 'succeeded'\n  \n  - succeeded\n  + failed")>
+
+    def run_until_complete(self, future):
+        """Run until the Future is done.
+    
+        If the argument is a coroutine, it is wrapped in a Task.
+    
+        WARNING: It would be disastrous to call run_until_complete()
+        with the same coroutine twice -- it would wrap it in two
+        different Tasks and that can't be good.
+    
+        Return the Future's result, or raise its exception.
+        """
+        self._check_closed()
+        self._check_running()
+    
+        new_task = not futures.isfuture(future)
+        future = tasks.ensure_future(future, loop=self)
+        if new_task:
+            # An exception is raised if the future didn't complete, so there
+            # is no need to log the "destroy pending task" message
+            future._log_destroy_pending = False
+    
+        future.add_done_callback(_run_until_complete_cb)
+        try:
+            self.run_forever()
+        except:
+            if new_task and future.done() and not future.cancelled():
+                # The coroutine raised a BaseException. Consume the exception
+                # to not log a warning, the caller doesn't have access to the
+                # local task.
+                future.exception()
+            raise
+        finally:
+            future.remove_done_callback(_run_until_complete_cb)
+        if not future.done():
+            raise RuntimeError('Event loop stopped before Future completed.')
+    
+>       return future.result()
+               ^^^^^^^^^^^^^^^
+
+..\..\..\AppData\Local\Programs\Python\Python313\Lib\asyncio\base_events.py:719: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _
+
+dsn = 'postgresql://postgres:111111@127.0.0.1:5432/dfc_test_buswire'
+
+    async def scenario(dsn):
+        async with Database(dsn, name="t215-runner", min_size=1, max_size=2) as db:
+            runner = StepRunner(db, plan, limits=limits)
+            result = await runner.run()
+>           assert result.status == "succeeded", result
+E           AssertionError: StepRunResult(status='failed', blocks_in=0, blocks_out=0, rows=0, bytes_out=0, elapsed_ms=392, fail_kind='encoding', f...块缺少冻结行 schema（§6.3.3 要求 payload 绑定 dfc-row-schema-v1 摘要），拒绝按猜测的列序/类型编码或解码', alert_id=None, chunks=[], last_offset=None)
+E           assert 'failed' == 'succeeded'
+E             
+E             - succeeded
+E             + failed
+
+tests\integration\test_zero_block_semantics.py:432: AssertionError
+----------------------------- Captured log setup ------------------------------
+WARNING  dfc.tests:conftest.py:128 清掉测试库未声明的残留表：z215_dst, z215_src
+WARNING  dfc.tests:bootstrap.py:147 已创建引导超管 admin（口令来自 DFC_BOOTSTRAP_PASSWORD，首次登录必须修改）
+WARNING  dfc.tests:bootstrap.py:220 未配置 DFC_SECRET_KEY：数据源凭据功能不可用（其余功能正常）
+=========================== short test summary info ===========================
+FAILED tests/integration/test_zero_block_semantics.py::test_filter_dropping_every_row_writes_complete_fact
+1 failed in 7.60s

@@ -1,0 +1,111 @@
+{
+  "format": 1,
+  "artifact": "dfc-node-source-linux-arm64.tar.gz",
+  "artifact_sha256": "221f2761dbc998eb0428548d76ce3f8c9e14d66980f7c5c65a6a1d4c80e0d75a",
+  "artifact_size_bytes": 6088448,
+  "platform": {
+    "os": "linux",
+    "arch": "arm64"
+  },
+  "runtime": {
+    "python_min_version": "3.8.10",
+    "dependencies": "user_managed",
+    "preflight": "read_only"
+  },
+  "nats": {
+    "version": "2.12.14",
+    "asset": "nats-server-v2.12.14-linux-arm64.tar.gz",
+    "source": "deploy/nats/dist/nats-server-v2.12.14-linux-arm64.tar.gz",
+    "binary": "nats-server",
+    "sha256": "5c7f50a6c14883a04475c6e6ed54b2091b0fa00c7022c10e21d395fdfc5a211d",
+    "size_bytes": 6070484
+  },
+  "entrypoints": {
+    "install": "start.sh",
+    "start": "start.sh",
+    "stop": "stop.sh",
+    "uninstall": "uninstall.sh"
+  },
+  "contains": [
+    "NATS",
+    "dfc-servicectl",
+    "dfc_worker.py",
+    "dfc_report.py",
+    "start.sh",
+    "stop.sh",
+    "uninstall.sh",
+    "dfc_preflight.py",
+    "dfc_budget.py",
+    "conf/nats-linux.conf",
+    "SHA256SUMS",
+    "dist/nats-server-v2.12.14-linux-arm64.tar.gz"
+  ],
+  "files": [
+    {
+      "path": "dfc-servicectl",
+      "sha256": "90dbe7e66c9883198f33b8c71bda5f35f89bf278692b410f133647872fe9e329",
+      "size_bytes": 1241,
+      "mode": "0755"
+    },
+    {
+      "path": "start.sh",
+      "sha256": "90c138db6ba3f825e7fc822b3d257ef6da938c02eeebfddd45411c38bc9bd763",
+      "size_bytes": 23052,
+      "mode": "0755"
+    },
+    {
+      "path": "stop.sh",
+      "sha256": "c3967fa16f20fae08bc9068bed4e7c9b5b08c21af77e6de92f91271bfd6df5a0",
+      "size_bytes": 7374,
+      "mode": "0755"
+    },
+    {
+      "path": "uninstall.sh",
+      "sha256": "ee7cc6f9fed1b3b9de01dcbfd18158f7b1f5fe8cb67b6e6404f5b53de2316709",
+      "size_bytes": 6105,
+      "mode": "0755"
+    },
+    {
+      "path": "dfc_worker.py",
+      "sha256": "1b98746cbf567cbf143535cfcb7910a0fc154e77273b814ea88b320c033ad9c6",
+      "size_bytes": 1907,
+      "mode": "0644"
+    },
+    {
+      "path": "dfc_report.py",
+      "sha256": "37b0c5feb90493ffd11e6288058b09b4e45b1d7ccfa0c673bb1d0e75d1e10eb2",
+      "size_bytes": 1759,
+      "mode": "0644"
+    },
+    {
+      "path": "dfc_preflight.py",
+      "sha256": "593eb2d7cd14dcbb9136d8bedd2290ff5a54e8d2cb613d63c4d162c269b8fbd9",
+      "size_bytes": 6535,
+      "mode": "0644"
+    },
+    {
+      "path": "dfc_budget.py",
+      "sha256": "0740a12e47540c476d7f5353c2d7deac351bdba0144de79413f9da5d5ccf9afc",
+      "size_bytes": 38169,
+      "mode": "0644"
+    },
+    {
+      "path": "conf/nats-linux.conf",
+      "sha256": "f4501f7f5410a19f4546d0235112c28f822717107ba75244a07551f40a2cfc52",
+      "size_bytes": 1880,
+      "mode": "0644"
+    },
+    {
+      "path": "SHA256SUMS",
+      "sha256": "5c3c3105405b470093a29b8c756e4bb2399ff88467cec7dfc6429cf75baddf25",
+      "size_bytes": 5487,
+      "mode": "0644"
+    },
+    {
+      "path": "dist/nats-server-v2.12.14-linux-arm64.tar.gz",
+      "sha256": "5c7f50a6c14883a04475c6e6ed54b2091b0fa00c7022c10e21d395fdfc5a211d",
+      "size_bytes": 6070484,
+      "mode": "0644"
+    }
+  ]
+}

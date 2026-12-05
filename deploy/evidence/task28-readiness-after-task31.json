@@ -1,0 +1,212 @@
+{
+  "readiness_http": 200,
+  "readiness": {
+    "sampled_at": "2026-12-03 12:11:18",
+    "roles": [
+      {
+        "role": "sched",
+        "scope": "main",
+        "instance_id": "scheduler@LAPTOP-VRCP42O5:12484",
+        "state": "active",
+        "lease_epoch": 4,
+        "lease_expires_at": "2026-12-03 12:12:48",
+        "last_heartbeat_at": null
+      },
+      {
+        "role": "resource",
+        "scope": "schedule",
+        "instance_id": "resource@LAPTOP-VRCP42O5:1452",
+        "state": "active",
+        "lease_epoch": 17,
+        "lease_expires_at": "2026-12-03 12:11:54",
+        "last_heartbeat_at": null
+      },
+      {
+        "role": "node",
+        "scope": "main",
+        "instance_id": "node@LAPTOP-VRCP42O5:63876",
+        "state": "active",
+        "lease_epoch": 4,
+        "lease_expires_at": "2026-12-03 12:12:47",
+        "last_heartbeat_at": null
+      }
+    ],
+    "checks": [
+      {
+        "name": "postgresql",
+        "ok": true,
+        "state": "ok",
+        "detail": "连接可用"
+      },
+      {
+        "name": "schema",
+        "ok": true,
+        "state": "ok",
+        "detail": "目标 schema manifest 一致"
+      },
+      {
+        "name": "bus_backend",
+        "ok": true,
+        "state": "unknown",
+        "detail": "没有总线观测样本"
+      },
+      {
+        "name": "keyring",
+        "ok": true,
+        "state": "ok",
+        "detail": "DFC_SECRET_KEY 已配置"
+      }
+    ],
+    "dependencies": {
+      "postgresql": {
+        "state": "ok",
+        "checked_at": "2026-12-03 12:11:18"
+      },
+      "tls": {
+        "state": "unknown",
+        "detail": "本构建未配置 TLS 监听/mTLS 终结"
+      },
+      "worker_isolation": {
+        "state": "unknown",
+        "detail": "worker 运行在 NODE 主机、由节点 OS/servicectl 监管，控制面不观测其进程"
+      },
+      "backup": {
+        "state": "unknown",
+        "last_success_at": null,
+        "age_seconds": null,
+        "rpo_target_seconds": 900,
+        "rto_target_seconds": 3600,
+        "retention_days": 30,
+        "drill_at": null,
+        "detail": "台账中没有任何成功备份记录；从未执行过隔离恢复演练（dfc_backup_drill 为空）（readiness 只报告台账事实，不声称已达成 RPO/RTO）"
+      },
+      "high_availability": {
+        "state": "not_provided",
+        "detail": "单一 PostgreSQL 实例，未提供复制/故障切换；readiness 不构成 HA 声明"
+      }
+    },
+    "ready": true,
+    "blocked_reasons": [],
+    "pg_archive": {
+      "quality": "fresh",
+      "quality_reason": null,
+      "sampled_at": "2026-12-03 12:11:18",
+      "target_dir": null,
+      "pending_restart": false,
+      "settings": {
+        "archive_command": {
+          "value": "D:\\LenovoSoftstore\\pgsql\\bin\\dfc_archive_wal.bat \"%p\" \"%f\"",
+          "pending_restart": false
+        },
+        "archive_mode": {
+          "value": "on",
+          "pending_restart": false
+        },
+        "archive_timeout": {
+          "value": "300",
+          "pending_restart": false
+        },
+        "wal_level": {
+          "value": "replica",
+          "pending_restart": false
+        }
+      },
+      "archiver": {
+        "archived_count": 1650,
+        "failed_count": 3,
+        "last_archived_wal": "000000010000000E000000D4",
+        "last_archived_time": "2026-12-03 12:07:16",
+        "last_failed_wal": "000000010000000800000077",
+        "last_failed_time": "2026-11-29 22:39:36",
+        "stats_reset": "2026-11-21 22:03:13"
+      }
+    }
+  },
+  "services": [
+    {
+      "component": "dfc-api",
+      "node_id": null,
+      "instance_id": "api@LAPTOP-VRCP42O5:58204",
+      "liveness": "alive",
+      "readiness": "ready",
+      "observed_at": "2026-12-03 12:11:08",
+      "received_at": "2026-12-03 12:11:08",
+      "last_seen_at": "2026-12-03 12:11:08",
+      "age_sec": 9,
+      "stale": false,
+      "evidence_source": "self",
+      "quality": "valid",
+      "quality_reason": null,
+      "reason_code": null,
+      "evidence_revision": 2695
+    },
+    {
+      "component": "dfc-scheduler",
+      "node_id": null,
+      "instance_id": "scheduler@LAPTOP-VRCP42O5:12484",
+      "liveness": "alive",
+      "readiness": "ready",
+      "observed_at": "2026-12-03 12:11:11",
+      "received_at": "2026-12-03 12:11:11",
+      "last_seen_at": "2026-12-03 12:11:11",
+      "age_sec": 7,
+      "stale": false,
+      "evidence_source": "self",
+      "quality": "valid",
+      "quality_reason": null,
+      "reason_code": null,
+      "evidence_revision": 2701
+    },
+    {
+      "component": "dfc-resource",
+      "node_id": null,
+      "instance_id": "resource@LAPTOP-VRCP42O5:1452",
+      "liveness": "alive",
+      "readiness": "ready",
+      "observed_at": "2026-12-03 12:11:10",
+      "received_at": "2026-12-03 12:11:10",
+      "last_seen_at": "2026-12-03 12:11:10",
+      "age_sec": 7,
+      "stale": false,
+      "evidence_source": "self",
+      "quality": "valid",
+      "quality_reason": null,
+      "reason_code": null,
+      "evidence_revision": 2697
+    },
+    {
+      "component": "dfc-node",
+      "node_id": null,
+      "instance_id": "node@LAPTOP-VRCP42O5:63876",
+      "liveness": "alive",
+      "readiness": "ready",
+      "observed_at": "2026-12-03 12:11:11",
+      "received_at": "2026-12-03 12:11:11",
+      "last_seen_at": "2026-12-03 12:11:11",
+      "age_sec": 7,
+      "stale": false,
+      "evidence_source": "self",
+      "quality": "valid",
+      "quality_reason": null,
+      "reason_code": null,
+      "evidence_revision": 2699
+    },
+    {
+      "component": "dfc-monitor",
+      "node_id": null,
+      "instance_id": "monitor@LAPTOP-VRCP42O5:60400",
+      "liveness": "alive",
+      "readiness": "ready",
+      "observed_at": "2026-12-03 12:10:28",
+      "received_at": "2026-12-03 12:10:29",
+      "last_seen_at": "2026-12-03 12:10:29",
+      "age_sec": 49,
+      "stale": false,
+      "evidence_source": "self",
+      "quality": "valid",
+      "quality_reason": null,
+      "reason_code": null,
+      "evidence_revision": 2677
+    }
+  ]
+}

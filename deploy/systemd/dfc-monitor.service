@@ -1,0 +1,46 @@
+# DFC 控制监护 systemd 单元模板 —— **未在任何真实环境验证**（模板，按部署机实际路径/账号校正后再用）。
+# 安装：sudo cp deploy/systemd/dfc-monitor.service /etc/systemd/system/ && sudo systemctl daemon-reload
+# 前置：已建 dfc 系统用户与组；venv 已装 psycopg[binary]（monitor 自身不连库，但四控制要连）。
+# 职责：只监管 api / sched / resource / node 四个控制进程（docs/design/部署与运维.md §2.1）；
+#       **不监管** PostgreSQL、worker、NATS，也不监管自己。
+# 二选一：用本单元时不要再 enable dfc-api/dfc-sched/dfc-resource/dfc-node 四个单元——
+#         同一控制两个进程会撞生命周期 OS 锁，且两处 Restart= 会把退避策略搅乱。
+# 干跑自检：sudo -u dfc /opt/dfc/.venv/bin/python -m dfc.cli.monitor --once --log-level INFO
+#           （不拉起任何进程，只打一轮 plan/report；有控制处于放弃状态时退出码 5）
+
+[Unit]
+Description=DFC 控制监护 (monitor)
+Documentation=file:/opt/dfc/deploy/README.md
+# monitor 自身不碰 PostgreSQL，所以只排在它后面、不 Requires：库挂了监护器仍留在原地，
+# 由四控制自己的重连/退出与退避去反映库不可用，而不是连监护器一起被拉下去。
+After=network-online.target postgresql.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=dfc
+Group=dfc
+WorkingDirectory=/opt/dfc
+# 可选：只需节点身份等非机密变量（DFC_NODE_ID 等）；机密在四控制自己的 env 里
+EnvironmentFile=-/etc/dfc/dfc-monitor.env
+Environment=PYTHONUNBUFFERED=1
+# 入口：python -m dfc.cli.monitor（巡检间隔默认 5s；--role 可只监护部分控制，--max-failures 0 = 不限）
+ExecStart=/opt/dfc/.venv/bin/python -m dfc.cli.monitor --interval 5
+Restart=on-failure
+RestartSec=10
+# 退出时 monitor 会给四控制发 SIGTERM 并等 STOP_GRACE_SECONDS=10s，留足余量
+TimeoutStopSec=60
+KillSignal=SIGTERM
+# mixed：SIGTERM 只发给 monitor 本身，由它按顺序收掉子进程；
+# 默认 control-group 会同时打到子进程，monitor 的优雅停止就失去意义（到点仍会整组 SIGKILL）。
+KillMode=mixed
+# 加固：被监护的子进程在同一 cgroup/沙箱里，所以数据目录也要可写
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=/opt/dfc/logs /opt/dfc/data
+LimitNOFILE=65535
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,117 @@
+<style scoped>
+.settings-wrap {
+  max-width: 1080px;
+}
+.hint-warn {
+  display: block;
+  margin-top: 4px;
+  color: var(--dfc-warn);
+}
+
+/* 元数据 */
+.meta-card {
+  margin-bottom: 16px;
+}
+.meta-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+.meta-empty {
+  padding: 22px 18px;
+  border-top: 1px solid var(--dfc-line);
+}
+
+/* 表单栅格 */
+.settings-form :deep(.el-form-item) {
+  margin-bottom: 18px;
+}
+.settings-form :deep(.el-form-item__label) {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  width: 100%;
+  padding: 0 0 4px;
+  line-height: 1.4;
+}
+.settings-form :deep(.el-form-item__content) {
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 2px;
+  line-height: 1.5;
+}
+.form-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  column-gap: 32px;
+}
+.field-name {
+  color: var(--dfc-text);
+  font-size: 12.5px;
+  font-weight: 600;
+}
+.field-key {
+  color: var(--dfc-text-3);
+  font-size: 11px;
+  font-weight: 400;
+}
+.field-hint {
+  color: var(--dfc-text-3);
+  font-size: 11.5px;
+  line-height: 1.5;
+}
+.settings-form :deep(.el-input-number) {
+  width: 176px;
+}
+.settings-form :deep(.el-input__inner) {
+  font-variant-numeric: tabular-nums;
+}
+.settings-form :deep(.el-form-item.is-dirty) .field-key {
+  color: var(--dfc-warn);
+}
+.settings-form :deep(.el-form-item.is-dirty) .el-input__wrapper {
+  box-shadow: 0 0 0 1px #f5d9b8 inset;
+}
+
+/* 底部保存条 */
+.save-bar {
+  position: sticky;
+  bottom: 12px;
+  z-index: 6;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  margin-top: 16px;
+  padding: 12px 18px;
+  border: 1px solid var(--dfc-line-strong);
+  border-radius: var(--dfc-radius);
+  background: #fff;
+  box-shadow: var(--dfc-shadow-2);
+}
+.save-info {
+  min-width: 0;
+}
+.save-title {
+  margin-bottom: 3px;
+}
+.read-note {
+  margin-top: 16px;
+}
+
+.mb12 {
+  margin-bottom: 12px;
+}
+
+@media (max-width: 1080px) {
+  .form-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .save-bar {
+    position: static;
+    flex-wrap: wrap;
+  }
+}
+</style>

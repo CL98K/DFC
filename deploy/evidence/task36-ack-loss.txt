@@ -1,0 +1,16 @@
+# DFC §3.7 36 故障注入证据：NATS 丢 ACK
+# 模板：真机执行后逐项填写；未执行时结论保持 UNRUN。
+
+时间:
+版本:
+环境:
+命令:            # DFC_NATS_DRILL=1 DFC_TOKEN=... python deploy/scripts/fault_inject.py ack-loss --execute --confirm \
+                 #   --drill-python python --drill-path tests/integration/test_jetstream_ack_loss.py
+观测:
+  - 注入前: JetStream stream/consumer 配置、去重窗口、当前序号
+  - 注入: 强制丢 PubAck / 断连重连的演练输出与断言
+  - 重投: 是否复用同一 Nats-Msg-Id、同一 msg_id 去重窗口内恰好一次
+  - 业务: 不得重放业务副作用；节点侧不得把丢 ACK 当失败重做
+  - 恢复: 链路恢复后心跳/上报继续，序号不跳号
+结论: UNRUN
+未通过项:

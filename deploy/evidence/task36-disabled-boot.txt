@@ -1,0 +1,16 @@
+# DFC §3.7 36 故障注入证据：禁用后开机（不自启）
+# 模板：两阶段（--phase before 禁用，--phase post 校验）；未执行时结论保持 UNRUN。
+
+时间:
+版本:
+环境:
+命令:            # before: ... disabled-boot --phase before --boot-task "DFC Node Boot" --execute --confirm
+                 # post:   ... disabled-boot --phase post   --execute --confirm
+观测:
+  - before: 计划任务/服务原状态（schtasks /Query / sc query）
+  - 禁用: /Change /DISABLE 或 systemctl disable 的退出码与回读状态
+  - 开机: 重启后进程不存在、端口不监听、无心跳
+  - 控制面: node.offline 是否按 180s 判出；不得误标 online
+  - 恢复: 重新 enable + start 后心跳恢复、告警 heartbeat_recovered
+结论: UNRUN
+未通过项:

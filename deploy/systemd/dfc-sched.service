@@ -1,0 +1,38 @@
+# DFC 调度控制 systemd 单元模板 —— **未在任何真实环境验证**（模板，按部署机实际路径/账号校正后再用）。
+# 安装：sudo cp deploy/systemd/dfc-sched.service /etc/systemd/system/ && sudo systemctl daemon-reload
+# 前置：已建 dfc 系统用户与组；/etc/dfc/dfc-sched.env 存在且为 600 root:dfc；venv 已装 psycopg[binary]。
+# 单实例：scheduler 持 `scheduler` 角色的生命周期 OS 锁，重复进程会被拒绝（退出码见 dfc/cli/common.py）。
+# 与 dfc-monitor.service 二选一：用 monitor 管这一控制时不要 enable 本单元（否则同一控制两个进程）。
+
+[Unit]
+Description=DFC 调度控制 (scheduler)
+Documentation=file:/opt/dfc/deploy/README.md
+# DSN 指向本机 PostgreSQL；库在远端时把 postgresql.service 换成相应依赖或去掉 Requires
+After=network-online.target postgresql.service
+Wants=network-online.target
+Requires=postgresql.service
+
+[Service]
+Type=simple
+User=dfc
+Group=dfc
+WorkingDirectory=/opt/dfc
+# 全部 DFC_* 变量来源；该文件含真实口令/密钥，必须 600 root:dfc，禁止入库
+EnvironmentFile=/etc/dfc/dfc-sched.env
+Environment=PYTHONUNBUFFERED=1
+# 入口：python -m dfc.cli.scheduler（tick 间隔默认 5s，用 --interval 覆盖）
+ExecStart=/opt/dfc/.venv/bin/python -m dfc.cli.scheduler
+Restart=on-failure
+RestartSec=5
+TimeoutStopSec=30
+KillSignal=SIGTERM
+# 加固
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=/opt/dfc/logs /opt/dfc/data
+LimitNOFILE=65535
+
+[Install]
+WantedBy=multi-user.target

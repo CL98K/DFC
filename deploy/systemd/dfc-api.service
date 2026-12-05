@@ -1,0 +1,41 @@
+# DFC API systemd 单元模板 —— **未在任何真实环境验证**（模板，按部署机实际路径/账号校正后再用）。
+# 安装：sudo cp deploy/systemd/dfc-api.service /etc/systemd/system/ && sudo systemctl daemon-reload
+# 前置：已建 dfc 系统用户与组；/etc/dfc/dfc-api.env 存在且为 600 root:dfc；venv 已装 psycopg[binary]。
+# 迁移不由此单元执行：先用 `python -m dfc.store.migrate --migrate-only` 单独跑（见 deploy/README.md）。
+
+[Unit]
+Description=DFC API (数织云 Data Fabric Cloud)
+Documentation=file:/opt/dfc/deploy/README.md
+# DSN 指向本机 PostgreSQL；库在远端时把 postgresql.service 换成相应依赖或去掉 Requires
+After=network-online.target postgresql.service
+Wants=network-online.target
+Requires=postgresql.service
+
+[Service]
+Type=simple
+User=dfc
+Group=dfc
+WorkingDirectory=/opt/dfc
+# 全部 DFC_* 变量来源；该文件含真实口令/密钥，必须 600 root:dfc，禁止入库
+EnvironmentFile=/etc/dfc/dfc-api.env
+Environment=PYTHONUNBUFFERED=1
+# /readyz 的角色标签，必须取 dfc/cli/startup_gates.py 的 ROLES 之一（api/scheduler/worker/monitor/report）。
+# 非法值只会触发 warning 并回落 api，等于没设。api 的必需门 = database/schema/keyring；
+# settings（api 侧）、lease、backup 是观测门——照常上报 state/reason_code，但不参与 ready。
+Environment=DFC_ROLE=api
+# 入口：python -m dfc.app（读 DFC_HOST/DFC_PORT，默认 127.0.0.1:8899）
+ExecStart=/opt/dfc/.venv/bin/python -m dfc.app
+Restart=on-failure
+RestartSec=5
+TimeoutStopSec=30
+KillSignal=SIGTERM
+# 加固
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=/opt/dfc/logs /opt/dfc/data
+LimitNOFILE=65535
+
+[Install]
+WantedBy=multi-user.target

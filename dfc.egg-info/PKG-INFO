@@ -1,0 +1,38 @@
+Metadata-Version: 2.4
+Name: dfc
+Version: 0.1.0
+Summary: 数织云 DFC — 政企低代码数据加工融合平台
+Requires-Python: >=3.11
+Requires-Dist: tornado>=6.4
+Requires-Dist: cryptography>=42
+Requires-Dist: asyncssh>=2.20
+Requires-Dist: pywinrm>=0.5
+Provides-Extra: mysql
+Requires-Dist: pymysql>=1.1; extra == "mysql"
+Provides-Extra: postgresql
+Requires-Dist: psycopg[binary]>=3.1; extra == "postgresql"
+Provides-Extra: sqlserver
+Requires-Dist: python-tds>=1.15; extra == "sqlserver"
+Provides-Extra: oracle
+Requires-Dist: oracledb>=2.4; extra == "oracle"
+Provides-Extra: dameng
+Requires-Dist: dmPython>=2.6; extra == "dameng"
+Provides-Extra: kingbase
+Requires-Dist: ksycopg2>=2.9; extra == "kingbase"
+Provides-Extra: hive
+Requires-Dist: pyhive[hive]>=0.7; extra == "hive"
+Requires-Dist: thrift>=0.16; extra == "hive"
+Requires-Dist: thrift-sasl>=0.4; extra == "hive"
+Provides-Extra: hive-jdbc
+Requires-Dist: jaydebeapi>=1.2; extra == "hive-jdbc"
+Requires-Dist: JPype1>=1.5; extra == "hive-jdbc"
+Provides-Extra: clickhouse
+Requires-Dist: clickhouse-connect>=0.8; extra == "clickhouse"
+Provides-Extra: s3
+Requires-Dist: boto3>=1.34; extra == "s3"
+Provides-Extra: files
+Requires-Dist: pyarrow>=17; extra == "files"
+Requires-Dist: openpyxl>=3.1; extra == "files"
+Provides-Extra: test
+Requires-Dist: pytest>=8; extra == "test"
+Requires-Dist: pytest-asyncio>=0.23; extra == "test"

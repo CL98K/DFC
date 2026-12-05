@@ -1,0 +1,16 @@
+# DFC §3.7 36 故障注入证据：网络分区（节点 → 控制面/DB/NATS）
+# 模板：真机执行后逐项填写；未执行时结论保持 UNRUN。
+
+时间:
+版本:
+环境:
+命令:            # python deploy/scripts/fault_inject.py network-partition --peer-host <远端IP> --peer-port 5432 --execute --confirm
+                 # 或：python deploy/scripts/node_offline_timing.py --node-id <id> --peer-host <远端IP> --execute --confirm
+观测:
+  - 注入前: 对端连通性（Test-NetConnection / nc）、节点最后有效心跳
+  - 注入: 防火墙规则名、方向、协议端口、添加/删除命令与退出码
+  - 失联: node.offline 是否恰好一条、reason 文本、发现延迟 180–190s
+  - 重连: 客户端重连退避曲线、是否重复注册/重复告警
+  - 恢复: 删除规则后心跳恢复、告警按 heartbeat_recovered 收口
+结论: UNRUN
+未通过项:

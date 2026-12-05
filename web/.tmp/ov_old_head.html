@@ -1,0 +1,225 @@
+  <div class="page">
+    <div class="page-head">
+      <div>
+        <div class="page-title">全局总览</div>
+        <div class="page-desc">数据资产、运行规模、告警与最近执行一览</div>
+      </div>
+      <div class="page-actions">
+        <el-button :loading="loading" @click="load">刷新</el-button>
+      </div>
+    </div>
+
+    <ErrorAlert v-if="error" :error="error" retryable class="mb12" @retry="load" />
+
+    <el-alert
+      v-if="degraded"
+      class="mb12"
+      type="warning"
+      :closable="false"
+      show-icon
+      :title="hint || '实时推送已断开，正在使用降级刷新'"
+    />
+
+    <!-- 关键指标：6 项在 ≥1441px 一行，1440px 及以下折成两行三列，卡片等高、脚注贴底 -->
+    <div class="stat-grid cols-6">
+      <router-link class="stat stat-link" to="/datasources">
+        <div class="stat-icon"><el-icon><Coin /></el-icon></div>
+        <div class="stat-label">数据源</div>
+        <div class="stat-value">{{ fmtInt(stat.datasources) }}</div>
+        <div class="stat-foot">
+          <span v-if="stat.datasources_error" class="warn-text">有连接异常 · 去处理</span>
+          <span v-else>已登记连接</span>
+        </div>
+      </router-link>
+      <router-link class="stat stat-link" to="/models">
+        <div class="stat-icon"><el-icon><Share /></el-icon></div>
+        <div class="stat-label">融合模型</div>
+        <div class="stat-value">{{ fmtInt(stat.models) }}</div>
+        <div class="stat-foot">
+          已发布 {{ fmtInt(published.models) }} · 其余为草稿
+        </div>
+      </router-link>
+      <router-link class="stat stat-link" to="/flows">
+        <div class="stat-icon"><el-icon><Connection /></el-icon></div>
+        <div class="stat-label">流程</div>
+        <div class="stat-value">{{ fmtInt(stat.flows) }}</div>
+        <div class="stat-foot">已发布 {{ fmtInt(published.flows) }} · 其余为草稿</div>
+      </router-link>
+      <router-link class="stat stat-link" to="/nodes">
+        <div class="stat-icon" :class="{ ok: Number(stat.nodes_online) > 0 }"><el-icon><Cpu /></el-icon></div>
+        <div class="stat-label">在线节点</div>
+        <div class="stat-value">{{ fmtInt(stat.nodes_online) }}<span class="unit">/ {{ fmtInt(stat.nodes_total) }}</span></div>
+        <div class="stat-foot">
+          <span v-if="nodes.lost">失联 {{ fmtInt(nodes.lost) }}</span>
+          <span v-else>在线 / 总数</span>
+        </div>
+      </router-link>
+      <router-link class="stat stat-link" :to="{ path: '/executions', query: { status: 'running' } }">
+        <div class="stat-icon" :class="{ warn: Number(stat.running_executions) > 0 }"><el-icon><Monitor /></el-icon></div>
+        <div class="stat-label">运行中执行</div>
+        <div class="stat-value" :class="{ warn: Number(stat.running_executions) > 0 }">{{ fmtInt(stat.running_executions) }}</div>
+        <div class="stat-foot">当前活跃 run</div>
+      </router-link>
+      <router-link class="stat stat-link" to="/alerts">
+        <div class="stat-icon" :class="{ warn: Number(alerts.open) > 0 }"><el-icon><Bell /></el-icon></div>
+        <div class="stat-label">待处理告警</div>
+        <div class="stat-value" :class="{ warn: Number(alerts.open) > 0 }">{{ fmtInt(alerts.open) }}</div>
+        <div class="stat-foot">
+          <span v-if="Number(alerts.critical) > 0" class="warn-text">严重 {{ fmtInt(alerts.critical) }}</span>
+          <span v-else>已处理 {{ fmtInt(alerts.acked) }}</span>
+        </div>
+      </router-link>
+    </div>
+
+    <!--
+      首屏下半区：最近执行（主）+ 告警概况（次）
+      · 两者都直接取自 `overview` 的 recent / alerts 增量键，与执行列表、告警中心同源同口径。
+      · 告警卡只呈现计数（open/acked/critical/warning/info）；明细进「告警中心」。
+    -->
+    <div class="overview-grid grid-2-1">
+      <div class="card" v-loading="loading">
+        <div class="card-head">
+          <div class="card-title">
+            <span class="dot"></span>最近执行
+            <span class="card-sub">固定 4 条 · 倒序</span>
+          </div>
+          <router-link class="link small" to="/executions">查看全部</router-link>
+        </div>
+        <div class="card-body flush">
+          <div class="table-scroll">
+            <el-table :data="recent" size="small">
+              <el-table-column label="执行" min-width="190">
+                <template #default="{ row }">
+                  <div class="cell-main mono">{{ row.id || '—' }}</div>
+                  <div class="cell-sub mono-sm">run {{ row.run_id || '—' }}</div>
+                </template>
+              </el-table-column>
+              <el-table-column label="流程" min-width="160" show-overflow-tooltip>
+                <template #default="{ row }">
+                  <div class="cell-main">{{ row.flow || '—' }}</div>
+                  <div class="cell-sub">触发 {{ row.trigger || '—' }}</div>
+                </template>
+              </el-table-column>
+              <el-table-column label="状态" width="98">
+                <template #default="{ row }">
+                  <el-tag size="small" :type="statusType(row.status)">{{ statusText(row.status) }}</el-tag>
+                </template>
+              </el-table-column>
+              <el-table-column label="进度" width="178">
+                <template #default="{ row }">
+                  <div class="prog">
+                    <el-progress
+                      :percentage="percentOf(row.blocks_done, row.blocks_total) ?? 0"
+                      :stroke-width="5"
+                      :show-text="false"
+                      :color="row.status === 'failed' ? '#dc2626' : undefined"
+                    />
+                    <span class="cell-sub num">
+                      块 {{ fmtInt(row.blocks_done) }} / {{ fmtInt(row.blocks_total) }} · 步
+                      {{ fmtInt(row.steps_done) }} / {{ fmtInt(row.steps_total) }}
+                    </span>
+                  </div>
+                </template>
+              </el-table-column>
+              <el-table-column label="行数" width="94" align="right">
+                <template #default="{ row }"><span class="num">{{ fmtInt(row.rows_total) }}</span></template>
+              </el-table-column>
+              <el-table-column label="开始时间" width="132">
+                <template #default="{ row }">
+                  <div class="cell-main mono">{{ shortTime(row.started_at) || '—' }}</div>
+                  <div class="cell-sub">耗时 {{ fmtMs(row.elapsed_ms) }}</div>
+                </template>
+              </el-table-column>
+              <el-table-column label="操作" width="80" fixed="right">
+                <template #default="{ row }">
+                  <div class="row-actions">
+                    <router-link class="link small" :to="`/executions/${encodeURIComponent(row.id)}`">详情</router-link>
+                  </div>
+                </template>
+              </el-table-column>
+              <template #empty>
+                <div class="empty-box table-empty">
+                  <div class="empty-title">暂无执行记录</div>
+                  <div class="empty-desc">有执行提交后会出现在这里，也可到「执行记录」查看历史。</div>
+                </div>
+              </template>
+            </el-table>
+          </div>
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="card-head">
+          <div class="card-title"><span class="dot"></span>告警概况</div>
+          <router-link class="link small" to="/alerts">告警中心</router-link>
+        </div>
+        <div class="card-body tight">
+          <div class="flex items-center between gap8">
+            <span class="pill" :class="Number(alerts.open) > 0 ? 'warn' : 'ok'">
+              <i class="dot-sm"></i>{{ Number(alerts.open) > 0 ? '有待处理告警' : '暂无待处理' }}
+            </span>
+            <span class="dim small">待处理 <span class="num">{{ fmtInt(alerts.open) }}</span></span>
+          </div>
+          <dl class="kv mt12">
+            <dt>已处理</dt>
+            <dd class="num">{{ fmtInt(alerts.acked) }}</dd>
+            <dt>严重</dt>
+            <dd class="num" :class="{ 'warn-text': Number(alerts.critical) > 0 }">{{ fmtInt(alerts.critical) }}</dd>
+            <dt>警告</dt>
+            <dd class="num">{{ fmtInt(alerts.warning) }}</dd>
+            <dt>提示</dt>
+            <dd class="num">{{ fmtInt(alerts.info) }}</dd>
+          </dl>
+          <div class="dim tiny mt12">与告警中心同源，数字随实时推送同步。</div>
+        </div>
+      </div>
+    </div>
+
+    <!-- 处理数据（按小时）：容器固定 200px；无小时统计时给文案，不画空坐标系 -->
+    <div class="card" v-loading="loading">
+      <div class="card-head">
+        <div class="card-title"><span class="dot"></span>{{ hourlyTitle }}</div>
+        <div class="tag-line">
+          <span class="dim small">按执行开始时间统计</span>
+          <el-date-picker
+            :model-value="shownDate"
+            type="date"
+            size="small"
+            placeholder="选择日期"
+            value-format="YYYY-MM-DD"
+            :clearable="true"
+            :disabled-date="isFutureDate"
+            class="date-pick"
+            @update:model-value="onPickDate"
+          />
+        </div>
+      </div>
+      <div class="card-body">
+        <template v-if="hourly.ok">
+          <div class="chart-box">
+            <div class="hourly-chart">
+              <div v-for="b in hourly.buckets" :key="b.hour" class="hourly-col">
+                <div class="hourly-bar" :title="barTitle(b)">
+                  <div class="hourly-fill" :class="barClass(b)" :style="{ height: barPct(b) + '%' }"></div>
+                </div>
+                <div class="hourly-x mono">
+                  <span v-if="b.hour % 3 === 0">{{ pad2(b.hour) }}</span>
+                </div>
+              </div>
+            </div>
+          </div>
+          <div class="chart-meta dim small">
+            峰值 <span class="num">{{ fmtInt(hourly.max) }}</span> 行 / 小时 · 柱顶悬停看当小时明细
+          </div>
+        </template>
+        <div v-else class="empty-box chart-empty">
+          <div class="empty-title">暂无小时统计</div>
+          <div class="empty-desc">
+            所选日期没有处理数据，或服务端未返回小时粒度数据。换一天或稍后刷新。
+          </div>
+          <div class="empty-actions">
+            <el-button size="small" @click="load">重新加载</el-button>
+          </div>
+        </div>
+      </div>
+    </div>

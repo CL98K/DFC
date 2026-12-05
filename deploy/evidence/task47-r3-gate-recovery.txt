@@ -1,0 +1,13 @@
+# 命令: PYTHONPATH=. DFC_TEST_DB=dfc_test_unrun DFC_PGPW=111111 DFC_SECRET_KEY=48x PYTHONIOENCODING=utf-8 python -m pytest tests/integration/test_unrun_schedule_gate_recovery.py -v -o addopts="" -p no:cacheprovider
+# 时间: 2026-12-05 21:26:16
+============================= test session starts =============================
+platform win32 -- Python 3.13.3, pytest-9.1.1, pluggy-1.6.0 -- C:\Users\black\AppData\Local\Programs\Python\Python313\python.exe
+rootdir: C:\Users\black\Desktop\WorkerSpace\DFC
+configfile: pyproject.toml
+plugins: anyio-4.10.0, Faker-37.1.0, langsmith-0.4.59, asyncio-1.5.0, timeout-2.4.0
+asyncio: mode=Mode.STRICT, debug=False, asyncio_default_fixture_loop_scope=None, asyncio_default_test_loop_scope=function
+collecting ... collected 1 item
+
+tests/integration/test_unrun_schedule_gate_recovery.py::test_schedule_gate_wait_then_recovery PASSED [100%]
+
+============================== 1 passed in 4.10s ==============================

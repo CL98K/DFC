@@ -1,0 +1,181 @@
+{
+  "ok": true,
+  "executed": true,
+  "authorized": true,
+  "dry_run": false,
+  "drill_db": "dfc_test_t138_drill_20261205120525",
+  "source_db": "dfc_test_t138",
+  "artifact": "data\\backup\\t138\\dfc_test_t138-full-20261205T120457Z-bkp_bd27b54d1fac.dump",
+  "staging": "data\\backup\\t138",
+  "operator": "tester",
+  "endpoint": "127.0.0.1:5432",
+  "app_version": "0.1.0",
+  "plan_created_at": "2026-12-05T12:05:25.625790+00:00",
+  "generated_at_local": "2026-12-05T20:05:25+08:00",
+  "generated_at_utc": "2026-12-05T12:05:25+00:00",
+  "started_at": "2026-12-05T20:05:25+08:00",
+  "finished_at": "2026-12-05T20:05:36+08:00",
+  "duration_s": 11.269,
+  "steps": [
+    {
+      "step": "create_db",
+      "title": "建隔离库",
+      "status": "ok",
+      "duration_s": 1.336,
+      "evidence": {
+        "drill_db": "dfc_test_t138_drill_20261205120525",
+        "endpoint": "127.0.0.1:5432",
+        "artifact": "dfc_test_t138-full-20261205T120457Z-bkp_bd27b54d1fac.dump",
+        "artifact_bytes": 521484,
+        "source_tables": 9,
+        "expected_checksum": "dbeb55bf84d533d88c79cdbc3716846ca539c60055e2437471fea8b91f2ee86b",
+        "wal": {
+          "ok": true,
+          "skipped": true,
+          "reason": "no_evidence",
+          "detail": "记录里没有 WAL 证据（旧备份记录），跳过连续性校验",
+          "start_lsn": null,
+          "checkpoint_lsn": null,
+          "timeline": null,
+          "wal_bytes": null,
+          "interval_empty": null
+        }
+      },
+      "error": null
+    },
+    {
+      "step": "restore",
+      "title": "还原",
+      "status": "ok",
+      "duration_s": 3.027,
+      "evidence": {
+        "pg_restore_rc": 0,
+        "stderr": "",
+        "artifact_bytes": 521484
+      },
+      "error": null
+    },
+    {
+      "step": "migrate",
+      "title": "迁移",
+      "status": "ok",
+      "duration_s": 0.309,
+      "evidence": {
+        "schema_state": "ready",
+        "manifest_checksum": "dbeb55bf84d533d88c79cdbc3716846ca539c60055e2437471fea8b91f2ee86b"
+      },
+      "error": null
+    },
+    {
+      "step": "smoke",
+      "title": "冒烟查询",
+      "status": "ok",
+      "duration_s": 0.337,
+      "evidence": {
+        "restored_tables": 9,
+        "schema_version": 1,
+        "schema_checksum": "dbeb55bf84d533d88c79cdbc3716846ca539c60055e2437471fea8b91f2ee86b",
+        "expected_checksum": "dbeb55bf84d533d88c79cdbc3716846ca539c60055e2437471fea8b91f2ee86b",
+        "row_diffs": []
+      },
+      "error": null
+    },
+    {
+      "step": "metrics",
+      "title": "埋点核对",
+      "status": "ok",
+      "duration_s": 0.192,
+      "evidence": {
+        "grants": 51,
+        "roles": 3,
+        "expected_grants": 51,
+        "keyring": {
+          "configured": false,
+          "active_id": null,
+          "fingerprint": null,
+          "old_present": false,
+          "problem": "未设置 DFC_SECRET_KEY：密文无法自检，恢复后需 operator 另行提供密钥",
+          "note": "备份产物不含密钥环；这里只记指纹，恢复时 operator 需自行提供同一把 DFC_SECRET_KEY（及需要的 DFC_SECRET_KEY_OLD）"
+        },
+        "cipher": {
+          "ok": null,
+          "checked": false,
+          "node_id": null,
+          "fields": [],
+          "key_id": null,
+          "reason": "dfc_node 里没有带 OS 凭据密文的节点，本次未抽查"
+        }
+      },
+      "error": null
+    },
+    {
+      "step": "cleanup",
+      "title": "清理",
+      "status": "ok",
+      "duration_s": 6.067,
+      "evidence": {
+        "dropped": true,
+        "drill_db": "dfc_test_t138_drill_20261205120525"
+      },
+      "error": null
+    }
+  ],
+  "aborted_at": null,
+  "evidence_path": "C:\\Users\\black\\Desktop\\WorkerSpace\\DFC\\deploy\\evidence\\drill-20261205-200525.json",
+  "protects": "postgresql-only（不含对象存储/异地副本/连续 WAL/密钥本体）",
+  "plan": {
+    "drill_db": "dfc_test_t138_drill_20261205120525",
+    "source_db": "dfc_test_t138",
+    "artifact": "data\\backup\\t138\\dfc_test_t138-full-20261205T120457Z-bkp_bd27b54d1fac.dump",
+    "staging": "data\\backup\\t138",
+    "operator": "tester",
+    "endpoint": "127.0.0.1:5432",
+    "app_version": "0.1.0",
+    "created_at": "2026-12-05T12:05:25.625790+00:00",
+    "steps": [
+      {
+        "name": "create_db",
+        "title": "建隔离库",
+        "action": "CREATE DATABASE <drill_db>（隔离实例上的临时库，绝不在生产库上恢复）",
+        "evidence_hint": "隔离库名、所在 host:port、建库耗时"
+      },
+      {
+        "name": "restore",
+        "title": "还原",
+        "action": "pg_restore -d <drill_db> <artifact>（口令只经 PGPASSWORD）",
+        "evidence_hint": "产物文件名、字节数、pg_restore 返回码与 stderr 尾部"
+      },
+      {
+        "name": "migrate",
+        "title": "迁移",
+        "action": "在恢复库上执行 apply_schema，把结构收敛到当前冻结 manifest（只补不删）",
+        "evidence_hint": "apply_schema 结论（ready/initialized/repaired）与 manifest 摘要"
+      },
+      {
+        "name": "smoke",
+        "title": "冒烟查询",
+        "action": "核对 dfc_schema_version 摘要与核心表行数（与源库逐表比对）",
+        "evidence_hint": "恢复库核心表张数、逐表行数差异、schema 版本"
+      },
+      {
+        "name": "metrics",
+        "title": "埋点核对",
+        "action": "核对 dfc_role_module 行数 = 角色数 × 模块数，抽查 dfc_node 密文可解性",
+        "evidence_hint": "grants/roles、密钥指纹、密文抽查结论（只记 key_id 与指纹，不落明文）"
+      },
+      {
+        "name": "cleanup",
+        "title": "清理",
+        "action": "DROP DATABASE <drill_db>（先踢残留连接）",
+        "evidence_hint": "是否删除成功；失败时记错误，隔离库可能残留"
+      }
+    ],
+    "notes": [
+      "需人工逐次授权（§6.4）：本计划本身不构成授权，不自动执行",
+      "隔离库必须在隔离实例上，不得在生产实例重建",
+      "覆盖范围：postgresql-only（不含对象存储/异地副本/连续 WAL/密钥本体）"
+    ],
+    "protects": "postgresql-only（不含对象存储/异地副本/连续 WAL/密钥本体）"
+  },
+  "conclusion": "六步全部通过：隔离库 dfc_test_t138_drill_20261205120525 建库→还原→迁移→冒烟→埋点→清理；覆盖范围 postgresql-only（不含对象存储/异地副本/连续 WAL/密钥本体）；产物 data\\backup\\t138\\dfc_test_t138-full-20261205T120457Z-bkp_bd27b54d1fac.dump"
+}

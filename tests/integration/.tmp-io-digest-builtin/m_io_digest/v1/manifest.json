@@ -1,0 +1,246 @@
+{
+  "chunk_contract": {
+    "data_limit_bytes": 8388608,
+    "data_limit_rows": 100000,
+    "empty_data_forbidden": true,
+    "eof_independent_per_edge": true,
+    "outputs_per_input": "0..N"
+  },
+  "compiled_at": null,
+  "edges": [
+    {
+      "edge_id": "e1",
+      "from": "s1",
+      "label": "",
+      "to": "v1"
+    },
+    {
+      "edge_id": "e2",
+      "from": "v1",
+      "label": "",
+      "to": "op1"
+    },
+    {
+      "edge_id": "e3",
+      "from": "op1",
+      "label": "",
+      "to": "v2"
+    },
+    {
+      "edge_id": "e4",
+      "from": "v2",
+      "label": "",
+      "to": "out1"
+    }
+  ],
+  "env": {
+    "accel_backend": "python",
+    "compiler": {
+      "format": "dfc.dcg.frozen.v1",
+      "generator_version": "dfc.compiler.python-1"
+    },
+    "drivers": {
+      "openpyxl": "3.1.5",
+      "psycopg": "3.3.9",
+      "psycopg_pool": "3.3.3",
+      "pyarrow": "22.0.0",
+      "pymysql": "1.1.2"
+    },
+    "platform": {
+      "machine": "AMD64",
+      "os": "nt",
+      "python_full": "3.13.3",
+      "python_implementation": "CPython",
+      "sys": "win32"
+    },
+    "runtime_dependencies": {
+      "numpy": "2.3.2",
+      "tornado": "6.5.7"
+    }
+  },
+  "fingerprints": {
+    "fp_env": "5ca9f702a163dcf19b78690ca2c44b8e8d392514d9d76e29389d3dd2d8817ee5",
+    "fp_package": "2b0b0b75dda93b42da58b2a280e93d9fb0477eed48ee0f0ba8836c21e43000dd",
+    "fp_source": "ae808e3540050e8d7a5053c695b4af9c5b61aa3c6e6dbf1d0482d80fdeba275c"
+  },
+  "format": "dfc.dcg.frozen.v1",
+  "io_contract": {
+    "entry": [
+      {
+        "name": "id",
+        "nullable": false,
+        "optional": false,
+        "source": null,
+        "type": "int"
+      },
+      {
+        "name": "amount",
+        "nullable": true,
+        "optional": false,
+        "source": null,
+        "type": "decimal(12,2)"
+      },
+      {
+        "name": "name",
+        "nullable": true,
+        "optional": false,
+        "source": null,
+        "type": "string(32)"
+      }
+    ],
+    "exit": [
+      {
+        "name": "id",
+        "nullable": false,
+        "optional": false,
+        "source": null,
+        "type": "int"
+      },
+      {
+        "name": "amount",
+        "nullable": true,
+        "optional": false,
+        "source": null,
+        "type": "decimal(12,2)"
+      }
+    ],
+    "exits": [
+      {
+        "fields": [
+          {
+            "name": "id",
+            "nullable": false,
+            "optional": false,
+            "source": null,
+            "type": "int"
+          },
+          {
+            "name": "amount",
+            "nullable": true,
+            "optional": false,
+            "source": null,
+            "type": "decimal(12,2)"
+          }
+        ],
+        "node_id": "out1"
+      }
+    ]
+  },
+  "model_id": "m_io_digest",
+  "package_id": "pkg_0a74a49d89d326b109dc7ca5956b536a1b57bc0e4bee12cb54f9f15d2506f068",
+  "steps": {
+    "op1": {
+      "input_schema": [
+        {
+          "name": "id",
+          "nullable": false,
+          "optional": false,
+          "source": null,
+          "type": "int"
+        },
+        {
+          "name": "amount",
+          "nullable": true,
+          "optional": false,
+          "source": null,
+          "type": "decimal(12,2)"
+        },
+        {
+          "name": "name",
+          "nullable": true,
+          "optional": false,
+          "source": null,
+          "type": "string(32)"
+        }
+      ],
+      "node_id": "op1",
+      "node_type": "operator",
+      "operators": [
+        {
+          "expr": "$.amount > 10",
+          "op": "filter"
+        }
+      ],
+      "output_schema": [
+        {
+          "name": "id",
+          "nullable": false,
+          "optional": false,
+          "source": null,
+          "type": "int"
+        },
+        {
+          "name": "amount",
+          "nullable": true,
+          "optional": false,
+          "source": null,
+          "type": "decimal(12,2)"
+        },
+        {
+          "name": "name",
+          "nullable": true,
+          "optional": false,
+          "source": null,
+          "type": "string(32)"
+        }
+      ],
+      "shape": "filter",
+      "step_id": "op1"
+    },
+    "out1": {
+      "input_schema": [
+        {
+          "name": "id",
+          "nullable": false,
+          "optional": false,
+          "source": null,
+          "type": "int"
+        },
+        {
+          "name": "amount",
+          "nullable": true,
+          "optional": false,
+          "source": null,
+          "type": "decimal(12,2)"
+        },
+        {
+          "name": "name",
+          "nullable": true,
+          "optional": false,
+          "source": null,
+          "type": "string(32)"
+        }
+      ],
+      "node_id": "out1",
+      "node_type": "output",
+      "operators": [
+        {
+          "fields": [
+            "id",
+            "amount"
+          ],
+          "op": "select"
+        }
+      ],
+      "output_schema": [
+        {
+          "name": "id",
+          "nullable": false,
+          "optional": false,
+          "source": null,
+          "type": "int"
+        },
+        {
+          "name": "amount",
+          "nullable": true,
+          "optional": false,
+          "source": null,
+          "type": "decimal(12,2)"
+        }
+      ],
+      "shape": "one_to_one",
+      "step_id": "out1"
+    }
+  },
+  "target_version": "v1"
+}

@@ -1,0 +1,47 @@
+<style scoped>
+.filter-card {
+  margin-bottom: 16px;
+}
+.filter-card .filters {
+  border-bottom: 0;
+}
+.audit-filters {
+  align-items: center;
+  row-gap: 8px;
+}
+
+.audit-foot {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.audit-kv {
+  margin: 0;
+  font-size: 12px;
+}
+.audit-kv dt {
+  color: var(--dfc-text-3);
+}
+.audit-kv dd {
+  margin: 0;
+  color: var(--dfc-text);
+}
+
+.hint-warn {
+  display: block;
+  margin-top: 4px;
+  color: var(--dfc-warn);
+}
+.mb12 {
+  margin-bottom: 12px;
+}
+
+@media (max-width: 900px) {
+  .audit-filters .field-label {
+    display: none;
+  }
+}
+</style>

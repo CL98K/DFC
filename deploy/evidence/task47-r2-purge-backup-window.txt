@@ -1,0 +1,27 @@
+# 命令: PYTHONPATH=. DFC_TEST_DB=dfc_test_unrun DFC_PGPW=111111 DFC_SECRET_KEY=48x PYTHONIOENCODING=utf-8 python -m pytest tests/integration/test_unrun_purge_backup_window.py -v -o addopts="" -p no:cacheprovider
+# 时间: 2026-12-05 21:21:23
+============================= test session starts =============================
+platform win32 -- Python 3.13.3, pytest-9.1.1, pluggy-1.6.0 -- C:\Users\black\AppData\Local\Programs\Python\Python313\python.exe
+rootdir: C:\Users\black\Desktop\WorkerSpace\DFC
+configfile: pyproject.toml
+plugins: anyio-4.10.0, Faker-37.1.0, langsmith-0.4.59, asyncio-1.5.0, timeout-2.4.0
+asyncio: mode=Mode.STRICT, debug=False, asyncio_default_fixture_loop_scope=None, asyncio_default_test_loop_scope=function
+collecting ... collected 3 items
+
+tests/integration/test_unrun_purge_backup_window.py::test_purge_allows_chain_created_after_deletion PASSED [ 33%]
+tests/integration/test_unrun_purge_backup_window.py::test_purge_holder_blocks_even_for_newer_generation PASSED [ 66%]
+tests/integration/test_unrun_purge_backup_window.py::test_purge_blocks_on_quarantined_chain_older_than_deletion PASSED [100%]
+
+============================== warnings summary ===============================
+tests/integration/test_unrun_purge_backup_window.py::test_purge_allows_chain_created_after_deletion
+tests/integration/test_unrun_purge_backup_window.py::test_purge_allows_chain_created_after_deletion
+tests/integration/test_unrun_purge_backup_window.py::test_purge_holder_blocks_even_for_newer_generation
+tests/integration/test_unrun_purge_backup_window.py::test_purge_holder_blocks_even_for_newer_generation
+tests/integration/test_unrun_purge_backup_window.py::test_purge_holder_blocks_even_for_newer_generation
+tests/integration/test_unrun_purge_backup_window.py::test_purge_blocks_on_quarantined_chain_older_than_deletion
+tests/integration/test_unrun_purge_backup_window.py::test_purge_blocks_on_quarantined_chain_older_than_deletion
+  C:\Users\black\Desktop\WorkerSpace\DFC\dfc\services\workspace\journal_service.py:594: DeprecationWarning: DFC_JOURNAL_KEY 内联私钥已废弃：环境变量会随进程环境、镜像与命令历史外泄，请改用 DFC_JOURNAL_KEY_FILE 指向 0600（Windows 等价 ACL）的独立凭据文件（设计 §6.2）
+    key_source = credential_files.journal_key_source(
+
+-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html
+======================== 3 passed, 7 warnings in 8.16s ========================

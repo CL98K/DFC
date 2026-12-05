@@ -1,0 +1,6 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32" role="img" aria-label="数织云 DFC">
+  <rect width="32" height="32" rx="7" fill="#0f2b4a"/>
+  <path d="M8 21.5 13 10.5" stroke="#3ad0e0" stroke-width="2.4" stroke-linecap="round"/>
+  <path d="M15 21.5 20 10.5" stroke="#ffffff" stroke-width="2.4" stroke-linecap="round"/>
+  <path d="M22 21.5 27 10.5" stroke="#3ad0e0" stroke-width="2.4" stroke-linecap="round"/>
+</svg>

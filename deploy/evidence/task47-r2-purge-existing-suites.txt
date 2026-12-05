@@ -1,0 +1,38 @@
+# 命令: PYTHONPATH=. DFC_TEST_DB=dfc_test_unrun DFC_PGPW=111111 DFC_SECRET_KEY=48x PYTHONIOENCODING=utf-8 python -m pytest tests/integration/test_workspace_purge_chain.py tests/integration/test_space_purge_backup_gate.py tests/integration/test_workspace_tombstone_purge.py -v -o addopts="" -p no:cacheprovider
+# 时间: 2026-12-05 21:22:26
+============================= test session starts =============================
+platform win32 -- Python 3.13.3, pytest-9.1.1, pluggy-1.6.0 -- C:\Users\black\AppData\Local\Programs\Python\Python313\python.exe
+rootdir: C:\Users\black\Desktop\WorkerSpace\DFC
+configfile: pyproject.toml
+plugins: anyio-4.10.0, Faker-37.1.0, langsmith-0.4.59, asyncio-1.5.0, timeout-2.4.0
+asyncio: mode=Mode.STRICT, debug=False, asyncio_default_fixture_loop_scope=None, asyncio_default_test_loop_scope=function
+collecting ... collected 18 items
+
+tests/integration/test_workspace_purge_chain.py::test_purge_retention_window PASSED [  5%]
+tests/integration/test_workspace_purge_chain.py::test_purge_frozen_states PASSED [ 11%]
+tests/integration/test_workspace_purge_chain.py::test_reconcile_digest_mismatch_freezes PASSED [ 16%]
+tests/integration/test_workspace_purge_chain.py::test_journal_record_missing_keeps_tombstone PASSED [ 22%]
+tests/integration/test_workspace_purge_chain.py::test_backup_chain_not_released_blocks PASSED [ 27%]
+tests/integration/test_workspace_purge_chain.py::test_unknown_state_queryable_and_kept PASSED [ 33%]
+tests/integration/test_workspace_purge_chain.py::test_outbox_retry_idempotent PASSED [ 38%]
+tests/integration/test_space_purge_backup_gate.py::test_purge_gate_allows_when_generation_is_fresh PASSED [ 44%]
+tests/integration/test_space_purge_backup_gate.py::test_purge_gate_refuses_without_generation PASSED [ 50%]
+tests/integration/test_space_purge_backup_gate.py::test_purge_gate_refuses_expired_generation PASSED [ 55%]
+tests/integration/test_space_purge_backup_gate.py::test_purge_without_catalog_uses_mirror_evidence PASSED [ 61%]
+tests/integration/test_workspace_tombstone_purge.py::test_completed_expired_is_purged_with_audit PASSED [ 66%]
+tests/integration/test_workspace_tombstone_purge.py::test_unfinished_tombstones_are_kept PASSED [ 72%]
+tests/integration/test_workspace_tombstone_purge.py::test_retention_floor_is_ninety_days PASSED [ 77%]
+tests/integration/test_workspace_tombstone_purge.py::test_purge_is_batched PASSED [ 83%]
+tests/integration/test_workspace_tombstone_purge.py::test_retention_setting_falls_back_to_default PASSED [ 88%]
+tests/integration/test_workspace_tombstone_purge.py::test_zero_deletes_write_no_audit PASSED [ 94%]
+tests/integration/test_workspace_tombstone_purge.py::test_evidence_gaps_freeze_instead_of_purge PASSED [100%]
+
+============================== warnings summary ===============================
+tests/integration/test_workspace_purge_chain.py: 15 warnings
+tests/integration/test_space_purge_backup_gate.py: 8 warnings
+tests/integration/test_workspace_tombstone_purge.py: 12 warnings
+  C:\Users\black\Desktop\WorkerSpace\DFC\dfc\services\workspace\journal_service.py:594: DeprecationWarning: DFC_JOURNAL_KEY 内联私钥已废弃：环境变量会随进程环境、镜像与命令历史外泄，请改用 DFC_JOURNAL_KEY_FILE 指向 0600（Windows 等价 ACL）的独立凭据文件（设计 §6.2）
+    key_source = credential_files.journal_key_source(
+
+-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html
+====================== 18 passed, 35 warnings in 48.08s =======================

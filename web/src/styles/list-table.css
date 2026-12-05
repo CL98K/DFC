@@ -1,0 +1,312 @@
+/*
+  全站列表页共用口径（挂到 el-table 的 .dfc-list-table 上）：
+  · 所有单元格（含表头、数字列、固定列）一律左对齐，见文件末尾的强制覆盖；
+  · 名称这类长文本列用 min-width 吃剩余空间，宽屏下拉伸；
+  · 枚举、时间、操作列用固定 width，不换行，窄屏时整表横向滚动（.table-scroll 已有 overflow:auto）；
+  · 操作列 fixed="right" 常驻，行内按钮一律 nowrap、靠左排，避免被挤成两行；
+  · 两行结构（主标题 + 次行 mono 标识）统一行高，次行超长省略而不是折行；
+  · 数字列统一 tabular-nums，只影响字宽不影响对齐。
+*/
+.dfc-list-table .el-table__cell {
+  padding: 6px 0;
+  vertical-align: middle;
+}
+
+/*
+  表宽兜底：表格铺满容器，配合每个列表保留的那一个 min-width 长文本列，
+  把列宽之和之外的余宽全部吃掉，避免右侧出现空白带。
+*/
+.dfc-list-table .el-table {
+  width: 100%;
+}
+
+.dfc-list-table .el-table__header .el-table__cell {
+  padding: 8px 0;
+}
+
+.dfc-list-table .el-table__header .cell {
+  font-size: 12px;
+  line-height: 18px;
+  white-space: nowrap;
+}
+
+.dfc-list-table .el-table__body .el-table__row {
+  height: 40px;
+}
+
+.dfc-list-table .cell {
+  padding: 0 8px;
+  font-size: 13px;
+  line-height: 20px;
+}
+
+.dfc-list-table .cell-main {
+  min-height: 20px;
+  line-height: 20px;
+}
+
+.dfc-list-table .cell-sub {
+  margin-top: 2px;
+  line-height: 16px;
+}
+
+.dfc-list-table .ellipsis {
+  display: block;
+  min-width: 0;
+  max-width: 100%;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.dfc-list-table .nowrap {
+  white-space: nowrap;
+}
+
+.dfc-list-table .num,
+.dfc-list-table .mono.num {
+  font-variant-numeric: tabular-nums;
+}
+
+.dfc-list-table .row-actions {
+  display: flex;
+  flex-wrap: nowrap;
+  align-items: center;
+  justify-content: flex-start;
+  gap: 10px;
+  white-space: nowrap;
+}
+
+@media (max-width: 1280px) {
+  .dfc-list-table .el-table__cell {
+    padding: 5px 0;
+  }
+
+  .dfc-list-table .cell {
+    padding: 0 6px;
+  }
+}
+
+/*
+  用户口径：所有列表单元格一律左对齐。
+  el-table 的 align="right|center" 会给单元格加 .is-right/.is-center，
+  这里连表头、固定列（fixed 会复制一份表头/表体）一起压平，页面上的 align prop 可留着不影响。
+*/
+.dfc-list-table .el-table__cell .cell,
+.dfc-list-table .el-table__header-wrapper th .cell,
+.dfc-list-table .el-table__fixed .cell,
+.dfc-list-table .el-table__fixed-right .cell {
+  text-align: left !important;
+}
+
+.dfc-list-table .el-table__cell.is-right .cell,
+.dfc-list-table .el-table__cell.is-center .cell {
+  text-align: left !important;
+}
+
+/* ---------------------------------------------------------------- 操作下拉菜单配色
+   用户口径：菜单项默认主色，危险项红色（含悬停底色）。
+   全局类，dropdown 挂在 body 下，不能靠页面 scoped 样式覆盖。 */
+.el-dropdown-menu .el-dropdown-menu__item {
+  color: var(--el-color-primary);
+}
+
+.el-dropdown-menu .el-dropdown-menu__item:not(.is-disabled):hover,
+.el-dropdown-menu .el-dropdown-menu__item:not(.is-disabled):focus {
+  color: var(--el-color-primary);
+  background-color: var(--el-color-primary-light-9);
+}
+
+.el-dropdown-menu .el-dropdown-menu__item.is-danger {
+  color: var(--el-color-danger);
+}
+
+.el-dropdown-menu .el-dropdown-menu__item.is-danger:not(.is-disabled):hover,
+.el-dropdown-menu .el-dropdown-menu__item.is-danger:not(.is-disabled):focus {
+  color: var(--el-color-danger);
+  background-color: var(--el-color-danger-light-9);
+}
+
+/* ---------------------------------------------------------------- 数据预览工具条
+   行数输入与取数按钮贴工具条最右端；排序箭头贴列右缘、跟字段名同一行。 */
+.preview-toolbar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin-bottom: 10px;
+}
+
+.preview-toolbar .spacer {
+  flex: 1 1 auto;
+}
+
+.preview-toolbar .preview-limit {
+  width: 104px;
+  flex: 0 0 auto;
+}
+
+.preview-table .el-table__header-wrapper .cell,
+.preview-table .el-table__body-wrapper .cell {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 4px;
+}
+
+.preview-table .el-table__header-wrapper .cell .cell-label,
+.preview-table .el-table__body-wrapper .cell > span:first-child {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.preview-pager {
+  display: flex;
+  justify-content: flex-end;
+  align-items: center;
+  gap: 8px;
+  padding-top: 10px;
+}
+.preview-pager > .dim { white-space: nowrap; flex: 0 0 auto; }
+.preview-pager .preview-limit { width: 104px; flex: 0 0 auto; }
+
+.preview-table .el-table__header-wrapper .caret-wrapper {
+  flex: 0 0 auto;
+  margin-left: auto;
+}
+
+/* ---------------------------------------------------------------- 竖屏（<900px）
+   宽视口保留完整列布局；窄视口整表横向滚动，固定操作列不丢，
+   次要列（时间/版本等 .col-secondary）隐藏，筛选区纵向堆叠。 */
+@media (max-width: 900px) {
+  .page {
+    margin: 0;
+  }
+
+  .dfc-list-table,
+  .preview-table {
+    overflow-x: auto;
+    -webkit-overflow-scrolling: touch;
+  }
+
+  .dfc-list-table table,
+  .preview-table table {
+    min-width: 720px;
+  }
+
+  .dfc-list-table .el-table__body-wrapper .el-scrollbar__wrap,
+  .preview-table .el-table__body-wrapper .el-scrollbar__wrap {
+    overflow-x: auto;
+  }
+
+  /* 窄屏不隐藏列（display:none 会把固定操作列宽度压塌），
+     整表横向滚动，次要列随滚动查看，操作列 sticky 常驻。 */
+
+  .filters {
+    flex-wrap: wrap;
+  }
+
+  .filters > * {
+    max-width: 100%;
+  }
+
+  .filters .el-input,
+  .filters .el-select,
+  .filters .el-date-editor {
+    width: 100% !important;
+    min-width: 0 !important;
+  }
+
+  .el-dialog {
+    width: 94vw !important;
+    max-width: 94vw;
+  }
+
+  .el-drawer {
+    width: 96vw !important;
+  }
+}
+
+/* ── 窄屏卡片列表（<900px）：不横向滚动，全部字段在卡片内 ── */
+.dfc-card-list {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.dfc-card {
+  border: 1px solid var(--el-border-color-light);
+  border-radius: 10px;
+  background: var(--el-bg-color);
+  padding: 12px;
+}
+.dfc-card-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 8px;
+}
+.dfc-card-title {
+  min-width: 0;
+  font-size: 14px;
+  font-weight: 600;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.dfc-card-fields {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 6px 12px;
+  margin: 0 0 10px;
+}
+.dfc-card-fields > div {
+  min-width: 0;
+}
+.dfc-card-fields dt {
+  margin: 0 0 2px;
+  font-size: 12px;
+  color: var(--el-text-color-secondary);
+}
+.dfc-card-fields dd {
+  margin: 0;
+  font-size: 13px;
+  color: var(--el-text-color-primary);
+  overflow-wrap: anywhere;
+}
+.dfc-card-fields dd.mono {
+  font-family: var(--dfc-mono, ui-monospace, SFMono-Regular, Menlo, monospace);
+}
+.dfc-card-full {
+  grid-column: 1 / -1;
+}
+.dfc-card-actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 12px;
+  border-top: 1px solid var(--el-border-color-lighter);
+  padding-top: 8px;
+}
+.dfc-card-empty {
+  padding: 24px 8px;
+  text-align: center;
+  color: var(--el-text-color-secondary);
+  font-size: 13px;
+}
+
+/* 行内操作：未写 type 的 link 按钮统一主色（普通操作蓝，危险项用 type="danger"） */
+.row-actions .el-button.is-link { color: var(--el-color-primary); }
+.row-actions .el-button.is-link:hover,
+.row-actions .el-button.is-link:focus { color: var(--el-color-primary-light-3); }
+.row-actions .el-button.is-link.is-disabled { color: var(--el-button-disabled-text-color, #a8abb2); }
+/* 列间距统一：表头不换行，单元格左右内边距在 1440/1920/1280 下一致 */
+.dfc-list-table .el-table__header-wrapper th .cell { white-space: nowrap; }
+.dfc-list-table .el-table__header-wrapper th .cell,
+.dfc-list-table .el-table__body td .cell { padding-left: 12px; padding-right: 12px; }
+
+/* 危险项优先于上一条主色规则（删除/重置/卸载/下线保持红） */
+.row-actions .el-button.is-link.el-button--danger { color: var(--el-color-danger); }
+.row-actions .el-button.is-link.el-button--danger:hover,
+.row-actions .el-button.is-link.el-button--danger:focus { color: var(--el-color-danger-light-3); }
+.row-actions .el-button.is-link.el-button--danger.is-disabled { color: var(--el-button-disabled-text-color, #a8abb2); }

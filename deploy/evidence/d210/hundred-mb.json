@@ -1,0 +1,13 @@
+{
+  "rows": 1420912,
+  "payload_bytes": 107573492,
+  "sha256": "1af90ce9f2c5b2f46a7581c61183d94c257e8e16425d625c2a10ba0935e55ff9",
+  "materialize_s": 27.576,
+  "artifact_bytes": 167229630,
+  "index_bytes": 22734592,
+  "index_walk_s": 0.398,
+  "sample_rows": 70,
+  "sample_sha256": "8c25636dbb54189e8e50ecf27746668ab0db3de74fc82958ec09765a0c6e5d3d",
+  "stream_s": 38.269,
+  "total_s": 66.244
+}

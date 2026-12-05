@@ -1,0 +1,15 @@
+# DFC §3.7 36 故障注入证据：launcher 故障（进程守护失效）
+# 模板：真机执行后逐项填写；未执行时结论保持 UNRUN。
+
+时间:
+版本:
+环境:
+命令:            # python deploy/scripts/fault_inject.py launcher-fault --execute --confirm --evidence-out ...
+观测:
+  - 注入前: launcher PID、计划任务/服务状态（DFC Node Boot / dfc-node.service）
+  - 注入: 终止 launcher 后 RestartOnFailure 行为（每 1 分钟最多 3 次）
+  - 超限: 超过重启上限后任务状态、是否留下「已停止但未告警」的静默失败
+  - 恢复: 手工 start 的命令与结果；子进程是否重新拉起
+  - 控制面: 该窗口是否出现了正确的 node.offline / 恢复事件
+结论: UNRUN
+未通过项:

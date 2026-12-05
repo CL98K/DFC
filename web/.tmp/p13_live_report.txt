@@ -1,0 +1,13 @@
+== alerts ==
+rows=20
+empty_text=[]
+reqs=["http://127.0.0.1:8899/alerts", "http://127.0.0.1:8899/api/v1/alerts?page=1&size=200"]
+== nodes ==
+rows=3
+  kw 安装目录 = False
+  kw SSH 端口 = False
+  kw 硬件采样 = False
+  kw 心跳超时 = True
+  kw 接入指引 = False
+headers=["节点", "地址", "状态", "预留 / 配额", "可用槽位", "平台", "心跳", "操作"]
+console_errors=0

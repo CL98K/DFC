@@ -1,0 +1,41 @@
+# DFC 节点控制 systemd 单元模板 —— **未在任何真实环境验证**（模板，按部署机实际路径/账号校正后再用）。
+# 安装：sudo cp deploy/systemd/dfc-node.service /etc/systemd/system/ && sudo systemctl daemon-reload
+# 前置：已建 dfc 系统用户与组；/etc/dfc/dfc-node.env 存在且为 600 root:dfc；venv 已装 psycopg[binary]。
+# 单实例：node 持 `node` 角色的生命周期 OS 锁，重复进程会被拒绝。
+# 与 dfc-monitor.service 二选一：用 monitor 管这一控制时不要 enable 本单元。
+# 节点侧执行器另有自己的部署形态（见 docs/design/部署与运维.md §9）；本单元只跑服务主机这一侧的 node 控制。
+
+[Unit]
+Description=DFC 节点控制 (node agent)
+Documentation=file:/opt/dfc/deploy/README.md
+After=network-online.target postgresql.service
+Wants=network-online.target
+Requires=postgresql.service
+
+[Service]
+Type=simple
+User=dfc
+Group=dfc
+WorkingDirectory=/opt/dfc
+# 全部 DFC_* 变量来源；该文件含真实口令/密钥，必须 600 root:dfc，禁止入库
+EnvironmentFile=/etc/dfc/dfc-node.env
+# 必填：DFC_NODE_ID（显式节点身份）；启用 --execute-os-operations 时另需 DFC_KNOWN_HOSTS。
+# 上传专用暂存：DFC_NODE_UPLOAD_STAGING_DIR=/var/lib/dfc/upload-staging
+# 与预算：DFC_NODE_UPLOAD_MAX_STAGING_BYTES=<bytes>；缺失/不可写/空间不足时 dfc-node 拒绝启动。
+Environment=PYTHONUNBUFFERED=1
+# 入口：python -m dfc.cli.node_agent（扫描间隔取 coordinator 的默认值，用 --interval 覆盖）
+ExecStart=/opt/dfc/.venv/bin/python -m dfc.cli.node_agent
+Restart=on-failure
+RestartSec=5
+TimeoutStopSec=30
+KillSignal=SIGTERM
+# 加固
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=/opt/dfc/logs /opt/dfc/data
+LimitNOFILE=65535
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,15 @@
+# DFC §3.7 36 故障注入证据：崩溃循环
+# 模板：真机执行后逐项填写；未执行时结论保持 UNRUN。
+
+时间:
+版本:
+环境:
+命令:            # python deploy/scripts/fault_inject.py crash-loop --loops 3 --execute --confirm
+观测:
+  - 注入: 连续 KILL 次数、间隔、每次重启耗时
+  - 节流: RestartOnFailure / RestartSec 是否生效，是否进入退避或放弃
+  - 事件: 是否每轮都落一条 node.offline（应为一段失联一条，或按跃迁计）
+  - 资源: 端口抢占、锁文件、日志暴涨、磁盘
+  - 恢复: 停止注入后单次稳定启动；readiness 200 且告警收口
+结论: UNRUN
+未通过项:

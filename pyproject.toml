@@ -1,0 +1,57 @@
+[project]
+name = "dfc"
+version = "0.1.0"
+description = "数织云 DFC — 政企低代码数据加工融合平台"
+requires-python = ">=3.11"
+dependencies = [
+    "tornado>=6.4",
+    "cryptography>=42",
+    # 运行块唯一编码（架构 §1338：MessagePack-only，不再有 pickle/JSON 回落）。
+    "msgpack>=1.0",
+    # 节点受控远程维护（契约 §9.13.1）：Linux 走 AsyncSSH、Windows 走 WinRM HTTPS。
+    "asyncssh>=2.20",
+    "pywinrm>=0.5",
+]
+
+[project.optional-dependencies]
+# 数据源驱动按需装：启动时 import 已装的驱动，没装的行在界面标「未安装驱动」。
+mysql = ["pymysql>=1.1"]
+postgresql = ["psycopg[binary]>=3.1"]
+sqlserver = ["python-tds>=1.15"]
+oracle = ["oracledb>=2.4"]
+dameng = ["dmPython>=2.6"]
+kingbase = ["ksycopg2>=2.9"]
+hive = ["pyhive[hive]>=0.7", "thrift>=0.16", "thrift-sasl>=0.4"]
+hive-jdbc = ["jaydebeapi>=1.2", "JPype1>=1.5"]
+clickhouse = ["clickhouse-connect>=0.8"]
+s3 = ["boto3>=1.34"]
+files = ["pyarrow>=17", "openpyxl>=3.1"]
+test = ["pytest>=8", "pytest-asyncio>=0.23"]
+
+[project.scripts]
+dfc-api = "dfc.cli.api:main"
+dfc-worker = "dfc.cli.worker:main"
+dfc-sched = "dfc.cli.scheduler:main"
+dfc-resource = "dfc.cli.resource:main"
+dfc-node = "dfc.cli.node_agent:main"
+dfc-backup = "dfc.cli.backup:main"
+dfc-report = "dfc.cli.reporter:main"
+dfc-local-worker = "dfc.cli.local_worker:main"
+dfc-servicectl = "dfc.cli.servicectl:main"
+
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[tool.setuptools.packages.find]
+include = ["dfc*"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+# 测试辅助模块（tests/support.py）需要能按顶层模块导入
+pythonpath = ["tests"]
+addopts = "-q"
+filterwarnings = [
+    # 第三方库（psycopg_pool / tornado）在 3.13 上的弃用提示与本项目无关
+    "ignore::DeprecationWarning:psycopg_pool.*",
+]

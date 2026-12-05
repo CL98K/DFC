@@ -1,0 +1,53 @@
+# DFC 节点上报单元 systemd 模板 —— **未在任何真实环境验证**（模板，按节点机实际路径/账号校正后再用）。
+# 装在哪：**每台 NODE 上**（不是服务主机）；负责把本机容量与组件状态周期上报给控制面。
+# 安装：sudo cp deploy/systemd/dfc-report.service /etc/systemd/system/ && sudo systemctl daemon-reload
+# 前置：
+#   * 控制面里已登记该节点（界面「节点管理 → 新增节点」），并在「接入指引」里签发过一次令牌；
+#   * 令牌写入 /etc/dfc/node.token，权限 600 root:dfc（**不进命令行、不进仓库、不进日志**）；
+#   * /etc/dfc/dfc-report.env 至少包含 DFC_REPORT_API_URL 与 DFC_REPORT_NODE_ID，权限 600 root:dfc。
+#
+# 诚实边界：
+#   * 本单元只做「上报」。节点上线还要求控制面的心跳等设置已配置好（设置不全时控制面会拒绝上线，
+#     节点会一直停在「待接入」，日志里能看到拒绝原因）。
+#   * worker（dfc-worker）与本单元是两个进程：worker 跑计划，本单元报状态。
+#   * 没有上报就没有在线：控制面只在收到合格报告后才把节点从「待接入」推进到「在线」。
+
+[Unit]
+Description=DFC Node Reporter (数织云 节点状态上报)
+Documentation=file:/opt/dfc/deploy/README.md
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=dfc
+Group=dfc
+WorkingDirectory=/opt/dfc
+EnvironmentFile=/etc/dfc/dfc-report.env
+Environment=PYTHONUNBUFFERED=1
+# 上报周期：由内置默认值（60 秒，`部署与运维.md:85` 的「既有 60 秒采样轮次」）决定；
+# 需要改就在 `/etc/dfc/dfc-report.env` 里设 `DFC_REPORT_INTERVAL=<秒>`。
+# **不要**在这里写死 `--interval`：写死会让控制面的设置/文档口径与实机周期各说一套
+# （旧模板此处写死 30，与设计的 60 不一致，已移除）。
+# 令牌从受限文件读，避免出现在 argv 与 systemd 单元里
+ExecStart=/opt/dfc/.venv/bin/python -m dfc.cli.reporter \
+    --api-url ${DFC_REPORT_API_URL} \
+    --node-id ${DFC_REPORT_NODE_ID} \
+    --token-file /etc/dfc/node.token
+# 网络抖动由进程内重试兜住；退出说明是凭据/节点问题或进程自身异常，重起有意义但要留日志
+Restart=on-failure
+RestartSec=30
+# 退出码 2 表示令牌无效/节点不存在/已被撤销——重起只会更快地把同一份凭据再撞一次，交给人工处理
+RestartPreventExitStatus=2
+TimeoutStopSec=30
+KillSignal=SIGTERM
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+# 令牌只读；日志目录可写
+ReadOnlyPaths=/etc/dfc/node.token
+ReadWritePaths=/opt/dfc/logs
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,17 @@
+time=2026-12-03 12:11:18
+readiness_http=200
+ready=True
+blocked_reasons=[]
+check[postgresql] ok=True state=ok
+check[schema] ok=True state=ok
+check[bus_backend] ok=True state=unknown
+check[keyring] ok=True state=ok
+role[sched] state=active
+role[resource] state=active
+role[node] state=active
+worker_isolation={"state": "unknown", "detail": "worker 运行在 NODE 主机、由节点 OS/servicectl 监管，控制面不观测其进程"}
+service[dfc-api] liveness=alive readiness=ready stale=False
+service[dfc-scheduler] liveness=alive readiness=ready stale=False
+service[dfc-resource] liveness=alive readiness=ready stale=False
+service[dfc-node] liveness=alive readiness=ready stale=False
+service[dfc-monitor] liveness=alive readiness=ready stale=False

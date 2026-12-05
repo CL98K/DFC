@@ -1,0 +1,224 @@
+  <div class="page ov">
+    <ErrorAlert v-if="error" :error="error" retryable class="mb12" @retry="load" />
+
+    <el-alert
+      v-if="degraded"
+      class="mb12"
+      type="warning"
+      :closable="false"
+      show-icon
+      :title="hint || '实时推送已断开，正在使用降级刷新'"
+    />
+
+    <!--
+      首屏 hero：与登录页同一套深色渐变语汇，让「进入系统」不是掉进一张表格。
+      纯展示层，数据全部来自 `GET /overview`，缺失一律「—」，不把 null 画成 0。
+    -->
+    <section class="hero">
+      <div class="hero-grid" aria-hidden="true"></div>
+      <div class="hero-glow" aria-hidden="true"></div>
+      <div class="hero-left">
+        <div class="hero-eyebrow">
+          <span class="pulse"></span>
+          <span v-if="stat.running_executions === null">引擎状态未知</span>
+          <span v-else>
+            <span class="num">{{ fmtInt(stat.running_executions) }}</span> 个执行运行中
+          </span>
+          <span class="eyebrow-sep"></span>
+          <span>
+            <span class="num">{{ fmtInt(nodes.online) }}</span> / <span class="num">{{ fmtInt(nodes.total) }}</span> 节点在线
+          </span>
+        </div>
+        <h1 class="hero-title">把数据织成可用的事实</h1>
+        <p class="hero-desc">接入数据源、融合建模、编排流程，回到这里看它跑得怎么样。</p>
+        <div class="hero-actions">
+          <router-link class="hbtn primary" to="/flows">编排流程</router-link>
+          <router-link class="hbtn" to="/datasources">接入数据源</router-link>
+          <button class="hbtn ghost" type="button" :disabled="loading" @click="load">刷新数据</button>
+        </div>
+      </div>
+
+      <div class="hero-tiles">
+        <router-link class="htile" to="/models">
+          <div class="htile-label">融合模型</div>
+          <div class="htile-value num">{{ fmtInt(stat.models) }}</div>
+          <div class="htile-foot">已发布 {{ fmtInt(published.models) }}</div>
+        </router-link>
+        <router-link class="htile" to="/flows">
+          <div class="htile-label">流程</div>
+          <div class="htile-value num">{{ fmtInt(stat.flows) }}</div>
+          <div class="htile-foot">已发布 {{ fmtInt(published.flows) }}</div>
+        </router-link>
+        <router-link class="htile" :to="{ path: '/executions', query: { status: 'running' } }">
+          <div class="htile-label">今日执行</div>
+          <div class="htile-value num">{{ fmtInt(executionsToday.total) }}</div>
+          <div class="htile-foot">
+            <span class="ok-text">{{ fmtInt(executionsToday.succeeded) }}</span> 成功 ·
+            <span :class="{ 'warn-text': Number(executionsToday.failed) > 0 }">{{ fmtInt(executionsToday.failed) }}</span> 失败
+          </div>
+        </router-link>
+        <router-link class="htile" :class="{ alerting: Number(alerts.open) > 0 }" to="/alerts">
+          <div class="htile-label">待处理告警</div>
+          <div class="htile-value num">{{ fmtInt(alerts.open) }}</div>
+          <div class="htile-foot">
+            <span v-if="Number(alerts.critical) > 0" class="warn-text">严重 {{ fmtInt(alerts.critical) }}</span>
+            <span v-else>已处理 {{ fmtInt(alerts.acked) }}</span>
+          </div>
+        </router-link>
+      </div>
+    </section>
+
+    <!-- 次级指标：一行内联，不抢 hero 的注意力 -->
+    <div class="kpi-strip">
+      <router-link class="kpi" to="/datasources">
+        <span class="kpi-icon"><el-icon><Coin /></el-icon></span>
+        <span class="kpi-text">
+          <span class="kpi-label">数据源</span>
+          <span class="kpi-value num">{{ fmtInt(stat.datasources) }}</span>
+        </span>
+        <span v-if="stat.datasources_error" class="kpi-flag">连接异常</span>
+      </router-link>
+      <router-link class="kpi" to="/nodes">
+        <span class="kpi-icon ok"><el-icon><Cpu /></el-icon></span>
+        <span class="kpi-text">
+          <span class="kpi-label">在线节点</span>
+          <span class="kpi-value num">{{ fmtInt(stat.nodes_online) }}<small>/{{ fmtInt(stat.nodes_total) }}</small></span>
+        </span>
+        <span v-if="Number(nodes.lost) > 0" class="kpi-flag warn">失联 {{ fmtInt(nodes.lost) }}</span>
+      </router-link>
+      <router-link class="kpi" to="/executions">
+        <span class="kpi-icon"><el-icon><DataLine /></el-icon></span>
+        <span class="kpi-text">
+          <span class="kpi-label">处理数据</span>
+          <span class="kpi-value num">{{ fmtInt(stat.today_rows) }}<small>行</small></span>
+        </span>
+      </router-link>
+      <div class="kpi kpi-static">
+        <span class="kpi-icon"><el-icon><Calendar /></el-icon></span>
+        <span class="kpi-text">
+          <span class="kpi-label">下次调度</span>
+          <span class="kpi-value kpi-flow">{{ schedule_next.flow || '未启用' }}</span>
+        </span>
+        <span v-if="schedule_next.next_run" class="kpi-flag plain">{{ shortTime(schedule_next.next_run) }}</span>
+      </div>
+    </div>
+
+    <div class="overview-grid grid-2-1">
+      <div class="card" v-loading="loading">
+        <div class="card-head">
+          <div class="card-title">最近执行 <span class="card-sub">最新 4 条</span></div>
+          <router-link class="link small" to="/executions">全部执行</router-link>
+        </div>
+        <div class="card-body flush">
+          <ul class="feed">
+            <li v-for="row in recent" :key="row.id" class="feed-item">
+              <span
+                class="feed-dot"
+                :class="row.status === 'failed' ? 'bad' : row.status === 'running' ? 'live' : row.status === 'succeeded' ? 'ok' : 'idle'"
+              ></span>
+              <div class="feed-main">
+                <div class="feed-top">
+                  <router-link class="feed-flow" :to="`/executions/${encodeURIComponent(row.id)}`">
+                    {{ row.flow || '未命名流程' }}
+                  </router-link>
+                  <span
+                    class="pill"
+                    :class="row.status === 'failed' ? 'danger' : row.status === 'running' ? 'info' : row.status === 'succeeded' ? 'ok' : 'muted'"
+                  >{{ statusText(row.status) }}</span>
+                  <span class="feed-time">{{ shortTime(row.started_at) || '—' }}</span>
+                </div>
+                <div class="feed-sub">
+                  <span class="mono">{{ row.id || '—' }}</span>
+                  <span>触发 {{ row.trigger || '—' }}</span>
+                  <span><span class="num">{{ fmtInt(row.rows_total) }}</span> 行</span>
+                  <span>{{ fmtMs(row.elapsed_ms) }}</span>
+                </div>
+                <div class="feed-bar">
+                  <i
+                    :class="{ bad: row.status === 'failed' }"
+                    :style="{ width: (percentOf(row.blocks_done, row.blocks_total) ?? 0) + '%' }"
+                  ></i>
+                </div>
+              </div>
+            </li>
+            <li v-if="!recent.length" class="feed-empty">还没有执行记录。发布一条流程后在这里看它跑。</li>
+          </ul>
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="card-head">
+          <div class="card-title">告警</div>
+          <router-link class="link small" to="/alerts">告警中心</router-link>
+        </div>
+        <div class="card-body">
+          <div class="alert-hero">
+            <div class="alert-num num" :class="{ bad: Number(alerts.open) > 0 }">{{ fmtInt(alerts.open) }}</div>
+            <div class="alert-cap">{{ Number(alerts.open) > 0 ? '条待处理，需要有人看一眼' : '全部已处理，保持住' }}</div>
+          </div>
+
+          <div class="sev-bar" v-if="Number(alerts.open) > 0 || Number(alerts.acked) > 0">
+            <i class="critical" :style="{ flexGrow: Number(alerts.critical) || 0 }"></i>
+            <i class="warning" :style="{ flexGrow: Number(alerts.warning) || 0 }"></i>
+            <i class="info" :style="{ flexGrow: Number(alerts.info) || 0 }"></i>
+          </div>
+
+          <ul class="sev">
+            <li><span class="sev-dot critical"></span><span class="sev-k">严重</span><span class="num">{{ fmtInt(alerts.critical) }}</span></li>
+            <li><span class="sev-dot warning"></span><span class="sev-k">警告</span><span class="num">{{ fmtInt(alerts.warning) }}</span></li>
+            <li><span class="sev-dot info"></span><span class="sev-k">提示</span><span class="num">{{ fmtInt(alerts.info) }}</span></li>
+            <li><span class="sev-dot done"></span><span class="sev-k">已处理</span><span class="num">{{ fmtInt(alerts.acked) }}</span></li>
+          </ul>
+          <div class="dim tiny mt12">与告警中心同源，数字随实时推送同步。</div>
+        </div>
+      </div>
+    </div>
+
+    <!-- 处理数据（按小时）：柱状纯 CSS，无图表库依赖 -->
+    <div class="card" v-loading="loading">
+      <div class="card-head">
+        <div class="card-title">{{ hourlyTitle }}</div>
+        <div class="tag-line">
+          <span class="dim small">按执行开始时间统计</span>
+          <el-date-picker
+            :model-value="shownDate"
+            type="date"
+            size="small"
+            placeholder="选择日期"
+            value-format="YYYY-MM-DD"
+            :clearable="true"
+            :disabled-date="isFutureDate"
+            class="date-pick"
+            @update:model-value="onPickDate"
+          />
+        </div>
+      </div>
+      <div class="card-body">
+        <template v-if="hourly.ok">
+          <div class="chart-box">
+            <div class="hourly-chart">
+              <div v-for="b in hourly.buckets" :key="b.hour" class="hourly-col">
+                <div class="hourly-bar" :title="barTitle(b)">
+                  <div class="hourly-fill" :class="barClass(b)" :style="{ height: barPct(b) + '%' }"></div>
+                </div>
+                <div class="hourly-x mono">
+                  <span v-if="b.hour % 3 === 0">{{ pad2(b.hour) }}</span>
+                </div>
+              </div>
+            </div>
+          </div>
+          <div class="chart-meta dim small">
+            峰值 <span class="num">{{ fmtInt(hourly.max) }}</span> 行 / 小时 · 柱顶悬停看当小时明细
+          </div>
+        </template>
+        <div v-else class="empty-box chart-empty">
+          <div class="empty-title">暂无小时统计</div>
+          <div class="empty-desc">
+            所选日期没有处理数据，或服务端未返回小时粒度数据。换一天或稍后刷新。
+          </div>
+          <div class="empty-actions">
+            <el-button size="small" @click="load">重新加载</el-button>
+          </div>
+        </div>
+      </div>
+    </div>

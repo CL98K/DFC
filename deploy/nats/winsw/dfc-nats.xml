@@ -1,0 +1,59 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  DFC NATS Server 的 WinSW 服务配置（模板，**未在真实 Windows 主机以服务形式验证**）。
+
+  背景（本次实测到的边界）：nats-server 自身没有原生 Windows 服务安装命令。它的 -sl 信号参数在
+  Windows 上走的是「打开一个同名 Windows 服务并投递服务控制码」的路径（上游 server/signal_windows.go：
+  mgr.OpenService + svc.Stop），对普通前台进程只会返回 "nats-server: Access is denied."。
+  因此本文件不填 stoparguments，留给使用者按自己的包装方式补；WinSW 默认停止语义是
+  先发 Ctrl+C、等 stoptimeout、仍未退出才 TerminateProcess（这一步本次未实测）。
+
+  用法（需要 WinSW 3.x 或 2.12 及以上版本的 WinSW-x64.exe）：
+    1. 把本文件复制为 C:\ProgramData\dfc\winsw\dfc-nats.xml
+    2. 把 WinSW-x64.exe 复制为 C:\ProgramData\dfc\winsw\dfc-nats.exe（文件名须与 xml 同名同目录）
+    3. 管理员 PowerShell：
+         C:\ProgramData\dfc\winsw\dfc-nats.exe install
+         C:\ProgramData\dfc\winsw\dfc-nats.exe start
+         C:\ProgramData\dfc\winsw\dfc-nats.exe status
+       停止 / 卸载：dfc-nats.exe stop / dfc-nats.exe uninstall
+
+  前置：已运行 deploy\nats\install.ps1，把 nats-server.exe 与 nats.conf 装到 C:\ProgramData\dfc\nats。
+-->
+<service>
+  <id>dfc-nats</id>
+  <name>DFC NATS Server</name>
+  <description>DFC NATS Server (数织云 Data Fabric Cloud 消息总线，JetStream 单机模式)</description>
+
+  <!-- 前台进程就是 nats-server.exe 本身；不要加 nats-server 的 syslog 开关 s（Windows 上它写事件日志，日志已由 WinSW 接管） -->
+  <executable>C:\ProgramData\dfc\nats\nats-server.exe</executable>
+  <arguments>-c C:\ProgramData\dfc\nats\nats.conf</arguments>
+  <workingdirectory>C:\ProgramData\dfc\nats</workingdirectory>
+
+  <!--
+    优雅停止：本版未找到经实测可行的停止口径，故留空（WinSW 退回 Ctrl+C → stoptimeout → 强杀）。
+    若你验证出可用方案，改成下面这样，并且必须同时把 <arguments> 换成 <startarguments>：
+      <startarguments>-c C:\ProgramData\dfc\nats\nats.conf</startarguments>
+      <stopexecutable>C:\ProgramData\dfc\nats\nats-server.exe</stopexecutable>
+      <stoparguments>-sl quit</stoparguments>
+  -->
+
+  <logpath>C:\ProgramData\dfc\nats\logs</logpath>
+  <log mode="roll"/>
+  <stoptimeout>40sec</stoptimeout>
+  <onfailure action="restart" delay="5 sec"/>
+  <onfailure action="restart" delay="10 sec"/>
+  <onfailure action="restart"/>
+  <startmode>Automatic</startmode>
+
+  <!--
+    默认以 LocalSystem 运行。若要改用专用低权账号（设计文档 §4 要求 Windows 用等价 ACL），
+    取消下面注释，并把 C:\ProgramData\dfc 与 C:\ProgramData\dfc\nats 的权限授给该账号；
+    该账号还需「作为服务登录」权限（secpol.msc → 本地策略 → 用户权利分配）。
+
+    <serviceaccount>
+      <domain>.</domain>
+      <user>dfc</user>
+      <password>CHANGE_ME</password>
+    </serviceaccount>
+  -->
+</service>

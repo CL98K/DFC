@@ -1,0 +1,65 @@
+# 命令: PYTHONPATH=. DFC_TEST_DB=dfc_test_unrun DFC_PGPW=111111 DFC_SECRET_KEY=48x PYTHONIOENCODING=utf-8 python -m pytest tests/unit/test_alert_targets.py tests/unit/test_platform_health_four_targets.py tests/integration/test_alerts_api.py tests/integration/test_alerts_auth_shape.py -o addopts="" -v -p no:cacheprovider
+# 时间: 2026-12-05 21:44:58
+============================= test session starts =============================
+platform win32 -- Python 3.13.3, pytest-9.1.1, pluggy-1.6.0 -- C:\Users\black\AppData\Local\Programs\Python\Python313\python.exe
+rootdir: C:\Users\black\Desktop\WorkerSpace\DFC
+configfile: pyproject.toml
+plugins: anyio-4.10.0, Faker-37.1.0, langsmith-0.4.59, asyncio-1.5.0, timeout-2.4.0
+asyncio: mode=Mode.STRICT, debug=False, asyncio_default_fixture_loop_scope=None, asyncio_default_test_loop_scope=function
+collecting ... collected 53 items
+
+tests/unit/test_alert_targets.py::test_kind_and_reason_code_sets_are_closed PASSED [  1%]
+tests/unit/test_alert_targets.py::test_validate_result_rejects_tampering PASSED [  3%]
+tests/unit/test_alert_targets.py::test_identity_happy_path PASSED        [  5%]
+tests/unit/test_alert_targets.py::test_identity_revoked_all_is_degraded PASSED [  7%]
+tests/unit/test_alert_targets.py::test_identity_missing_row_is_unknown_not_healthy PASSED [  9%]
+tests/unit/test_alert_targets.py::test_identity_missing_or_wrong_typed_field_is_unknown PASSED [ 11%]
+tests/unit/test_alert_targets.py::test_identity_source_failure_modes PASSED [ 13%]
+tests/unit/test_alert_targets.py::test_identity_requires_node_id PASSED  [ 15%]
+tests/unit/test_alert_targets.py::test_backup_chain_happy_path_and_retention_evidence PASSED [ 16%]
+tests/unit/test_alert_targets.py::test_backup_chain_rpo_boundary[899-healthy-healthy] PASSED [ 18%]
+tests/unit/test_alert_targets.py::test_backup_chain_rpo_boundary[900-healthy-healthy] PASSED [ 20%]
+tests/unit/test_alert_targets.py::test_backup_chain_rpo_boundary[901-degraded-backup_rpo_exceeded] PASSED [ 22%]
+tests/unit/test_alert_targets.py::test_backup_missing_is_unknown_not_chain_lost PASSED [ 24%]
+tests/unit/test_alert_targets.py::test_backup_stale_without_age_still_marks_rpo_breach PASSED [ 26%]
+tests/unit/test_alert_targets.py::test_backup_ok_without_age_uses_authoritative_state PASSED [ 28%]
+tests/unit/test_alert_targets.py::test_backup_malformed_never_healthy PASSED [ 30%]
+tests/unit/test_alert_targets.py::test_broker_without_trusted_source_is_unknown PASSED [ 32%]
+tests/unit/test_alert_targets.py::test_broker_metering_and_budget_boundary PASSED [ 33%]
+tests/unit/test_alert_targets.py::test_host_budget_happy_path PASSED     [ 35%]
+tests/unit/test_alert_targets.py::test_host_budget_full_and_over_boundary PASSED [ 37%]
+tests/unit/test_alert_targets.py::test_host_budget_missing_metering_is_unknown_not_zero PASSED [ 39%]
+tests/unit/test_alert_targets.py::test_host_budget_unregistered_node_is_unknown PASSED [ 41%]
+tests/unit/test_alert_targets.py::test_sampler_fresh_and_boundaries PASSED [ 43%]
+tests/unit/test_alert_targets.py::test_sampler_failure_threshold_boundary PASSED [ 45%]
+tests/unit/test_alert_targets.py::test_sampler_without_anchor_is_unknown_and_reader_failure PASSED [ 47%]
+tests/unit/test_alert_targets.py::test_snapshot_covers_all_five_kinds PASSED [ 49%]
+tests/unit/test_alert_targets.py::test_snapshot_without_facts_is_never_healthy PASSED [ 50%]
+tests/unit/test_alert_targets.py::test_monitor_evaluates_with_probe_and_records_snapshot PASSED [ 52%]
+tests/unit/test_alert_targets.py::test_monitor_missing_identity_field_does_not_raise_or_fault PASSED [ 54%]
+tests/unit/test_alert_targets.py::test_monitor_reader_failure_marks_source_unreadable PASSED [ 56%]
+tests/unit/test_alert_targets.py::test_monitor_report_before_any_sample_has_unknown_shape PASSED [ 58%]
+tests/unit/test_alert_targets.py::test_alert_target_kinds_match_alerts_platform_contract PASSED [ 60%]
+tests/unit/test_alert_targets.py::test_alert_target_rules_are_registered_or_empty PASSED [ 62%]
+tests/unit/test_alert_targets.py::test_real_pg_probes_use_real_facts PASSED [ 64%]
+tests/unit/test_platform_health_four_targets.py::test_new_rules_declared_in_python_and_sql PASSED [ 66%]
+tests/unit/test_platform_health_four_targets.py::test_targets_match_sql_whitelist_shape PASSED [ 67%]
+tests/unit/test_platform_health_four_targets.py::test_each_new_target_registers_idempotently[identity-identity_invalid-identity] PASSED [ 69%]
+tests/unit/test_platform_health_four_targets.py::test_each_new_target_registers_idempotently[backup_chain-backup_chain_invalid-backup] PASSED [ 71%]
+tests/unit/test_platform_health_four_targets.py::test_each_new_target_registers_idempotently[host_budget-host_budget_exceeded-budget] PASSED [ 73%]
+tests/unit/test_platform_health_four_targets.py::test_each_new_target_registers_idempotently[sampler-sampler_unobserved-sampler] PASSED [ 75%]
+tests/unit/test_platform_health_four_targets.py::test_identity_fault_then_recovers_on_two_fresh_positives PASSED [ 77%]
+tests/unit/test_platform_health_four_targets.py::test_backup_chain_fault_then_recovers PASSED [ 79%]
+tests/unit/test_platform_health_four_targets.py::test_host_budget_needs_three_exceeds_then_recovers PASSED [ 81%]
+tests/unit/test_platform_health_four_targets.py::test_host_budget_hard_limit_is_immediate_critical PASSED [ 83%]
+tests/unit/test_platform_health_four_targets.py::test_sampler_channel_stale_then_two_fresh_successes_recover PASSED [ 84%]
+tests/unit/test_platform_health_four_targets.py::test_budget_without_measurement_is_unknown_not_alive PASSED [ 86%]
+tests/unit/test_platform_health_four_targets.py::test_backup_missing_is_never_reported_as_chain_invalid_or_healthy PASSED [ 88%]
+tests/unit/test_platform_health_four_targets.py::test_failed_facts_sample_marks_known_targets_unknown_only PASSED [ 90%]
+tests/unit/test_platform_health_four_targets.py::test_unknown_rules_use_observation_unknown_condition PASSED [ 92%]
+tests/integration/test_alerts_api.py::test_alert_read_permission_covers_both_halves PASSED [ 94%]
+tests/integration/test_alerts_api.py::test_node_offline_alert_is_listed_as_a_node_domain PASSED [ 96%]
+tests/integration/test_alerts_auth_shape.py::test_auditor_denied_with_contract_shaped_data PASSED [ 98%]
+tests/integration/test_alerts_auth_shape.py::test_alert_module_holder_reads_platform_and_member_reads_business PASSED [100%]
+
+============================= 53 passed in 12.50s =============================

@@ -1,0 +1,15 @@
+# DFC §3.7 36 故障注入证据：单实例 KILL
+# 模板：真机执行后逐项填写；未执行时结论保持 UNRUN，不得预填 PASS。
+
+时间:            # YYYY-MM-DD HH:MM:SS+08:00
+版本:            # dfc_version / commit / 镜像或安装包哈希
+环境:            # OS、节点 id、安装目录、服务前缀、控制面地址
+命令:            # python deploy/scripts/fault_inject.py kill-single --pid <PID> --execute --confirm --evidence-out ...
+观测:
+  - 注入前: node 进程 PID、boot_id、最后心跳时间
+  - 注入: taskkill /PID <PID> /F 或 kill -9 <PID> 的退出码与时间
+  - 重启: servicectl/launcher 重启耗时（目标 ≤60s）、新 PID、新 boot_id
+  - 心跳: 新 boot/seq 是否连续重注册，控制面是否重复 node.offline
+  - 短停摆（<180s）不应产生 node.offline；若产生，记录原因与时刻
+结论: UNRUN      # PASS / FAIL / UNRUN
+未通过项:        # 逐条列失败判据；无则写「无」

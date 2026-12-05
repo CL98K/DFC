@@ -1,0 +1,1 @@
+{"e":{"level":"INFO","logger":"tornado.access","msg":"200 GET /api/v1/system-status/dependencies?permission_revision=1 (127.0.0.1) 32.22ms","sequence":9,"truncated":false,"ts":"2026-12-04T10:05:22.701Z"},"h":"8b2ebe6bb5a78b3adb0c9db54fac418a75e4087a866baf20adfaaf5458f3f458"}

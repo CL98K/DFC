@@ -1,0 +1,91 @@
+time=2026-12-03 18:45:47
+
+readyz_http=200
+{"ok": true, "role": "api", "instance": "api-0", "dependencies": {"database": {"state": "ok", "reason_code": "ok", "checked_at": "2026-12-03 18:45:47"}, "schema": {"state": "ok", "reason_code": "ok", "checked_at": "2026-12-03 18:45:47"}, "keyring": {"state": "ok", "reason_code": "ok", "checked_at": "2026-12-03 18:45:47"}, "settings": {"state": "ok", "reason_code": "ok", "checked_at": "2026-12-03 18:45:47"}, "lease": {"state": "unknown", "reason_code": "lease_missing", "checked_at": "2026-12-03 18:45:47"}, "backup": {"state": "unknown", "reason_code": "backup_unknown", "checked_at": "2026-12-03 18:45:47"}}}
+
+readiness_http=200
+{"code": 0, "message": "ok", "data": {"sampled_at": "2026-12-03 18:45:47", "roles": [{"role": "api", "instance_id": "api@LAPTOP-VRCP42O5:62424", "state": "active", "last_heartbeat_at": null}, {"role": "sched", "instance_id": "scheduler@LAPTOP-VRCP42O5:49628", "state": "active", "last_heartbeat_at": null}, {"role": "resource", "instance_id": "resource@LAPTOP-VRCP42O5:44304", "state": "active", "last_heartbeat_at": null}, {"role": "node", "instance_id": "node@LAPTOP-VRCP42O5:58736", "state": "active", "last_heartbeat_at": null}], "checks": [{"name": "postgresql", "ok": true, "state": "ok", "detail": "连接可用"}, {"name": "schema", "ok": true, "state": "ok", "detail": "目标 schema manifest 一致"}, {"name": "bus_backend", "ok": true, "state": "unknown", "detail": "没有总线观测样本"}, {"name": "keyring", "ok": true, "state": "ok", "detail": "DFC_SECRET_KEY 已配置"}], "dependencies": {"postgresql": {"state": "ok", "checked_at": "2026-12-03 18:45:47"}, "tls": {"state": "unknown", "detail": "本构建未配置 TLS 监听/mTLS 终结"}, "worker_isolation": {"state": "unknown", "detail": "worker 运行在 NODE 主机、由节点 OS/servicectl 监管，控制面不观测其进程"}, "backup": {"state": "unknown", "last_success_at": null, "age_seconds": null, "rpo_target_seconds": 900, "rto_target_seconds": 3600, "retention_days": 30, "drill_at": null, "detail": "台账中没有任何成功备份记录；从未执行过隔离恢复演练（dfc_backup_drill 为空）（readiness 只报告台账事实，不声称已达成 RPO/RTO）"}, "high_availability": {"state": "not_provided", "detail": "单一 PostgreSQL 实例，未提供复制/故障切换；readiness 不构成 HA 声明"}}, "ready": true, "blocked_reasons": [], "pg_archive": {"quality": "fresh", "quality_reason": null, "sampled_at": "2026-12-03 18:45:47", "target_dir": null, "pending_restart": false, "settings": {"archive_command": {"value": "D:\\LenovoSoftstore\\pgsql\\bin\\dfc_archive_wal.bat \"%p\" \"%f\"", "pending_restart": false}, "archive_mode": {"value": "on", "pending_restart": false}, "archive_timeout": {"value": "300", "pending_restart": false}, "wal_level": {"value": "replica", "pending_restart": false}}, "archiver": {"archived_count": 1668, "failed_count": 3, "last_archived_wal": "000000010000000E000000E6", "last_archived_time": "2026-12-03 18:44:01", "last_failed_wal": "000000010000000800000077", "last_failed_time": "2026-11-29 22:39:36", "stats_reset": "2026-11-21 22:03:13"}}}}
+
+services_http=200
+{"code": 0, "message": "ok", "data": {"items": [{"component": "dfc-api", "node_id": null, "instance_id": "api@LAPTOP-VRCP42O5:62424", "liveness": "alive", "readiness": "ready", "observed_at": "2026-12-03 18:45:44", "received_at": "2026-12-03 18:45:44", "last_seen_at": "2026-12-03 18:45:44", "age_sec": 3, "stale": false, "evidence_source": "self", "quality": "valid", "quality_reason": null, "reason_code": null, "evidence_revision": 4025}, {"component": "dfc-scheduler", "node_id": null, "instance_id": "scheduler@LAPTOP-VRCP42O5:49628", "liveness": "alive", "readiness": "ready", "observed_at": "2026-12-03 18:45:41", "received_at": "2026-12-03 18:45:41", "last_seen_at": "2026-12-03 18:45:41", "age_sec": 6, "stale": false, "evidence_source": "self", "quality": "valid", "quality_reason": null, "reason_code": null, "evidence_revision": 4023}, {"component": "dfc-resource", "node_id": null, "instance_id": "resource@LAPTOP-VRCP42O5:44304", "liveness": "alive", "readiness": "ready", "observed_at": "2026-12-03 18:45:41", "received_at": "2026-12-03 18:45:41", "last_seen_at": "2026-12-03 18:45:41", "age_sec": 6, "stale": false, "evidence_source": "self", "quality": "valid", "quality_reason": null, "reason_code": null, "evidence_revision": 4019}, {"component": "dfc-node", "node_id": null, "instance_id": "node@LAPTOP-VRCP42O5:58736", "liveness": "alive", "readiness": "ready", "observed_at": "2026-12-03 18:45:41", "received_at": "2026-12-03 18:45:41", "last_seen_at": "2026-12-03 18:45:41", "age_sec": 6, "stale": false, "evidence_source": "self", "quality": "valid", "quality_reason": null, "reason_code": null, "evidence_revision": 4021}, {"component": "dfc-monitor", "node_id": null, "instance_id": "monitor@LAPTOP-VRCP42O5:55028", "liveness": "alive", "readiness": "ready", "observed_at": "2026-12-03 18:45:11", "received_at": "2026-12-03 18:45:11", "last_seen_at": "2026-12-03 18:45:11", "age_sec": 36, "stale": false, "evidence_source": "self", "quality": "valid", "quality_reason": null, "reason_code": null, "evidence_revision": 4003}], "snapshot_revision": 4025}}
+
+=== 2026-12-03 18:46:52 /api/v1/system-status/dependencies http=200 ===
+{"code": 0, "message": "ok", "data": {"items": [{"component": "postgresql", "liveness": "alive", "readiness": "ready", "checked_at": "2026-12-03 18:46:44", "last_success_at": "2026-12-03 18:46:44", "received_at": "2026-12-03 18:46:44", "age_sec": 8, "stale": false, "evidence_source": "self", "quality": "valid", "quality_reason": null, "evidence_revision": 4051}], "snapshot_revision": 4051}}
+
+ProcessId       : 57440
+ParentProcessId : 60172
+Name            : cmd.exe
+CommandLine     : cmd.exe /c cd /d "C:\Users\black\Desktop\WorkerSpace\DFC" && "C:\Users\black\AppData\Local\Programs\P
+                  ython\Python313\python.exe" "C:\Users\black\Desktop\WorkerSpace\DFC\deploy\servicectl\windows\run_wit
+                  h_env.py" "C:\ProgramData\dfc\etc\dfc-api.env" --module dfc.app >> "C:\ProgramData\dfc\logs\api.log" 
+                  2>&1
+
+ProcessId       : 11376
+ParentProcessId : 60172
+Name            : cmd.exe
+CommandLine     : cmd.exe /c cd /d "C:\Users\black\Desktop\WorkerSpace\DFC" && "C:\Users\black\AppData\Local\Programs\P
+                  ython\Python313\python.exe" "C:\Users\black\Desktop\WorkerSpace\DFC\deploy\servicectl\windows\run_wit
+                  h_env.py" "C:\ProgramData\dfc\etc\dfc-sched.env" --module dfc.cli.scheduler >> "C:\ProgramData\dfc\lo
+                  gs\sched.log" 2>&1
+
+ProcessId       : 46856
+ParentProcessId : 60172
+Name            : cmd.exe
+CommandLine     : cmd.exe /c cd /d "C:\Users\black\Desktop\WorkerSpace\DFC" && "C:\Users\black\AppData\Local\Programs\P
+                  ython\Python313\python.exe" "C:\Users\black\Desktop\WorkerSpace\DFC\deploy\servicectl\windows\run_wit
+                  h_env.py" "C:\ProgramData\dfc\etc\dfc-resource.env" --module dfc.cli.resource -- --interval 60 >> "C:
+                  \ProgramData\dfc\logs\resource.log" 2>&1
+
+ProcessId       : 52340
+ParentProcessId : 60172
+Name            : cmd.exe
+CommandLine     : cmd.exe /c cd /d "C:\Users\black\Desktop\WorkerSpace\DFC" && "C:\Users\black\AppData\Local\Programs\P
+                  ython\Python313\python.exe" "C:\Users\black\Desktop\WorkerSpace\DFC\deploy\servicectl\windows\run_wit
+                  h_env.py" "C:\ProgramData\dfc\etc\dfc-node.env" --module dfc.cli.node_agent >> "C:\ProgramData\dfc\lo
+                  gs\node.log" 2>&1
+
+ProcessId       : 66024
+ParentProcessId : 60172
+Name            : cmd.exe
+CommandLine     : cmd.exe /c cd /d "C:\Users\black\Desktop\WorkerSpace\DFC" && "C:\Users\black\AppData\Local\Programs\P
+                  ython\Python313\python.exe" "C:\Users\black\Desktop\WorkerSpace\DFC\deploy\servicectl\windows\run_wit
+                  h_env.py" "C:\ProgramData\dfc\etc\dfc-monitor.env" --module dfc.cli.monitor -- --no-supervise >> "C:\
+                  ProgramData\dfc\logs\monitor.log" 2>&1
+
+ProcessId       : 62424
+ParentProcessId : 57440
+Name            : python.exe
+CommandLine     : "C:\Users\black\AppData\Local\Programs\Python\Python313\python.exe"  "C:\Users\black\Desktop\WorkerSp
+                  ace\DFC\deploy\servicectl\windows\run_with_env.py" "C:\ProgramData\dfc\etc\dfc-api.env" --module dfc.
+                  app 
+
+ProcessId       : 49628
+ParentProcessId : 11376
+Name            : python.exe
+CommandLine     : "C:\Users\black\AppData\Local\Programs\Python\Python313\python.exe"  "C:\Users\black\Desktop\WorkerSp
+                  ace\DFC\deploy\servicectl\windows\run_with_env.py" "C:\ProgramData\dfc\etc\dfc-sched.env" --module df
+                  c.cli.scheduler 
+
+ProcessId       : 44304
+ParentProcessId : 46856
+Name            : python.exe
+CommandLine     : "C:\Users\black\AppData\Local\Programs\Python\Python313\python.exe"  "C:\Users\black\Desktop\WorkerSp
+                  ace\DFC\deploy\servicectl\windows\run_with_env.py" "C:\ProgramData\dfc\etc\dfc-resource.env" --module
+                   dfc.cli.resource -- --interval 60 
+
+ProcessId       : 58736
+ParentProcessId : 52340
+Name            : python.exe
+CommandLine     : "C:\Users\black\AppData\Local\Programs\Python\Python313\python.exe"  "C:\Users\black\Desktop\WorkerSp
+                  ace\DFC\deploy\servicectl\windows\run_with_env.py" "C:\ProgramData\dfc\etc\dfc-node.env" --module dfc
+                  .cli.node_agent 
+
+ProcessId       : 55028
+ParentProcessId : 66024
+Name            : python.exe
+CommandLine     : "C:\Users\black\AppData\Local\Programs\Python\Python313\python.exe"  "C:\Users\black\Desktop\WorkerSp
+                  ace\DFC\deploy\servicectl\windows\run_with_env.py" "C:\ProgramData\dfc\etc\dfc-monitor.env" --module 
+                  dfc.cli.monitor -- --no-supervise 
+
+
+

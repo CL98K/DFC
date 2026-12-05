@@ -1,0 +1,26 @@
+[
+ {
+  "route": "/service-logs",
+  "chars": 751,
+  "blank": false,
+  "errs": [],
+  "bad": [],
+  "shot": ".tmp\\ui_pages\\r4_service_logs.png"
+ },
+ {
+  "route": "/workspaces",
+  "chars": 542,
+  "blank": false,
+  "errs": [],
+  "bad": [],
+  "shot": ".tmp\\ui_pages\\r4_workspaces.png"
+ },
+ {
+  "route": "/permissions",
+  "chars": 345,
+  "blank": false,
+  "errs": [],
+  "bad": [],
+  "shot": ".tmp\\ui_pages\\r4_permissions.png"
+ }
+]

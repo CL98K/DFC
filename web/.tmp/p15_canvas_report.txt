@@ -1,0 +1,16 @@
+初始面板宽度 = [['palette-wrap is-collapsed', 0], ['wb-panel', 1]]
+n/a
+toggle 数 = 2
+展开左栏后 = [['palette-wrap', 196], ['wb-panel', 1]]
+加节点后 body 含 '开始' = True
+节点元素数 = 2
+未点选时右侧面板 = [['palette-wrap', 196], ['wb-panel', 1]]
+点选后右侧面板 = [['palette-wrap', 196], ['wb-panel', 340]]
+  点选后 kw 节点配置   = True
+  点选后 kw 配置     = True
+  点选后 kw 节点类型   = False
+  点选后 kw 删除节点   = False
+全屏按钮 = 1
+全屏后 box = [1600, 1000, 1600, 1000]
+Esc 后仍有全屏 = False
+errors=0

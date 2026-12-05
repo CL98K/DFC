@@ -1,0 +1,1 @@
+{"e":{"level":"INFO","logger":"tornado.access","msg":"200 POST /api/v1/auth/login (127.0.0.1) 55.68ms","sequence":4486,"truncated":false,"ts":"2026-12-04T09:28:33.099Z"},"h":"85d39c72666a0df1149c799f9568b0f58cf3a8cf6dc01d0c2eca5e5093c6949f"}

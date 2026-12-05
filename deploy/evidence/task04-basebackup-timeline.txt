@@ -1,0 +1,38 @@
+# 清单 #4 / 台账 29 — basebackup + 时间线（2026-12-05 21:14–21:17，realm）
+
+结论：**通过**。`pg_basebackup` 成功；源库与「解包后启动的恢复实例」时间线、系统标识、检查点位置一致。
+
+## 1) basebackup（tar.gz 格式）
+PGPASSWORD=111111 pg_basebackup -h 127.0.0.1 -p 5434 -U postgres \
+  -D D:/dfc-evidence/basebackup -Ft -z -X stream -v
+pg_basebackup: write-ahead log start point: 0/04000028 on timeline 1
+pg_basebackup: write-ahead log end point: 0/041B1E28
+pg_basebackup: base backup completed
+exit 0
+产物：base.tar.gz 4710591B、pg_wal.tar.gz 378705B、backup_manifest 265381B
+
+## 2) 源库控制文件
+pg_controldata D:/dfc-evidence/pg/data
+Database cluster state:               in production
+Latest checkpoint location:           0/04000080
+Latest checkpoint's TimeLineID:       1
+Latest checkpoint's PrevTimeLineID:   1
+Database system identifier:           7715806863197852576
+
+## 3) 解包 + 启动恢复实例（5435）
+tar -xzf base.tar.gz -C D:/dfc-evidence/restore
+tar -xzf pg_wal.tar.gz -C D:/dfc-evidence/restore/pg_wal
+pg_ctl -D D:/dfc-evidence/restore -l .../restore.log -o "-p 5435" start → server is running (PID 78032)
+psql "host=127.0.0.1 port=5435 user=postgres dbname=dfc" -c "select current_setting('port'),
+  (select timeline_id from pg_control_checkpoint()), system_identifier from pg_control_system()"
+→ port=5435 tl=1 sysid=7715806863197852576
+
+## 4) 判定
+- 时间线：源 1 / 恢复 1 —— 一致
+- 系统标识：7715806863197852576 —— 一致
+- 恢复实例可起、可查询（不是只读目录比对）
+- 恢复实例已 pg_ctl stop -m fast（5435 无残留监听）
+
+## 限制
+- 只做了一次全量 basebackup；没有验证 WAL 连续归档下的 PITR（归档在 5434 上是 21:18 才开启的）。
+- 恢复实例与源实例在同一台机器、同一份二进制，未覆盖异机恢复。

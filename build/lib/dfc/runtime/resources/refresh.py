@@ -1,0 +1,930 @@
+"""资源快照刷新（§3.2 快照格式、§289 按 `refresh_cron` 定时拉、§500 用 connector 遍历整表）。
+
+`dfc-resource` 干的就是这一件事：**连客户源库，把整表按块读完，哈希定版**。它单列
+成一个进程（§133），因为它连的是客户库，一次慢查询能拖住进程几分钟；塞进 sched
+就会让全平台 step 停摆。
+
+三条边界：
+- **只走 connector SPI**（`read_chunks`），不自己拼 SQL：分块、类型、失败分类都归
+  connector（§3.3、§3.8「四个调用者」里的同步面），这里重复实现一遍必然发散。
+- **超限保留旧版本**（§500）：读出来超过行/字节上限就报错退出，`current_version_id`
+  保持原样。宁可让资源停在旧版本，也不能把半份数据定版。
+- **凭据只在内存里过一手**：口令从 `dfc_datasource.cred_cipher` 解出来直接交给
+  connector，不落日志、不进 payload（§3.4.1）。
+"""
+
+from __future__ import annotations
+
+import logging
+import shutil
+from dataclasses import dataclass
+from datetime import datetime, timedelta
+from pathlib import Path
+from typing import Any, Callable
+
+from dfc.common import ids, jsonx, timeutil
+from dfc.common.errors import ApiError
+from dfc.runtime.connectors.base import CHUNK_KIND_DATA, MAX_CHUNK_BYTES, MAX_CHUNK_ROWS, ReadSpec
+from dfc.runtime.resources import store as store_mod
+from dfc.runtime.resources.codec import pack
+from dfc.runtime.resources.store import PublishResult, ResourceError
+from dfc.runtime.step.connectors import build_connector
+from dfc.runtime.step.plan import ChunkLimits, load_limits
+from dfc.services.auth import perm
+from dfc.services.resource import receipts as receipts_service
+from dfc.services.resource import sources as sources_service
+from dfc.services.resource.tabular import make_writable_temp_dir
+from dfc.services.workspace import scope
+
+#: 需要连源库 / 读来源文件的类型；`upload` 读的就是文件输入的那份文件
+#: 计划刷新单轮最多补多少个时点；超出的更早时点丢弃，但必须留痕（不许静默）
+MAX_CATCHUP = 50
+#: 计划刷新最多回溯多少小时；游标更早时夹到窗口起点，并留痕
+MAX_LOOKBACK_HOURS = 720
+#: 上面两条上限被触发时的事件名（runtime 不 import cli，由调用方把 `common.emit` 传进来）
+CATCHUP_TRUNCATED_EVENT = "resource_catchup_truncated"
+LOOKBACK_CLAMPED_EVENT = "resource_lookback_clamped"
+#: `concurrency_policy="queue"` 时忙期的待命说明：不写跳过回执，等活跃回执结束后补
+REFRESH_QUEUED_DETAIL = (
+    "这个资源上一次刷新还没结束，按排队策略先等它结束，下一拍再按计划补上"
+)
+
+log = logging.getLogger("dfc.runtime.resources.refresh")
+
+SUPPORTED_SOURCE_KINDS = ("upload", "query", "objects")
+MANUAL_SOURCE_KIND = "manual"
+DEFAULT_MAX_ROWS = 5_000_000
+#: 刷新产出的版本备注（版本表的 `note` 是冻结值，读者据此分辨「谁产生了这一版」）
+AUTO_VERSION_NOTE = "来源刷新自动生成"
+#: 执行侧复核授权用的权限点：数据源读 `datasource.read`（契约 §9.9.1 稳定动作 ID）
+RESOURCE_PERM = ("datasource", "datasource.read")
+#: 复核不通过时的安全分类（客户看到的是 safe_error_message，不是这个机器码）
+PERMISSION_REVOKED_CODE = "permission_revoked"
+#: 授权被收回时的客户可读说明：说清发生了什么、要他做什么，不出现码与字段名
+PERMISSION_REVOKED_MESSAGE = "发起这次刷新的账号已经不能再读这个数据源，刷新已停下，请重新授权后再发起"
+#: 同一资源上一次刷新还没结束，这次计划时点按契约合并成 skipped
+REFRESH_MERGED_CODE = "refresh_merged"
+REFRESH_MERGED_MESSAGE = "这个资源上一次刷新还没结束，这一次按计划跳过，等它完成后再刷新"
+DEFAULT_PORTS = {
+    "postgresql": 5432,
+    "mysql": 3306,
+    "mongodb": 27017,
+    "redis": 6379,
+    "kafka": 9092,
+}
+
+
+@dataclass(frozen=True)
+class RefreshOutcome:
+    """一次刷新的结果（结构化事件用，不靠自然语言描述成败）。"""
+
+    resource_id: str
+    status: str  # refreshed | unchanged | skipped | failed
+    detail: str = ""
+    version_id: str | None = None
+    version_no: int | None = None
+    row_count: int = 0
+    sha256: str | None = None
+
+    def to_json(self) -> dict[str, Any]:
+        return {
+            "resource_id": self.resource_id,
+            "status": self.status,
+            "detail": self.detail,
+            "version_id": self.version_id,
+            "version_no": self.version_no,
+            "row_count": self.row_count,
+            "sha256": self.sha256,
+        }
+
+
+def ds_document(row: dict[str, Any]) -> dict[str, Any]:
+    """`dfc_datasource` 行 → connector 认的 `ds` 文档（不含口令，口令走 `secret`）。"""
+    ds_type = str(row.get("type") or "")
+    config = dict(row.get("config") or {})
+    if not config.get("port"):
+        config["port"] = DEFAULT_PORTS.get(ds_type)
+    config.setdefault("host", row.get("host"))
+    config.setdefault("db_name", row.get("db_name"))
+    config.setdefault("user", row.get("db_user"))
+    config.setdefault("ssl", False)
+    return {
+        "id": row.get("id"),
+        "name": row.get("name"),
+        "type": ds_type,
+        "ds_type": ds_type,
+        "source_class": row.get("source_class"),
+        "config": config,
+    }
+
+
+def secret_of(creds: dict[str, str]) -> str:
+    """connector 的口令入参是单个字符串（`SqlConnector.connect(ds, secret)`）。"""
+    for key in ("password", "passwd", "pwd", "token"):
+        value = creds.get(key)
+        if value:
+            return str(value)
+    return ""
+
+
+def build_spec(row: dict[str, Any], limits: ChunkLimits) -> ReadSpec:
+    """`dfc_resource` 行 → `ReadSpec`：`source_sql` 优先，否则按 `source_ref` 当表名。"""
+    sql = str(row.get("source_sql") or "").strip()
+    ref = str(row.get("source_ref") or "").strip()
+    if not sql and not ref:
+        raise ResourceError("no_source", f"资源 {row.get('id')} 既没有 source_sql 也没有 source_ref")
+    schema, table = "", ref
+    if ref and "." in ref:
+        schema, table = ref.split(".", 1)
+    return ReadSpec(
+        schema=schema if not sql else "",
+        table="" if sql else table,
+        sql=sql,
+        order_by=[],
+        partition_id="__single__",
+        block_rows=min(MAX_CHUNK_ROWS, limits.block_rows),
+        block_bytes=min(MAX_CHUNK_BYTES, limits.block_bytes),
+        block_latency_ms=limits.block_latency_ms,
+    )
+
+
+async def load_datasource(db: Any, ds_id: str) -> dict[str, Any]:
+    row = await db.fetch_one(
+        "SELECT id, name, type, type_label, host, db_name, db_user, cred_cipher,"
+        "       source_class, config FROM dfc_datasource WHERE id = %s",
+        (ds_id,),
+    )
+    if not row:
+        raise ResourceError("ds_not_found", f"数据源不存在：{ds_id}")
+    return row
+
+
+async def _file_input_row(db: Any, ds_id: str, input_id: str) -> dict[str, Any]:
+    """取来源文件输入的元数据；只有 `ready` 的文件才能参与刷新。"""
+    row = await db.fetch_one(
+        "SELECT id, ds_id, filename, state, byte_size, sha256, format, compression,"
+        "       parse_options, storage_ref"
+        "  FROM dfc_file_input WHERE id = %s AND ds_id = %s",
+        (input_id, ds_id),
+    )
+    if not row:
+        raise ResourceError("source_invalid", "来源文件输入不存在或不属于该数据源")
+    if str(row.get("state") or "") != "ready":
+        raise ResourceError("source_invalid", "来源文件输入尚未就绪，不能刷新")
+    return row
+
+
+def _stage_upload_file(input_row: dict[str, Any]) -> tuple[str, str]:
+    """把只读的 `content.bin` 复制成带正确后缀的临时文件。
+
+    file connector 按**路径后缀**判格式（`_detect_format`），而文件输入持久化的内容
+    名固定是 `content.bin`，冻结后还是只读——只能复制一份到临时目录，用完即删，
+    不动来源文件本身。
+    """
+    from dfc.services.meta import file_input as file_input_service
+
+    input_id = str(input_row.get("id") or "")
+    source = file_input_service.content_path(input_id)
+    if not source.is_file():
+        raise ResourceError("source_invalid", "来源文件内容不存在，不能刷新")
+    fmt = str(input_row.get("format") or "csv")
+    compression = str(input_row.get("compression") or "none")
+    suffix = f".{fmt}" + (".gz" if compression == "gzip" else "")
+    # D-211：0700 在受控沙箱 / 加固 Windows 上可能写不进去；统一走降级链，
+    # 全失败抛已注册的「依赖未就绪」，不把权限问题伪装成来源文件损坏。
+    tmp_dir = make_writable_temp_dir("dfc-resource-", purpose="资源刷新用的临时目录")
+    target = Path(tmp_dir) / f"content{suffix}"
+    try:
+        shutil.copyfile(source, target)
+    except OSError as exc:  # noqa: BLE001 - 磁盘问题按来源不可用报，不冒泡成 500
+        shutil.rmtree(tmp_dir, ignore_errors=True)
+        raise ResourceError("source_invalid", "来源文件读取失败，不能刷新") from exc
+    return tmp_dir, str(target)
+
+
+async def _read_upload_rows(
+    db: Any, row: dict[str, Any], *, limits: ChunkLimits, max_rows: int
+) -> list[dict[str, Any]]:
+    """读文件输入的内容（与 query/objects 走同一个 connector SPI）。"""
+    input_row = await _file_input_row(
+        db, str(row.get("source_ds_id") or ""), str(row.get("source_ref") or "")
+    )
+    tmp_dir, staged = _stage_upload_file(input_row)
+    doc = {
+        "id": f"file:{input_row.get('id')}",
+        "name": str(input_row.get("filename") or ""),
+        "type": "file",
+        "ds_type": "file",
+        "source_class": "file",
+        "storage_ref": staged,
+        "config": {"storage_ref": staged, "input_id": str(input_row.get("id") or "")},
+    }
+    connector = build_connector("file")
+    rows: list[dict[str, Any]] = []
+    try:
+        connector.connect(doc, "")
+        spec = ReadSpec(
+            schema="",
+            table=str(input_row.get("filename") or ""),
+            partition_id="__single__",
+            block_rows=min(MAX_CHUNK_ROWS, int(limits.block_rows or MAX_CHUNK_ROWS)),
+            block_bytes=min(MAX_CHUNK_BYTES, int(limits.block_bytes or MAX_CHUNK_BYTES)),
+            block_latency_ms=int(getattr(limits, "block_latency_ms", 0) or 0),
+        )
+        for chunk in connector.read_chunks(spec):
+            if chunk.kind != CHUNK_KIND_DATA:
+                continue
+            rows.extend(chunk.rows)
+            if len(rows) > max_rows:
+                raise ResourceError(
+                    "too_large",
+                    f"资源 {row.get('id')} 超过 {max_rows} 行上限，保留旧版本（§500）",
+                )
+    finally:
+        try:
+            connector.close()
+        finally:
+            shutil.rmtree(tmp_dir, ignore_errors=True)
+    return rows
+
+
+async def read_all(
+    db: Any,
+    row: dict[str, Any],
+    *,
+    keyring: Any,
+    limits: ChunkLimits,
+    max_rows: int = DEFAULT_MAX_ROWS,
+) -> list[dict[str, Any]]:
+    """把资源对应的源整表读进内存（同步面就是这个形状：一次全量，§500）。"""
+    from dfc.services.crypto import unpack_credentials  # 凭据解密属 services 层
+
+    kind = str(row.get("source_kind") or "")
+    if kind == "upload":
+        return await _read_upload_rows(db, row, limits=limits, max_rows=max_rows)
+    ds_id = str(row.get("source_ds_id") or "")
+    ds_row = row.get("_ds_row") or {}
+    if not ds_row:
+        raise ResourceError("ds_not_found", f"资源 {row.get('id')} 没有可用的数据源行")
+    creds = unpack_credentials(keyring, ds_id, ds_row.get("cred_cipher"))
+    spec = build_spec(row, limits)
+    connector = build_connector(str(ds_row.get("type") or ""))
+    rows: list[dict[str, Any]] = []
+    try:
+        connector.connect(ds_document(ds_row), secret_of(creds))
+        for chunk in connector.read_chunks(spec):
+            if chunk.kind != CHUNK_KIND_DATA:
+                continue
+            rows.extend(chunk.rows)
+            if len(rows) > max_rows:
+                raise ResourceError(
+                    "too_large",
+                    f"资源 {row.get('id')} 超过 {max_rows} 行上限，保留旧版本（§500）",
+                )
+    finally:
+        connector.close()
+    return rows
+
+
+async def _min_versions(db: Any) -> int:
+    """`resource_min_versions`：保留版本数由设置项决定，读不到就用代码默认值。"""
+    try:
+        from dfc.services import setting as setting_service
+
+        keep = await setting_service.get_int(db, "resource_min_versions")
+    except Exception:  # noqa: BLE001 - 设置读失败不该让刷新整体不可用
+        return store_mod.KEEP_VERSIONS
+    return max(1, min(10_000, int(keep)))
+
+
+async def _close_receipt(
+    db: Any, receipt: dict[str, Any] | None, code: str, message: str, *, when: datetime | None
+) -> None:
+    """把回执按失败收尾；没有回执就什么也不写（不伪造触发存证）。"""
+    if not receipt:
+        return
+    async with db.transaction() as conn:
+        await receipts_service.mark_failed(
+            conn, str(receipt["id"]), code=code, message=message, when=when
+        )
+
+
+async def _actor_of(db: Any, user_id: str) -> dict[str, Any] | None:
+    """复核授权只需要操作者的身份与角色，不把整行用户交出去。"""
+    if not user_id:
+        return None
+    return await db.fetch_one(
+        "SELECT id, account, name, role, status FROM dfc_user WHERE id = %s", (str(user_id),)
+    )
+
+
+async def _authorization_problem(db: Any, row: dict[str, Any], receipt: dict[str, Any]) -> str | None:
+    """刷新真正读源之前的授权复核（契约 §9.10.2「受理与真正读取前均复核当前授权」）。
+
+    回执里冻结的权限修订与当前一致时，说明角色矩阵自发起以来没动过，冻结的那份
+    许可仍然成立，直接放行；修订变了或者当时没冻结（0048 之前的历史回执），就按
+    当前状态重核三件事：账号还在用、角色仍有数据源读取权限、仍是资源所在空间的
+    成员。任何一项不成立都返回客户可读的说明，由调用方把这次刷新收成终态——
+    **不能拿一份已经被收回的许可继续读客户数据**。
+    """
+    user_id = str(receipt.get("requested_by") or "")
+    if not user_id:
+        return PERMISSION_REVOKED_MESSAGE
+    frozen = receipt.get("permission_revision")
+    current = await perm.current_revision(db)
+    if frozen is not None and int(frozen) == int(current):
+        return None
+    actor = await _actor_of(db, user_id)
+    if actor is None or str(actor.get("status") or "") != "active":
+        return PERMISSION_REVOKED_MESSAGE
+    who = {"id": str(actor.get("id") or ""), "role": str(actor.get("role") or "")}
+    await perm.gate().ensure_fresh(db)
+    if not perm.can(who, RESOURCE_PERM[0], RESOURCE_PERM[1], "read"):
+        return PERMISSION_REVOKED_MESSAGE
+    spaces = await scope.member_workspace_ids(db, who)
+    if not scope.filter_visible(spaces, str(row.get("workspace_id") or "")):
+        return PERMISSION_REVOKED_MESSAGE
+    return None
+
+
+async def _refuse_receipt(
+    db: Any, receipt: dict[str, Any], *, message: str, when: datetime | None
+) -> str:
+    """授权不成立时收尾：能跳过的按 skipped，其余按 failed（表上 CHECK 决定哪种）。
+
+    `skipped` 只能给「scheduled + 还没启动」的回执；已经 running 的（attempt ≥ 1）
+    或手动发起的回执只能记 failed，否则违反 0028 的 CHECK。
+    """
+    state = (
+        "skipped"
+        if str(receipt.get("trigger")) == "scheduled"
+        and str(receipt.get("state")) == "pending"
+        and int(receipt.get("attempt") or 0) == 0
+        else "failed"
+    )
+    async with db.transaction() as conn:
+        await receipts_service.finish_receipt(
+            conn,
+            str(receipt["id"]),
+            state=state,
+            error_code=PERMISSION_REVOKED_CODE,
+            error_message=message,
+            when=when,
+        )
+    return state
+
+
+async def _draft_contract(db: Any, resource_id: str) -> tuple[dict[str, Any] | None, list[str]]:
+    """取这份资源的契约（`schema` 与有序唯一键），用于刷新定版时冻结版本账目。
+
+    契约存在 `dfc_resource_draft` 里（所有来源类型建资源时都会落一行），刷新只读它、
+    不改它：刷新产出的版本必须能说清「按什么字段去重、按哪版 schema 解释」，否则读侧
+    只能把该版本判成未冻结的 `legacy`。
+    """
+    row = await db.fetch_one(
+        "SELECT schema_json, unique_key_json FROM dfc_resource_draft WHERE resource_id = %s",
+        (resource_id,),
+    )
+    if not row:
+        return None, []
+    schema = row.get("schema_json") if isinstance(row.get("schema_json"), dict) else None
+    keys = [str(item) for item in (row.get("unique_key_json") or []) if isinstance(item, str)]
+    return schema, keys
+
+
+async def refresh_resource(
+    db: Any,
+    resource_id: str,
+    *,
+    refresh_id: str | None = None,
+    keyring: Any = None,
+    limits: ChunkLimits | None = None,
+    max_rows: int = DEFAULT_MAX_ROWS,
+    when: datetime | None = None,
+) -> RefreshOutcome:
+    """刷新一个资源：读 → 定版 / 无变化只记时间。
+
+    发布 upload/query 资源会先写一条 `pending` 回执（§9.10.2），这里拿到回执后
+    `running` → `succeeded | failed`；回执的 `source_revision` 与资源当前值不一致时
+    按 CAS 作废这次刷新，绝不把新来源的数据挂到旧回执下。
+    """
+    row = await db.fetch_one(
+        "SELECT id, name, source_kind, source_ds_id, source_ref, source_sql, refresh_cron,"
+        "       source_revision, current_version_id, last_checked_at, created_by, workspace_id"
+        "  FROM dfc_resource WHERE id = %s AND deleted_at IS NULL",
+        (resource_id,),
+    )
+    if not row:
+        raise ResourceError("not_found", f"资源不存在：{resource_id}")
+    kind = str(row.get("source_kind") or "")
+    if kind == MANUAL_SOURCE_KIND:
+        # 人工维护的字典没有可拉的来源：如实回报，不伪造版本。
+        return RefreshOutcome(
+            resource_id=resource_id,
+            status="skipped",
+            detail="人工维护的资源没有来源可刷新，内容请走字典草稿接口",
+        )
+    if kind not in SUPPORTED_SOURCE_KINDS:
+        raise ResourceError("unsupported_source", f"不支持的 source_kind：{kind!r}")
+    if not row.get("source_ds_id"):
+        raise ResourceError("no_source", f"资源 {resource_id} 缺少 source_ds_id")
+
+    receipt: dict[str, Any] | None = None
+    if refresh_id:
+        receipt = await receipts_service.get_receipt(db, resource_id, str(refresh_id))
+        if receipt is None:
+            raise ResourceError("refresh_not_found", f"刷新回执不存在：{refresh_id}")
+    else:
+        receipt = await receipts_service.active_receipt(db, resource_id)
+
+    if receipt is not None:
+        if int(receipt.get("source_revision") or 0) != int(row.get("source_revision") or 0):
+            await _close_receipt(
+                db,
+                receipt,
+                "source_changed",
+                "资源来源已变更，这次刷新作废，请按最新来源重新发起",
+                when=when,
+            )
+            return RefreshOutcome(
+                resource_id=resource_id,
+                status="cancelled",
+                detail="资源来源已变更，这次刷新作废",
+            )
+        if str(receipt.get("state")) in receipts_service.FINISHED_STATES:
+            return RefreshOutcome(
+                resource_id=resource_id, status="stale", detail="这次刷新已有结果，不重复执行"
+            )
+        problem = await _authorization_problem(db, row, receipt)
+        if problem is not None:
+            state = await _refuse_receipt(db, receipt, message=problem, when=when)
+            return RefreshOutcome(resource_id=resource_id, status=state, detail=problem)
+        if str(receipt.get("state")) == "pending":
+            async with db.transaction() as conn:
+                claimed = await receipts_service.mark_running(conn, str(receipt["id"]), when=when)
+            if claimed is None:
+                receipt = await receipts_service.get_receipt(
+                    db, resource_id, str(receipt["id"])
+                )
+                if receipt is None or str(receipt.get("state")) in receipts_service.FINISHED_STATES:
+                    return RefreshOutcome(
+                        resource_id=resource_id,
+                        status="stale",
+                        detail="这次刷新已被其它实例接走并结束，不重复执行",
+                    )
+
+    resolved_limits = limits or await load_limits(db)
+    try:
+        work = dict(row)
+        if kind != "upload":
+            work["_ds_row"] = await load_datasource(db, str(row["source_ds_id"]))
+        rows = await read_all(db, work, keyring=keyring, limits=resolved_limits, max_rows=max_rows)
+        snapshot = pack(rows)
+        created_by = None
+        if receipt is not None:
+            created_by = str(receipt.get("requested_by") or "") or None
+        if created_by is None and row.get("created_by"):
+            created_by = str(row["created_by"])
+        schema, key_ids = await _draft_contract(db, resource_id)
+        result: PublishResult = await store_mod.publish(
+            db,
+            resource_id=resource_id,
+            snapshot=snapshot,
+            created_by=created_by,
+            keep=await _min_versions(db),
+            when=when,
+            unique_key=key_ids,
+            schema_digest=store_mod.schema_fingerprint(schema, key_ids),
+            note=AUTO_VERSION_NOTE,
+        )
+    except ResourceError as exc:
+        await _close_receipt(db, receipt, exc.kind or "refresh_failed", str(exc), when=when)
+        raise
+    except Exception:  # noqa: BLE001 - 具体栈留给日志，回执只记安全分类
+        await _close_receipt(db, receipt, "refresh_failed", "刷新失败，请稍后重试", when=when)
+        raise
+
+    if receipt is not None:
+        async with db.transaction() as conn:
+            await receipts_service.finish_receipt(
+                conn,
+                str(receipt["id"]),
+                state="succeeded",
+                version_id=result.version.id,
+                when=when,
+            )
+    return RefreshOutcome(
+        resource_id=resource_id,
+        status="refreshed" if result.created else "unchanged",
+        detail=f"{snapshot.row_count} 行",
+        version_id=result.version.id,
+        version_no=result.version.version_no,
+        row_count=snapshot.row_count,
+        sha256=snapshot.sha256,
+    )
+
+
+def next_due(row: dict[str, Any]) -> datetime | None:
+    """算出该资源下次该刷新的时刻；计划没启用返回 None（只能手动刷新，§289）。"""
+    plan = sources_service.schedule_enabled(row)
+    if plan is None:
+        return None
+    cron = str(plan.get("cron") or "").strip()
+    if not cron:
+        return None
+    from dfc.services.schedule.schedule import next_run, parse_cron
+
+    spec = parse_cron(cron)
+    last = row.get("last_checked_at")
+    after = None
+    if last:
+        try:
+            # D-092：last_checked_at 已是 TIMESTAMPTZ，驱动交回 datetime；
+            # str(datetime) 会带上 '+00:00'，`parse` 会 ValueError。
+            after = timeutil.parse(last)
+        except Exception:  # noqa: BLE001 - 时间值坏掉就当作从没刷过
+            after = None
+    return next_run(spec, after, tz=sources_service.timezone_of(plan))
+
+
+def due_slots(
+    row: dict[str, Any],
+    *,
+    cursor: datetime | None = None,
+    now: datetime | None = None,
+    plan: dict[str, Any] | None = None,
+) -> tuple[list[datetime], int, bool]:
+    """算出「持久游标 → 现在」之间到期的计划时点，按时间升序返回（契约 §9.10）。
+
+    返回 `(slots, dropped, clamped)`：
+
+    - `slots`：到期时点，只保留**最新** `MAX_CATCHUP` 个；
+    - `dropped`：被这条上限丢掉的更早时点个数，调用方必须留痕，不许静默；
+    - `clamped`：游标早于 `now - MAX_LOOKBACK_HOURS`，已夹到窗口起点。
+
+    游标为空表示「从没跑过」：从 `now` 前一分钟起算，只认之后到期的时点，不追补计划
+    生效前的历史。这里纯时间推算：不读库、不看回执，也不决定补偿/并发策略。
+    """
+    schedule = plan if plan is not None else sources_service.schedule_enabled(row)
+    if schedule is None:
+        return ([], 0, False)
+    cron = str(schedule.get("cron") or "").strip()
+    if not cron:
+        return ([], 0, False)
+    from dfc.services.schedule.schedule import next_run, parse_cron
+
+    spec = parse_cron(cron)
+    zone = sources_service.timezone_of(schedule)
+    moment = now or timeutil.now()
+    floor = moment - timedelta(hours=MAX_LOOKBACK_HOURS)
+    anchor = cursor if cursor is not None else moment - timedelta(minutes=1)
+    clamped = False
+    if anchor < floor:
+        anchor, clamped = floor, True
+    slots: list[datetime] = []
+    dropped = 0
+    probe = anchor
+    while True:
+        step = next_run(spec, probe, tz=zone)
+        if step > moment:
+            break
+        slots.append(step)
+        probe = step
+        if len(slots) > MAX_CATCHUP:
+            slots.pop(0)
+            dropped += 1
+    return (slots, dropped, clamped)
+
+
+def _merge_cursor(row: dict[str, Any], receipt_slot: datetime | None) -> datetime | None:
+    """持久游标 = max(last_checked_at, 该资源最后一条计划回执的 scheduled_at_utc)。
+
+    游标不写进 `refresh_schedule` JSONB：那份 JSONB 由 `schedule_view` 原样下发、
+    还计入 `source_digest`，塞内部键会污染接口响应，也会让 `source_revision` 误增。
+    """
+    last = row.get("last_checked_at")
+    from_last: datetime | None = None
+    if last:
+        try:
+            from_last = timeutil.parse(last)
+        except Exception:  # noqa: BLE001 - 坏值当作没有
+            from_last = None
+    candidates = [moment for moment in (from_last, receipt_slot) if moment is not None]
+    return max(candidates) if candidates else None
+
+
+async def _receipt_cursor(db: Any, resource_ids: list[str], *, now: datetime) -> dict[str, datetime]:
+    """批量取每个资源最后受理过的计划时点（只认不晚于 `now` 的，未来时点不挡推进）。"""
+    if not resource_ids:
+        return {}
+    rows = await db.fetch_all(
+        "SELECT resource_id, max(scheduled_at_utc) AS last_slot FROM dfc_resource_refresh"
+        " WHERE resource_id = ANY(%s::text[]) AND scheduled_at_utc IS NOT NULL"
+        "   AND scheduled_at_utc <= %s GROUP BY resource_id",
+        (list(resource_ids), now),
+    )
+    cursors: dict[str, datetime] = {}
+    for row in rows:
+        slot = row.get("last_slot")
+        if slot is not None:
+            cursors[str(row["resource_id"])] = slot
+    return cursors
+
+
+async def due_resources(db: Any, *, now: datetime | None = None, limit: int = 50) -> list[dict[str, Any]]:
+    """列出到期的资源；行上带 `_plan` / `_slots` / `_dropped` / `_clamped`。
+
+    到不到期由 `refresh_schedule` 说了算（`sources.schedule_enabled`）：`refresh_cron`
+    只是派生出来给历史轮询看的文本，计划停用后即使残留 cron 也不再算到点。
+    """
+    rows = await db.fetch_all(
+        "SELECT id, name, source_kind, source_ds_id, source_ref, source_sql, refresh_cron,"
+        "       refresh_schedule, source_revision, current_version_id, last_checked_at,"
+        "       created_by, workspace_id"
+        "  FROM dfc_resource WHERE deleted_at IS NULL AND source_kind <> 'manual'"
+        " ORDER BY last_checked_at NULLS FIRST, id LIMIT %s",
+        (int(limit),),
+    )
+    moment = now or timeutil.now()
+    candidates: list[dict[str, Any]] = []
+    for row in rows:
+        plan = sources_service.schedule_enabled(row)
+        if plan is None:
+            continue
+        candidates.append({**row, "_plan": plan})
+    cursors = await _receipt_cursor(db, [str(item["id"]) for item in candidates], now=moment)
+    due: list[dict[str, Any]] = []
+    for row in candidates:
+        try:
+            cursor = _merge_cursor(row, cursors.get(str(row["id"])))
+            slots, dropped, clamped = due_slots(row, cursor=cursor, now=moment, plan=row["_plan"])
+        except Exception:  # noqa: BLE001 - cron 写坏了只报这一条，不打断整轮
+            due.append({**row, "_cron_error": str(row.get("refresh_cron"))})
+            continue
+        if not slots:
+            continue
+        due.append({**row, "_slots": slots, "_dropped": dropped, "_clamped": clamped})
+    return due
+
+
+def _scheduled_snapshot(row: dict[str, Any], *, scheduled_at: datetime, schema_digest: str) -> dict[str, Any]:
+    """定时刷新的冻结来源合同：和手动路径同一份形状，读者不必区分是谁发起的。
+
+    `scheduled_at` 也一起冻结：回执是按（资源, 来源修订, 计划时点）唯一记账的，
+    跳过记录与真实刷新必须落在同一个计划时点上，否则复算时会重复计一次。
+    """
+    return {
+        "source_revision": int(row.get("source_revision") or 0),
+        "source": sources_service.source_view(row),
+        "refresh_schedule": sources_service.schedule_view(row),
+        "schema_digest": schema_digest,
+        "scheduled_at": timeutil.fmt(scheduled_at),
+    }
+
+
+async def _skipped_outcome(
+    db: Any,
+    row: dict[str, Any],
+    *,
+    scheduled_at: datetime,
+    code: str,
+    message: str,
+    when: datetime | None,
+) -> RefreshOutcome:
+    """记一条「这个计划时点跳过」的终态回执（契约 §9.10.2）。
+
+    跳过的两种成因（上一次刷新还没结束、发起人的授权被收回）都必须留下持久记录：
+    没有它，客户在回执列表里只看到「这个时点什么都没发生」，运维也无从判断是
+    调度没跑还是被主动跳过。
+    """
+    resource_id = str(row["id"])
+    requested_by = str(row.get("created_by") or "")
+    snapshot = _scheduled_snapshot(row, scheduled_at=scheduled_at, schema_digest="")
+    if not requested_by:
+        return RefreshOutcome(
+            resource_id=resource_id,
+            status="failed",
+            detail="这个资源没有记录发起人，无法按计划刷新，请先手动刷新一次",
+        )
+    async with db.transaction() as conn:
+        written = await receipts_service.record_skipped(
+            conn,
+            resource_id=resource_id,
+            source_revision=int(row.get("source_revision") or 0),
+            source_snapshot=snapshot,
+            request_sha256=jsonx.canonical_digest(snapshot),
+            refresh_id=ids.new_id("rf"),
+            requested_by=requested_by,
+            scheduled_at_utc=scheduled_at,
+            code=code,
+            message=message,
+            when=when,
+        )
+    return RefreshOutcome(
+        resource_id=resource_id,
+        status="skipped",
+        detail=message if written else "这个计划时点已经记过跳过，不重复记录",
+    )
+
+
+async def _busy_outcome(
+    db: Any,
+    row: dict[str, Any],
+    *,
+    scheduled_at: datetime,
+    concurrency: str,
+    when: datetime | None,
+) -> RefreshOutcome:
+    """同资源已有活跃回执时怎么办：只由 `concurrency_policy` 决定（契约 §9.10）。
+
+    - `skip`：写终态 skipped（`attempt=0`、不读源、不出版本），这是默认行为；
+    - `queue`：什么都不写，游标也不前进，等活跃回执结束后下一拍再落这个时点。
+    """
+    if concurrency == "queue":
+        return RefreshOutcome(
+            resource_id=str(row["id"]),
+            status="skipped",
+            detail=REFRESH_QUEUED_DETAIL,
+        )
+    return await _skipped_outcome(
+        db,
+        row,
+        scheduled_at=scheduled_at,
+        code=REFRESH_MERGED_CODE,
+        message=REFRESH_MERGED_MESSAGE,
+        when=when,
+    )
+
+
+async def _scheduled_refresh(
+    db: Any,
+    row: dict[str, Any],
+    *,
+    scheduled_at: datetime,
+    keyring: Any,
+    limits: ChunkLimits,
+    max_rows: int,
+    when: datetime | None,
+    concurrency: str = "skip",
+) -> RefreshOutcome:
+    """定时刷新：先写意图回执，再走和手动刷新完全同一条执行路径。
+
+    契约 §9.10.2 要求每次同步都有持久意图，所以这里先落一条 `trigger=scheduled`
+    的回执，冻结源、计划、时点与当时的权限修订，之后的读取、出版本、错误分类全部由
+    `refresh_resource` 用同一个状态机推进。同资源已有活跃回执时交给 `_busy_outcome`
+    按并发策略处理：默认落一条 skipped，`queue` 则留给下一拍。
+    """
+    resource_id = str(row["id"])
+    active = await receipts_service.active_receipt(db, resource_id)
+    if active is not None:
+        return await _busy_outcome(
+            db, row, scheduled_at=scheduled_at, concurrency=concurrency, when=when
+        )
+    schema, key_ids = await _draft_contract(db, resource_id)
+    snapshot = _scheduled_snapshot(
+        row, scheduled_at=scheduled_at, schema_digest=store_mod.schema_fingerprint(schema, key_ids)
+    )
+    requested_by = str(row.get("created_by") or "")
+    if not requested_by:
+        return RefreshOutcome(
+            resource_id=resource_id,
+            status="failed",
+            detail="这个资源没有记录发起人，无法按计划刷新，请先手动刷新一次",
+        )
+    try:
+        async with db.transaction() as conn:
+            receipt, _created = await receipts_service.open_receipt(
+                conn,
+                resource_id=resource_id,
+                source_revision=int(row.get("source_revision") or 0),
+                trigger="scheduled",
+                source_snapshot=snapshot,
+                request_sha256=jsonx.canonical_digest(snapshot),
+                refresh_id=ids.new_id("rf"),
+                requested_by=requested_by,
+                scheduled_at_utc=scheduled_at,
+                permission_revision=await perm.current_revision(conn),
+                when=when,
+            )
+    except ApiError as exc:
+        if getattr(exc, "err", "") == "resource.refresh_conflict":
+            return await _busy_outcome(
+                db, row, scheduled_at=scheduled_at, concurrency=concurrency, when=when
+            )
+        raise
+    return await refresh_resource(
+        db,
+        resource_id,
+        refresh_id=str(receipt["id"]),
+        keyring=keyring,
+        limits=limits,
+        max_rows=max_rows,
+        when=when,
+    )
+
+
+def _report_slot_loss(
+    emit_event: Callable[..., Any] | None,
+    row: dict[str, Any],
+    *,
+    dropped: int,
+    clamped: bool,
+) -> None:
+    """把「被上限砍掉的时点」与「回溯窗口夹取」留痕：这两类丢弃不许静默发生。"""
+    resource_id = str(row.get("id") or "")
+    if dropped:
+        log.warning(
+            "资源 %s 有 %s 个计划时点超出单轮补跑上限 %s，只补最新的一批",
+            resource_id,
+            dropped,
+            MAX_CATCHUP,
+        )
+        if emit_event is not None:
+            emit_event(
+                CATCHUP_TRUNCATED_EVENT,
+                resource_id=resource_id,
+                dropped=int(dropped),
+                limit=MAX_CATCHUP,
+            )
+    if clamped:
+        log.warning(
+            "资源 %s 的计划游标早于回溯窗口 %s 小时，已夹到窗口起点",
+            resource_id,
+            MAX_LOOKBACK_HOURS,
+        )
+        if emit_event is not None:
+            emit_event(
+                LOOKBACK_CLAMPED_EVENT,
+                resource_id=resource_id,
+                lookback_hours=MAX_LOOKBACK_HOURS,
+            )
+
+
+async def refresh_due(
+    db: Any,
+    *,
+    keyring: Any = None,
+    max_rows: int = DEFAULT_MAX_ROWS,
+    limit: int = 10,
+    now: datetime | None = None,
+    when: datetime | None = None,
+    emit_event: Callable[..., Any] | None = None,
+) -> list[RefreshOutcome]:
+    """刷新所有到期资源；单个失败不影响其它（同步面按资源逐条处理）。
+
+    每行先按 `misfire_policy` 决定处理哪些时点（`coalesce_latest` 只要最新一个、
+    `run_all` 从早到晚补），每个时点再按 `concurrency_policy` 决定忙时怎么办（见
+    `_busy_outcome`）。两个策略互不影响，也不与「同一条执行路径」冲突。
+
+    `emit_event` 是给调用方（`dfc.cli.scheduler` / `dfc.cli.resource`）的留痕出口：
+    runtime 不 import cli，截断与夹取这两类静默风险必须由上层记进可观测输出。
+    """
+    limits = await load_limits(db)
+    outcomes: list[RefreshOutcome] = []
+    for row in await due_resources(db, now=now, limit=limit):
+        resource_id = str(row["id"])
+        if row.get("_cron_error"):
+            outcomes.append(
+                RefreshOutcome(
+                    resource_id=resource_id,
+                    status="failed",
+                    detail=f"refresh_cron 非法：{row['_cron_error']!r}",
+                )
+            )
+            continue
+        slots = list(row.get("_slots") or ())
+        if not slots:
+            continue
+        _report_slot_loss(
+            emit_event,
+            row,
+            dropped=int(row.get("_dropped") or 0),
+            clamped=bool(row.get("_clamped")),
+        )
+        plan = row.get("_plan") or {}
+        misfire = sources_service.policy_of(plan, "misfire_policy")
+        concurrency = sources_service.policy_of(plan, "concurrency_policy")
+        targets = slots if misfire == "run_all" else slots[-1:]
+        try:
+            for scheduled_at in targets:
+                outcome = await _scheduled_refresh(
+                    db,
+                    row,
+                    scheduled_at=scheduled_at,
+                    keyring=keyring,
+                    limits=limits,
+                    max_rows=max_rows,
+                    when=when,
+                    concurrency=concurrency,
+                )
+                outcomes.append(outcome)
+                if concurrency == "queue" and outcome.status == "skipped":
+                    # 排队策略下忙就停手：这个资源的后续时点留给下一拍，不写跳过回执
+                    break
+        except ResourceError as exc:
+            outcomes.append(RefreshOutcome(resource_id=resource_id, status="failed", detail=f"[{exc.kind}] {exc}"))
+        except Exception as exc:  # noqa: BLE001 - connector 抛的各种 ConnError 都在这层收口
+            outcomes.append(
+                RefreshOutcome(resource_id=resource_id, status="failed", detail=f"{type(exc).__name__}: {exc}")
+            )
+    return outcomes

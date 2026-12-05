@@ -1,0 +1,14 @@
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+data/
+logs/*
+!logs/.gitkeep
+node_modules/
+web/dist/
+.vite/
+*.log
+.DS_Store
+.idea/
+.vscode/

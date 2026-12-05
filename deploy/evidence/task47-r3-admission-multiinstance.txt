@@ -1,0 +1,26 @@
+# 命令: PYTHONPATH=. DFC_TEST_DB=dfc_test_unrun DFC_PGPW=111111 DFC_SECRET_KEY=48x PYTHONIOENCODING=utf-8 python -m pytest tests/integration/test_stage_admission.py tests/integration/test_multi_instance_ordering.py -v -o addopts="" -p no:cacheprovider
+# 时间: 2026-12-05 21:24:44
+============================= test session starts =============================
+platform win32 -- Python 3.13.3, pytest-9.1.1, pluggy-1.6.0 -- C:\Users\black\AppData\Local\Programs\Python\Python313\python.exe
+rootdir: C:\Users\black\Desktop\WorkerSpace\DFC
+configfile: pyproject.toml
+plugins: anyio-4.10.0, Faker-37.1.0, langsmith-0.4.59, asyncio-1.5.0, timeout-2.4.0
+asyncio: mode=Mode.STRICT, debug=False, asyncio_default_fixture_loop_scope=None, asyncio_default_test_loop_scope=function
+collecting ... collected 14 items
+
+tests/integration/test_stage_admission.py::test_schema_objects_and_constraints PASSED [  7%]
+tests/integration/test_stage_admission.py::test_enqueue_is_idempotent_and_sequence_monotonic PASSED [ 14%]
+tests/integration/test_stage_admission.py::test_record_decision_revision_and_cas PASSED [ 21%]
+tests/integration/test_stage_admission.py::test_single_owner_protection_switch_and_release PASSED [ 28%]
+tests/integration/test_stage_admission.py::test_load_node_facts_reads_quota_and_active_reservations PASSED [ 35%]
+tests/integration/test_stage_admission.py::test_layout_projection_is_read_only PASSED [ 42%]
+tests/integration/test_stage_admission.py::test_reserve_stage_takes_policy_control_before_node_locks PASSED [ 50%]
+tests/integration/test_multi_instance_ordering.py::test_two_instances_share_node_state PASSED [ 57%]
+tests/integration/test_multi_instance_ordering.py::test_duplicate_and_out_of_order_across_instances PASSED [ 64%]
+tests/integration/test_multi_instance_ordering.py::test_concurrent_same_seq_yields_single_accept PASSED [ 71%]
+tests/integration/test_multi_instance_ordering.py::test_late_report_with_older_received_at_does_not_regress PASSED [ 78%]
+tests/integration/test_multi_instance_ordering.py::test_frozen_page_expires_after_ttl PASSED [ 85%]
+tests/integration/test_multi_instance_ordering.py::test_cross_instance_snapshot_id_is_rejected_not_shared PASSED [ 92%]
+tests/integration/test_multi_instance_ordering.py::test_stale_process_snapshot_degrades_to_unknown PASSED [100%]
+
+============================= 14 passed in 52.14s =============================

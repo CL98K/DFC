@@ -1,0 +1,57 @@
+﻿task-32 restart evidence  ts=20261203-192710  base=http://127.0.0.1:8899
+
+=== 1. process tree (python.exe run_with_env) ===
+62424 parent=57440 :: "C:\Users\black\AppData\Local\Programs\Python\Python313\python.exe"  "C:\Users\black\Desktop\WorkerSpace\DFC\deploy\servicectl\windows\run_with_env.py" "C:\ProgramData\dfc\etc\dfc-api.env" --module dfc.app 
+49628 parent=11376 :: "C:\Users\black\AppData\Local\Programs\Python\Python313\python.exe"  "C:\Users\black\Desktop\WorkerSpace\DFC\deploy\servicectl\windows\run_with_env.py" "C:\ProgramData\dfc\etc\dfc-sched.env" --module dfc.cli.scheduler 
+44304 parent=46856 :: "C:\Users\black\AppData\Local\Programs\Python\Python313\python.exe"  "C:\Users\black\Desktop\WorkerSpace\DFC\deploy\servicectl\windows\run_with_env.py" "C:\ProgramData\dfc\etc\dfc-resource.env" --module dfc.cli.resource -- --interval 60 
+58736 parent=52340 :: "C:\Users\black\AppData\Local\Programs\Python\Python313\python.exe"  "C:\Users\black\Desktop\WorkerSpace\DFC\deploy\servicectl\windows\run_with_env.py" "C:\ProgramData\dfc\etc\dfc-node.env" --module dfc.cli.node_agent 
+55028 parent=66024 :: "C:\Users\black\AppData\Local\Programs\Python\Python313\python.exe"  "C:\Users\black\Desktop\WorkerSpace\DFC\deploy\servicectl\windows\run_with_env.py" "C:\ProgramData\dfc\etc\dfc-monitor.env" --module dfc.cli.monitor -- --no-supervise 
+monitor_pid=55028
+ASSERT monitor-is-parent-of-4-controls: FAIL (controls=4, mismatched=4)
+ASSERT no-worker-report-processes: PASS
+
+=== 2. login and endpoint bodies ===
+login_http=200
+token_len=46
+=== GET /readyz http=200 ===
+{"ok": true, "role": "api", "instance": "api-0", "dependencies": {"database": {"state": "ok", "reason_code": "ok", "checked_at": "2026-12-03 19:27:11"}, "schema": {"state": "ok", "reason_code": "ok", "checked_at": "2026-12-03 19:27:11"}, "keyring": {"state": "ok", "reason_code": "ok", "checked_at": "2026-12-03 19:27:11"}, "settings": {"state": "ok", "reason_code": "ok", "checked_at": "2026-12-03 19:27:11"}, "lease": {"state": "unknown", "reason_code": "lease_missing", "checked_at": "2026-12-03 19:27:11"}, "backup": {"state": "unknown", "reason_code": "backup_unknown", "checked_at": "2026-12-03 19:27:11"}}}
+
+=== GET /api/v1/readiness http=200 ===
+{"code": 0, "message": "ok", "data": {"sampled_at": "2026-12-03 19:27:11", "roles": [{"role": "api", "instance_id": "api@LAPTOP-VRCP42O5:62424", "state": "active", "last_heartbeat_at": null}, {"role": "sched", "instance_id": "scheduler@LAPTOP-VRCP42O5:49628", "state": "active", "last_heartbeat_at": null}, {"role": "resource", "instance_id": "resource@LAPTOP-VRCP42O5:44304", "state": "active", "last_heartbeat_at": null}, {"role": "node", "instance_id": "node@LAPTOP-VRCP42O5:58736", "state": "active", "last_heartbeat_at": null}], "checks": [{"name": "postgresql", "ok": true, "state": "ok", "detail": "连接可用"}, {"name": "schema", "ok": true, "state": "ok", "detail": "目标 schema manifest 一致"}, {"name": "bus_backend", "ok": true, "state": "unknown", "detail": "没有总线观测样本"}, {"name": "keyring", "ok": true, "state": "ok", "detail": "DFC_SECRET_KEY 已配置"}], "dependencies": {"postgresql": {"state": "ok", "checked_at": "2026-12-03 19:27:11"}, "tls": {"state": "unknown", "detail": "本构建未配置 TLS 监听/mTLS 终结"}, "worker_isolation": {"state": "unknown", "detail": "worker 运行在 NODE 主机、由节点 OS/servicectl 监管，控制面不观测其进程"}, "backup": {"state": "unknown", "last_success_at": null, "age_seconds": null, "rpo_target_seconds": 900, "rto_target_seconds": 3600, "retention_days": 30, "drill_at": null, "detail": "台账中没有任何成功备份记录；从未执行过隔离恢复演练（dfc_backup_drill 为空）（readiness 只报告台账事实，不声称已达成 RPO/RTO）"}, "high_availability": {"state": "not_provided", "detail": "单一 PostgreSQL 实例，未提供复制/故障切换；readiness 不构成 HA 声明"}}, "ready": true, "blocked_reasons": [], "pg_archive": {"quality": "fresh", "quality_reason": null, "sampled_at": "2026-12-03 19:27:11", "target_dir": null, "pending_restart": false, "settings": {"archive_command": {"value": "D:\\LenovoSoftstore\\pgsql\\bin\\dfc_archive_wal.bat \"%p\" \"%f\"", "pending_restart": false}, "archive_mode": {"value": "on", "pending_restart": false}, "archive_timeout": {"value": "300", "pending_restart": false}, "wal_level": {"value": "replica", "pending_restart": false}}, "archiver": {"archived_count": 1677, "failed_count": 3, "last_archived_wal": "000000010000000E000000EF", "last_archived_time": "2026-12-03 19:24:29", "last_failed_wal": "000000010000000800000077", "last_failed_time": "2026-11-29 22:39:36", "stats_reset": "2026-11-21 22:03:13"}}}}
+
+=== GET /api/v1/system-status/services http=200 ===
+{"code": 0, "message": "ok", "data": {"items": [{"component": "dfc-api", "node_id": null, "instance_id": "api@LAPTOP-VRCP42O5:62424", "liveness": "alive", "readiness": "ready", "observed_at": "2026-12-03 19:27:01", "received_at": "2026-12-03 19:27:01", "last_seen_at": "2026-12-03 19:27:01", "age_sec": 9, "stale": false, "evidence_source": "self", "quality": "valid", "quality_reason": null, "reason_code": null, "evidence_revision": 5427}, {"component": "dfc-scheduler", "node_id": null, "instance_id": "scheduler@LAPTOP-VRCP42O5:49628", "liveness": "alive", "readiness": "ready", "observed_at": "2026-12-03 19:26:58", "received_at": "2026-12-03 19:26:58", "last_seen_at": "2026-12-03 19:26:58", "age_sec": 12, "stale": false, "evidence_source": "self", "quality": "valid", "quality_reason": null, "reason_code": null, "evidence_revision": 5424}, {"component": "dfc-resource", "node_id": null, "instance_id": "resource@LAPTOP-VRCP42O5:44304", "liveness": "alive", "readiness": "ready", "observed_at": "2026-12-03 19:26:58", "received_at": "2026-12-03 19:26:58", "last_seen_at": "2026-12-03 19:26:58", "age_sec": 12, "stale": false, "evidence_source": "self", "quality": "valid", "quality_reason": null, "reason_code": null, "evidence_revision": 5421}, {"component": "dfc-node", "node_id": null, "instance_id": "node@LAPTOP-VRCP42O5:58736", "liveness": "alive", "readiness": "ready", "observed_at": "2026-12-03 19:26:58", "received_at": "2026-12-03 19:26:58", "last_seen_at": "2026-12-03 19:26:58", "age_sec": 12, "stale": false, "evidence_source": "self", "quality": "valid", "quality_reason": null, "reason_code": null, "evidence_revision": 5425}, {"component": "dfc-monitor", "node_id": null, "instance_id": "monitor@LAPTOP-VRCP42O5:55028", "liveness": "alive", "readiness": "ready", "observed_at": "2026-12-03 19:26:15", "received_at": "2026-12-03 19:26:15", "last_seen_at": "2026-12-03 19:26:15", "age_sec": 55, "stale": false, "evidence_source": "self", "quality": "valid", "quality_reason": null, "reason_code": null, "evidence_revision": 5401}], "snapshot_revision": 5427}}
+
+=== GET /api/v1/system-status/dependencies http=200 ===
+{"code": 0, "message": "ok", "data": {"items": [{"component": "postgresql", "liveness": "alive", "readiness": "ready", "checked_at": "2026-12-03 19:27:01", "last_success_at": "2026-12-03 19:27:01", "received_at": "2026-12-03 19:27:01", "age_sec": 9, "stale": false, "evidence_source": "self", "quality": "valid", "quality_reason": null, "evidence_revision": 5419}], "snapshot_revision": 5419}}
+
+=== 3. bounded backoff (kill api python, sample :8899 every 2s) ===
+SKIP: NoKill switch set
+=== 4. journal: temp workspace delete 202 -> completed ===
+create_http=201
+workspace_id=ws_2475eecd0169
+workspace_etag="workspace-1" permission_revision=21
+member_remove http=200 uid=u815b4164f1d5
+workspace_etag_before_delete="workspace-1"
+delete_http=202
+=== DELETE /api/v1/workspaces/ws_2475eecd0169 ===
+{"code": 0, "message": "ok", "data": {"workspace_id": "ws_2475eecd0169", "operation_id": "del_e65324c8998f", "state": "pending", "revision": 2, "status_url": "/workspaces/ws_2475eecd0169/deletion"}}
+
+poll t=0s http=200 state=completed
+=== final deletion status ===
+{"code": 0, "message": "ok", "data": {"workspace_id": "ws_2475eecd0169", "operation_id": "del_e65324c8998f", "state": "completed", "revision": 2, "workspace_revision": 2, "phase": "completed", "blocked_reasons": [], "updated_at": "2026-12-03 19:27:11"}}
+
+get_after_delete_http=404 (expect 404)
+
+=== 5. task-36: ws_4af67157726f deletion state ===
+=== GET /api/v1/workspaces/ws_4af67157726f/deletion http=200 ===
+{"code": 0, "message": "ok", "data": {"workspace_id": "ws_4af67157726f", "operation_id": "del_612909d28937", "state": "pending", "revision": 14, "workspace_revision": 1, "phase": "cleaning", "blocked_reasons": [], "updated_at": "2026-12-03 12:15:13"}}
+
+
+=== 6. journal files (C:\ProgramData\dfc\journal) ===
+head.json exists=True records.log exists=True
+head.json:
+{"record_hash":"3490fd11cb7bf7611828f8b80678a5ad6cda494def7ea2406a8e5aa5744f50ac","sequence":7,"updated_at":"2026-12-03 19:27:11"}
+records.log tail 2 (signature truncated 12+12):
+{"audit_snapshot":{"direction":"datasource","operation_id":"del_484ebd0c15c3","requested_at":"2026-12-03 19:27:03","requested_by":"u815b4164f1d5","status":"active","workspace_id":"ws_1e9df2fd6af6","workspace_name":"t32probe-1796297005","workspace_revision":1},"event_id":"del_484ebd0c15c3:completed","event_type":"workspace.deletion.completed","key_version":"k1","operation_id":"del_484ebd0c15c3","previous_record_hash":"3550f533b5787287584109a8b78230dd7a6795abc1a954942d46991fc5e076bd","record_hash":"e62a3d85dc59f11bdb9d0a79281c41aadb4c2fd055aa9add671e44e757142bc7","request_hash":"44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a","requested_at":"2026-12-03 19:27:03","requested_by":"u815b4164f1d5","schema_version":1,"sequence":6,"signature":"GeVrh+X+pqrF2MMsB62cTwwQPKlF3Cz3wIfAP9kB9JwWrZus5WH32IUmkW6QA/wSmGGmTD7KzVI+hfix+atCDg==","workspace_id":"ws_1e9df2fd6af6","workspace_revision":1}
+{"audit_snapshot":{"direction":"datasource","operation_id":"del_e65324c8998f","requested_at":"2026-12-03 19:27:11","requested_by":"u815b4164f1d5","status":"active","workspace_id":"ws_2475eecd0169","workspace_name":"task32-evidence-20261203-192710","workspace_revision":1},"event_id":"del_e65324c8998f:completed","event_type":"workspace.deletion.completed","key_version":"k1","operation_id":"del_e65324c8998f","previous_record_hash":"e62a3d85dc59f11bdb9d0a79281c41aadb4c2fd055aa9add671e44e757142bc7","record_hash":"3490fd11cb7bf7611828f8b80678a5ad6cda494def7ea2406a8e5aa5744f50ac","request_hash":"44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a","requested_at":"2026-12-03 19:27:11","requested_by":"u815b4164f1d5","schema_version":1,"sequence":7,"signature":"6eYAsDcSi4AxuNplduwsm/X7qHYabdLTm55mkNYjA/XGIjJloaQveu/hwedFBt75/q1rHNi23UpXrrE8CvJ3Bw==","workspace_id":"ws_2475eecd0169","workspace_revision":1}

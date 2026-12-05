@@ -1,0 +1,47 @@
+# DFC 备份单元 systemd 模板 —— **未在任何真实环境验证**（模板，按部署机实际路径/账号校正后再用）。
+# 安装：sudo cp deploy/systemd/dfc-backup.service /etc/systemd/system/ && sudo systemctl daemon-reload
+# 前置：已建 dfc 系统用户与组；/etc/dfc/dfc-backup.env 存在且为 600 root:dfc；
+#       pg_dump/pg_restore 在本机（--pq-bin 或用 DFC_PG_BIN 指路径）；
+#       staging 目录 /var/lib/dfc/backup 已建且属 dfc:dfc，且该目录容量足够放 retention 天数的产物。
+# 迁移不由此单元执行：先 `python -m dfc.store.migrate --migrate-only`（建 dfc_backup_run / dfc_backup_drill）。
+#
+# 诚实边界（见 deploy/README.md §4.1）：
+#   * 只保护 PostgreSQL 单库；不含密钥环、对象存储、NATS 状态、NODE 本地资源。
+#   * 没有连续 WAL/PITR，RPO 目标未达成；rto_seconds 只是恢复片段耗时。
+#   * staging 与数据库同机，**不是独立故障域**；异地副本须由 operator 另行搬运并校验。
+#   * 本单元**不做** --drill：演练会 CREATE/DROP DATABASE，属有副作用操作，逐次授权后手工执行：
+#       sudo -u dfc env $(cat /etc/dfc/dfc-backup.env | xargs) \
+#         /opt/dfc/.venv/bin/python -m dfc.cli.backup --once --drill --approved-by <操作人>
+#     并把计划/实际时间、恢复集、版本、观察到的 RPO/RTO、失败处置回填到演练记录与月报。
+
+[Unit]
+Description=DFC Backup (数织云 Data Fabric Cloud, PostgreSQL pg_dump 台账)
+Documentation=file:/opt/dfc/deploy/README.md
+After=network-online.target postgresql.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=dfc
+Group=dfc
+WorkingDirectory=/opt/dfc
+# 含 DFC_DB_DSN 与 PGPASSWORD（pg_dump 读环境变量，不进 argv）；必须 600 root:dfc，禁止入库
+EnvironmentFile=/etc/dfc/dfc-backup.env
+Environment=PYTHONUNBUFFERED=1
+# 900 秒一次；--staging-dir 与 --retention-days 按部署策略调整
+ExecStart=/opt/dfc/.venv/bin/python -m dfc.cli.backup --interval 900 --staging-dir /var/lib/dfc/backup --retention-days 30
+# 备份失败不应无限重启掩盖问题：交给日志与 readiness 的 failed 状态暴露
+Restart=on-failure
+RestartSec=30
+TimeoutStopSec=60
+KillSignal=SIGTERM
+# 加固：只允许写 staging
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=/var/lib/dfc/backup /opt/dfc/logs
+LimitNOFILE=65535
+
+[Install]
+WantedBy=multi-user.target

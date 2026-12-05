@@ -1,0 +1,75 @@
+<script setup>
+import { computed, onMounted, reactive, ref } from 'vue'
+import ErrorAlert from '@/components/prod/ErrorAlert.vue'
+import { api } from '@/api/client'
+import { compactQuery, errInfo, pageOf } from '@/utils/prod'
+
+const loading = ref(false)
+const error = ref(null)
+const rows = ref([])
+const total = ref(0)
+const page = ref(1)
+
+const filters = reactive({ action: '', keyword: '', range: null, size: 20 })
+
+const pageCount = computed(() => Math.max(1, Math.ceil(total.value / filters.size)))
+
+const RESULT_TEXT = { ok: '成功', denied: '无权限', error: '失败' }
+const RESULT_TYPE = { ok: 'success', denied: 'warning', error: 'danger' }
+
+function resultText(v) {
+  return RESULT_TEXT[v] || v || '—'
+}
+
+function resultType(v) {
+  return RESULT_TYPE[v] || 'info'
+}
+
+function queryOf() {
+  const q = compactQuery({
+    page: page.value,
+    size: filters.size,
+    action: filters.action,
+    keyword: filters.keyword,
+  })
+  if (Array.isArray(filters.range) && filters.range.length === 2) {
+    q.from = filters.range[0]
+    q.to = filters.range[1]
+  }
+  return q
+}
+
+async function load() {
+  loading.value = true
+  error.value = null
+  try {
+    const paged = pageOf(await api.get('/audits', { query: queryOf() }), filters.size)
+    rows.value = paged.items
+    total.value = paged.total
+    // 服务端可能夹取 size（≤200），以服务端的 page/size 为准
+    if (paged.page !== page.value) page.value = paged.page
+  } catch (e) {
+    error.value = errInfo(e)
+    rows.value = []
+    total.value = 0
+  } finally {
+    loading.value = false
+  }
+}
+
+function search() {
+  page.value = 1
+  load()
+}
+
+function resetFilters() {
+  filters.action = ''
+  filters.keyword = ''
+  filters.range = null
+  page.value = 1
+  load()
+}
+
+onMounted(load)
+</script>
+

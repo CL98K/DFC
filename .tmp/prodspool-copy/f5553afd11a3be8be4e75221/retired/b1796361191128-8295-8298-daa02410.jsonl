@@ -1,0 +1,4 @@
+{"e":{"level":"INFO","logger":"asyncssh","msg":"[conn=2] Auth for user xcl succeeded","sequence":8295,"truncated":false,"ts":"2026-12-04T09:35:06.300Z"},"h":"deec68361e5b5ad277a180297fd753eae95615269f3903a4bf897b10f7c511f3"}
+{"e":{"level":"INFO","logger":"asyncssh","msg":"[conn=2, chan=0] Requesting new SSH session","sequence":8296,"truncated":false,"ts":"2026-12-04T09:35:06.301Z"},"h":"151d093ae4bfe2a8798ce31956a46e3266b63b51aaaafb74afcf07c4c29e5dc9"}
+{"e":{"level":"INFO","logger":"asyncssh","msg":"[conn=2, chan=0]   Interactive shell requested","sequence":8297,"truncated":false,"ts":"2026-12-04T09:35:06.485Z"},"h":"a40fef1ae7122344cd9771d249c6a282aaea30525d7bba3a4250df8c27c120fa"}
+{"e":{"level":"INFO","logger":"asyncssh","msg":"[conn=2, chan=0] Sending window size change: 136x18","sequence":8298,"truncated":false,"ts":"2026-12-04T09:35:06.566Z"},"h":"2a41201926b9523e67860a678ab805cb74b463f43a90cedd61cb47cbc6aa5ece"}

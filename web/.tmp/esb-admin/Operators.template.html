@@ -1,0 +1,468 @@
+<template>
+  <div class="page">
+    <div class="page-head">
+      <div class="page-heading">
+        <h1 class="page-title">算子库</h1>
+        <p class="page-desc">
+          内置与自建算子的统一目录。列表以「输入输出」描述行级形态，详情抽屉承载参数声明与版本历史；自建算子按草稿、试算、发布流转。
+        </p>
+      </div>
+      <div class="page-actions">
+        <el-button size="small" :loading="loading" @click="load">刷新</el-button>
+        <el-button size="small" type="primary" :disabled="!canMaintain" @click="openCreate">新建算子</el-button>
+      </div>
+    </div>
+
+    <div v-if="!canMaintain" class="notice-line">
+      <span class="pill warn">只读</span>
+      <span class="dim small">算子维护需要 super 角色；新建、编辑、试算、发布、下线与删除会被服务端拒绝。</span>
+    </div>
+
+    <ErrorAlert v-if="error" :error="error" class="mb12" retryable @retry="load" />
+
+    <div class="card filter-card">
+      <div class="filters">
+        <span class="field-label">分类</span>
+        <el-select v-model="filters.kind" size="small" placeholder="全部分类">
+          <el-option label="全部分类" value="" />
+          <el-option label="内置" value="builtin" />
+          <el-option label="自建" value="user" />
+        </el-select>
+        <span class="field-label">状态</span>
+        <el-select v-model="filters.status" size="small" placeholder="全部状态">
+          <el-option label="全部状态" value="" />
+          <el-option v-for="(text, key) in STATUS_TEXT" :key="key" :label="text" :value="key" />
+        </el-select>
+        <el-input
+          v-model="keyword"
+          class="text"
+          size="small"
+          clearable
+          placeholder="搜索算子标识或显示名"
+        />
+        <span class="spacer"></span>
+        <span class="dim small num">共 {{ rows.length }} 个 · 内置 {{ builtinCount }} · 自建 {{ userCount }}</span>
+      </div>
+    </div>
+
+    <div class="split-aside operators-layout">
+      <aside class="card side-nav">
+        <div class="card-head">
+          <div class="card-title"><span class="dot"></span>分类</div>
+        </div>
+        <div class="card-body tight nav-body">
+          <button
+            type="button"
+            class="nav-item"
+            :class="{ active: filters.kind === '' }"
+            @click="filters.kind = ''"
+          >
+            <span class="nav-name">全部算子</span>
+            <span class="nav-count num">{{ items.length }}</span>
+          </button>
+          <button
+            type="button"
+            class="nav-item"
+            :class="{ active: filters.kind === 'builtin' }"
+            @click="filters.kind = 'builtin'"
+          >
+            <span class="nav-name">内置</span>
+            <span class="nav-count num">{{ builtinCount }}</span>
+          </button>
+          <button
+            type="button"
+            class="nav-item"
+            :class="{ active: filters.kind === 'user' }"
+            @click="filters.kind = 'user'"
+          >
+            <span class="nav-name">自建</span>
+            <span class="nav-count num">{{ userCount }}</span>
+          </button>
+        </div>
+        <div class="side-section">
+          <div class="section-label">按状态</div>
+          <button
+            type="button"
+            class="nav-item"
+            :class="{ active: filters.status === '' }"
+            @click="filters.status = ''"
+          >
+            <span class="nav-name">全部状态</span>
+            <span class="nav-count num">{{ items.length }}</span>
+          </button>
+          <button
+            v-for="(text, key) in STATUS_TEXT"
+            :key="key"
+            type="button"
+            class="nav-item"
+            :class="{ active: filters.status === key }"
+            @click="filters.status = key"
+          >
+            <span class="nav-name">{{ text }}</span>
+            <span class="nav-count num">{{ items.filter((it) => it.status === key).length }}</span>
+          </button>
+        </div>
+        <div class="side-foot dim small">已发布的自建算子不可直接编辑，需另起新版本。</div>
+      </aside>
+
+      <section class="card">
+        <div class="card-head">
+          <div class="card-title"><span class="dot"></span>算子清单</div>
+          <span class="dim small">操作固定在右侧</span>
+        </div>
+        <div class="card-body flush">
+          <div class="table-scroll">
+            <el-table v-loading="loading" :data="rows" size="small" row-key="op">
+              <el-table-column label="名称" min-width="230">
+                <template #default="{ row }">
+                  <div class="cell-main">{{ row.name || '未命名' }}</div>
+                  <div class="cell-sub mono break-all">{{ row.op }}</div>
+                </template>
+              </el-table-column>
+              <el-table-column label="分类" width="96">
+                <template #default="{ row }">
+                  <span class="pill" :class="row.kind === 'builtin' ? 'info' : ''">
+                    <span class="dot-sm"></span>{{ row.kind === 'builtin' ? '内置' : '自建' }}
+                  </span>
+                </template>
+              </el-table-column>
+              <el-table-column label="输入输出类型" width="132">
+                <template #default="{ row }">
+                  <div class="cell-main">{{ ROWS_EFFECT_TEXT[row.rows_effect] || row.rows_effect || '—' }}</div>
+                  <div class="cell-sub">行数影响</div>
+                </template>
+              </el-table-column>
+              <el-table-column label="版本" width="84">
+                <template #default="{ row }"><span class="mono">{{ row.version || '—' }}</span></template>
+              </el-table-column>
+              <el-table-column label="状态" width="100">
+                <template #default="{ row }">
+                  <span
+                    class="pill"
+                    :class="row.status === 'published' ? 'ok' : row.status === 'tested' ? 'warn' : row.status === 'draft' ? 'info' : ''"
+                  >
+                    <span class="dot-sm"></span>{{ statusTextOf(row.status) }}
+                  </span>
+                </template>
+              </el-table-column>
+              <el-table-column label="操作" width="250" fixed="right">
+                <template #default="{ row }">
+                  <div class="row-actions">
+                    <el-button link size="small" @click="openDetail(row)">详情</el-button>
+                    <template v-if="canMaintain && row.kind === 'user'">
+                      <el-button link size="small" :disabled="busyOp === row.op" @click="openTest(row)">试算</el-button>
+                      <el-button link size="small" :disabled="busyOp === row.op" @click="openEdit(row)">编辑</el-button>
+                    </template>
+                    <el-button v-if="canPublish(row)" link size="small" type="primary" @click="openPublish(row)">发布</el-button>
+                    <el-button v-if="canOffline(row)" link size="small" :disabled="busyOp === row.op" @click="doOffline(row)">下线</el-button>
+                    <el-button
+                      v-if="canMaintain && row.kind === 'user'"
+                      link
+                      size="small"
+                      type="danger"
+                      :disabled="busyOp === row.op"
+                      @click="doDeleteOp(row)"
+                    >删除</el-button>
+                  </div>
+                </template>
+              </el-table-column>
+              <template #empty>
+                <div class="empty-box table-empty">
+                  <div class="empty-icon">▦</div>
+                  <div class="empty-title">没有匹配的算子</div>
+                  <div class="empty-desc">调整分类、状态或关键字；也可以新建一个自建算子。</div>
+                </div>
+              </template>
+            </el-table>
+          </div>
+        </div>
+      </section>
+    </div>
+
+    <!-- 详情 / 版本历史 / 参数表 -->
+    <el-drawer v-model="detailVisible" :title="detail?.name || '算子详情'" size="62%" @closed="onDetailClosed">
+      <div v-loading="detailLoading" class="drawer-body">
+        <ErrorAlert v-if="detailError" :error="detailError" class="mb12" retryable @retry="reloadDetail" />
+        <template v-if="detail">
+          <div class="kv-cells">
+            <div class="kv-cell">
+              <div class="k">算子标识</div>
+              <div class="v mono break-all">{{ detail.op }}</div>
+            </div>
+            <div class="kv-cell">
+              <div class="k">分类</div>
+              <div class="v">{{ detail.kind === 'builtin' ? '内置' : '自建' }}</div>
+            </div>
+            <div class="kv-cell">
+              <div class="k">当前版本</div>
+              <div class="v mono">{{ detail.version || '—' }}</div>
+            </div>
+            <div class="kv-cell">
+              <div class="k">形态</div>
+              <div class="v">{{ FORM_TEXT[detail.form] || detail.form || '—' }}</div>
+            </div>
+            <div class="kv-cell">
+              <div class="k">输入输出类型</div>
+              <div class="v">{{ ROWS_EFFECT_TEXT[detail.rows_effect] || detail.rows_effect || '—' }}</div>
+            </div>
+            <div class="kv-cell">
+              <div class="k">归属</div>
+              <div class="v mono">{{ detail.owner || '内置（无归属）' }}</div>
+            </div>
+          </div>
+
+          <p v-if="detail.doc" class="doc-line">{{ detail.doc }}</p>
+
+          <div class="section-label">版本历史 · {{ detailVersions.length }}</div>
+          <div class="table-scroll">
+            <el-table :data="detailVersions" size="small" row-key="version">
+              <el-table-column label="版本" width="76">
+                <template #default="{ row }"><span class="mono">{{ row.version }}</span></template>
+              </el-table-column>
+              <el-table-column label="状态" width="92">
+                <template #default="{ row }">
+                  <el-tag size="small" :type="statusTypeOf(row.status)">{{ statusTextOf(row.status) }}</el-tag>
+                </template>
+              </el-table-column>
+              <el-table-column label="行数影响" width="104">
+                <template #default="{ row }">
+                  <span class="mono">{{ ROWS_EFFECT_TEXT[row.rows_effect] || row.rows_effect || '—' }}</span>
+                </template>
+              </el-table-column>
+              <el-table-column label="代码摘要" min-width="140">
+                <template #default="{ row }"><span class="mono dim">{{ shortHash(row.code_sha256) }}</span></template>
+              </el-table-column>
+              <el-table-column label="时间" width="152">
+                <template #default="{ row }"><span class="mono dim">{{ row.ts || '—' }}</span></template>
+              </el-table-column>
+              <el-table-column label="备注" min-width="120" show-overflow-tooltip>
+                <template #default="{ row }">{{ row.note || '—' }}</template>
+              </el-table-column>
+              <el-table-column label="操作" width="132" fixed="right">
+                <template #default="{ row }">
+                  <div class="row-actions">
+                    <el-button
+                      v-if="canMaintain && detail.kind === 'user'"
+                      link
+                      size="small"
+                      @click="useVersion(row.version)"
+                    >试算</el-button>
+                    <el-button
+                      v-if="canMaintain && detail.kind === 'user'"
+                      link
+                      size="small"
+                      type="danger"
+                      :disabled="busyOp === detail.op"
+                      @click="doDeleteVersion(row)"
+                    >删除</el-button>
+                  </div>
+                </template>
+              </el-table-column>
+              <template #empty>
+                <div class="empty-box compact">
+                  <div class="empty-title">没有历史版本</div>
+                  <div class="empty-desc">该算子还没有可展示的版本记录。</div>
+                </div>
+              </template>
+            </el-table>
+          </div>
+
+          <div class="section-label mt16">参数声明（params）</div>
+          <div v-if="detail.params && Object.keys(detail.params).length" class="param-table">
+            <div class="param-row param-head"><span>参数</span><span>示例值</span></div>
+            <div v-for="(value, key) in detail.params" :key="key" class="param-row">
+              <span class="mono break-all">{{ key }}</span>
+              <span class="mono small break-all">{{ pretty(value) }}</span>
+            </div>
+          </div>
+          <div v-else class="dim small">无参数声明。</div>
+
+          <template v-if="detail.code">
+            <div class="section-label mt16">算子代码（仅 super 可见）</div>
+            <pre class="code-pre">{{ detail.code }}</pre>
+          </template>
+          <div v-else-if="detail.kind === 'builtin'" class="dim small mt8">
+            内置算子由服务端实现，不提供源码；自建算子发布后会内联进 model package，运行期不再读算子库。
+          </div>
+        </template>
+      </div>
+    </el-drawer>
+
+    <!-- 新建 / 编辑（编辑 = 以 base_version 为基线另起一个新草稿版本） -->
+    <el-dialog
+      v-model="formVisible"
+      :title="formMode === 'create' ? '新建算子' : '编辑算子（产生新版本）'"
+      width="720px"
+      top="7vh"
+      @closed="resetForm"
+    >
+      <el-form :model="form" label-width="120px" size="small">
+        <el-form-item label="算子标识" required>
+          <el-input
+            v-model="form.op_name"
+            :disabled="formMode === 'edit'"
+            maxlength="32"
+            placeholder="只允许 [a-z][a-z0-9_]{0,31}，如 clean_phone"
+          />
+          <div class="dim small mt8">
+            服务端拼成 <span class="mono">u.&lt;账号&gt;.&lt;算子标识&gt;</span>；创建后不可改名。
+          </div>
+        </el-form-item>
+        <el-form-item label="显示名" required>
+          <el-input v-model="form.name" maxlength="64" show-word-limit placeholder="流程里下拉展示的名字" />
+        </el-form-item>
+        <el-form-item v-if="formMode === 'create'" label="所属空间">
+          <el-select v-model="workspaceId" style="width: 100%" placeholder="选择工作空间">
+            <el-option v-for="w in workspaces" :key="w.id" :label="w.name" :value="w.id" />
+          </el-select>
+          <div class="dim small mt8">
+            选择算子归属的工作空间。注意：当前服务端在建算子时尚未按此字段归位，新建算子统一落在默认空间根；选择仅作登记参考。
+          </div>
+        </el-form-item>
+        <el-form-item v-if="formMode === 'edit'" label="基线版本" required>
+          <span class="mono">{{ form.base_version }}</span>
+          <span class="dim small" style="margin-left: 10px">服务端校验：与最新版本不一致 → 409 operator.version_conflict</span>
+        </el-form-item>
+        <el-form-item label="形态 form" required>
+          <el-select v-model="form.form" style="width: 100%" :disabled="formMode === 'edit'">
+            <el-option v-for="(text, key) in FORM_TEXT" :key="key" :label="`${key} · ${text}`" :value="key" />
+          </el-select>
+        </el-form-item>
+        <el-form-item label="行数影响" required>
+          <el-select v-model="form.rows_effect" style="width: 100%">
+            <el-option
+              v-for="opt in effectOptions"
+              :key="opt"
+              :label="`${opt} · ${ROWS_EFFECT_TEXT[opt] || opt}`"
+              :value="opt"
+            />
+          </el-select>
+        </el-form-item>
+        <el-form-item label="算子代码" required>
+          <el-input v-model="form.code" type="textarea" :rows="10" class="mono-input" placeholder="value/apply: def value(row, params) -> dict | None" />
+          <div class="dim small mt8">
+            入口函数名与 form 一一对应：value/apply 逐行返回 dict（apply 可返回 None 表示丢行）；batch/expand 整表返回 list。
+          </div>
+        </el-form-item>
+        <el-form-item label="参数声明">
+          <el-input v-model="form.params" type="textarea" :rows="3" class="mono-input" placeholder='{} 或 {"prefix": "86"}' />
+          <div class="dim small mt8">JSON 对象；试算时 params 不得包含此处未声明的键。</div>
+        </el-form-item>
+        <el-form-item label="说明 doc">
+          <el-input v-model="form.doc" type="textarea" :rows="2" maxlength="2000" placeholder="这个算子做什么、参数含义" />
+        </el-form-item>
+        <el-form-item v-if="formMode === 'edit'" label="版本备注">
+          <el-input v-model="form.note" maxlength="200" placeholder="本次改动的说明（落 note 列）" />
+        </el-form-item>
+        <ErrorAlert v-if="formError" :error="formError" class="mb12" />
+      </el-form>
+      <template #footer>
+        <el-button size="small" @click="formVisible = false">取消</el-button>
+        <el-button size="small" type="primary" :loading="formSaving" @click="submitForm">
+          {{ formMode === 'create' ? '创建草稿' : '保存为新版本' }}
+        </el-button>
+      </template>
+    </el-dialog>
+
+    <!-- 试算：三关（schema 自洽 / 样例试算 / 行数契约），通过后给 test_id 供发布使用 -->
+    <el-dialog v-model="testVisible" :title="`算子试算 · ${testOp}`" width="820px" top="5vh" @closed="resetTest">
+      <div v-loading="testDetailLoading" class="test-body">
+        <div class="kv-line mb12">
+          <span class="dim">形态</span><span>{{ FORM_TEXT[testForm] || testForm || '—' }}</span>
+          <span class="dim">行数影响</span>
+          <span class="mono">{{ ROWS_EFFECT_TEXT[testRowsEffect] || testRowsEffect || '—' }}</span>
+          <span class="dim">版本</span>
+          <el-select v-model="test.version" size="small" style="width: 120px">
+            <el-option v-for="v in testVersions" :key="v" :label="v" :value="v" />
+          </el-select>
+        </div>
+        <el-form :model="test" label-width="140px" size="small">
+          <el-form-item label="样例行 sample_rows" required>
+            <el-input v-model="test.sample_rows" type="textarea" :rows="4" class="mono-input" />
+            <div class="dim small mt8">非空数组，≤200 行 / ≤256 KiB；输入 schema 里的字段必须至少出现在某一行。</div>
+          </el-form-item>
+          <el-form-item label="输入 schema" required>
+            <el-input v-model="test.input_schema" type="textarea" :rows="3" class="mono-input" />
+          </el-form-item>
+          <el-form-item label="输出 schema" required>
+            <el-input v-model="test.output_schema" type="textarea" :rows="3" class="mono-input" />
+          </el-form-item>
+          <el-form-item v-if="testForm === 'value'" label="标量 schema">
+            <el-input v-model="test.expected_scalar_schema" type="textarea" :rows="2" class="mono-input" />
+            <div class="dim small mt8">value 形态必须给；target_field 必须属于 output_schema。</div>
+          </el-form-item>
+          <el-form-item v-if="testForm === 'value'" label="目标字段">
+            <el-input v-model="test.target_field" placeholder="写入哪个输出字段" />
+          </el-form-item>
+          <el-form-item label="运行参数 params" required>
+            <el-input v-model="test.params" type="textarea" :rows="3" class="mono-input" />
+            <div class="dim small mt8">可以为空对象 <span class="mono">{}</span>，但不能省略。</div>
+          </el-form-item>
+          <ErrorAlert v-if="testError" :error="testError" class="mb12" />
+        </el-form>
+
+        <div v-if="testResult" class="card mt8">
+          <div class="card-head">
+            <div class="card-title">
+              <span class="dot"></span>试算结果
+              <el-tag size="small" :type="testResult.ok ? 'success' : 'danger'">{{ testResult.ok ? '通过' : '未通过' }}</el-tag>
+            </div>
+            <div class="flex items-center gap8">
+              <span class="dim small">行数 {{ fmtInt(testResult.rows_out) }} · 耗时 {{ fmtMs(testResult.ms) }}</span>
+            </div>
+          </div>
+          <div class="card-body">
+            <div class="kv-line mb12">
+              <span class="dim">test_id</span><span class="mono">{{ testResult.test_id || '—' }}</span>
+              <span class="dim">code_sha256</span><span class="mono">{{ shortHash(testResult.code_sha256) }}</span>
+            </div>
+            <el-table :data="testChecks" size="small">
+              <el-table-column label="检查项" width="150">
+                <template #default="{ row }">{{ row.name }}</template>
+              </el-table-column>
+              <el-table-column label="结果" width="80">
+                <template #default="{ row }">
+                  <el-tag size="small" :type="row.ok ? 'success' : 'danger'">{{ row.ok ? '通过' : '失败' }}</el-tag>
+                </template>
+              </el-table-column>
+              <el-table-column label="详情" min-width="280">
+                <template #default="{ row }"><span class="small">{{ row.detail || '—' }}</span></template>
+              </el-table-column>
+            </el-table>
+          </div>
+        </div>
+      </div>
+      <template #footer>
+        <el-button size="small" @click="testVisible = false">关闭</el-button>
+        <el-button size="small" type="primary" :loading="testRunning" :disabled="testDetailLoading" @click="runTest">开始试算</el-button>
+        <el-button
+          size="small"
+          type="success"
+          :disabled="!testResult?.ok || publishSaving"
+          :loading="publishSaving"
+          @click="publishFromTest"
+        >用此报告发布</el-button>
+      </template>
+    </el-dialog>
+
+    <!-- 发布：需要同版本的通过试算报告 test_id -->
+    <el-dialog v-model="publishVisible" :title="`发布算子 · ${publishTarget?.op || ''}`" width="520px" @closed="resetPublish">
+      <el-form :model="publish" label-width="110px" size="small">
+        <el-form-item label="版本" required>
+          <el-input v-model="publish.version" class="mono-input" placeholder="v1" />
+        </el-form-item>
+        <el-form-item label="test_id" required>
+          <el-input v-model="publish.test_id" class="mono-input" placeholder="ot_xxxxxxxxxxxxxxxx" />
+          <div class="dim small mt8">
+            必须是用同一版本代码 / 参数 / 形态试算通过的报告；缺失或失配 → 409 operator.test_stale。
+          </div>
+        </el-form-item>
+        <ErrorAlert v-if="publishError" :error="publishError" class="mb12" />
+      </el-form>
+      <template #footer>
+        <el-button size="small" @click="publishVisible = false">取消</el-button>
+        <el-button size="small" type="primary" :loading="publishSaving" @click="submitPublish">发布</el-button>
+      </template>
+    </el-dialog>
+  </div>
+</template>

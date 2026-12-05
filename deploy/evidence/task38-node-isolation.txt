@@ -1,0 +1,18 @@
+# DFC §3.7 38 证据：worker 隔离/监管与调度准入
+# 模板：真机执行后逐项填写；未执行时结论保持 UNRUN。
+
+时间:
+版本:
+环境:
+命令:            # python deploy/scripts/node_isolation_probe.py --api-base http://127.0.0.1:8000
+                 # python deploy/scripts/node_isolation_probe.py --from-file deploy/evidence/readiness.json
+观测:
+  - readiness: HTTP 码、ready、roles（api/sched/resource/node）
+  - worker_isolation: state / detail 原文
+  - 已知边界: 现实现固定 state=unknown，detail 说明控制面不观测 worker 进程
+  - NODE 侧证据: worker 服务状态、进程是否存在、监听端口不可达、OS 监管方式
+  - 调度准入: 未证明隔离时是否拒绝接收 worker 任务；拒绝的错误码/文案
+结论: UNRUN
+未通过项:
+  - 若 worker_isolation=unknown：本项 FAIL，需补齐 NODE 侧 OS/服务证据；
+    readiness 200 / roles.node.active 不能作为隔离证明。

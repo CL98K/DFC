@@ -1,0 +1,15 @@
+# DFC §3.7 36 故障注入证据：PostgreSQL 故障
+# 模板：真机执行后逐项填写；未执行时结论保持 UNRUN。
+
+时间:
+版本:
+环境:
+命令:            # python deploy/scripts/fault_inject.py pg-fault --pg-service postgresql-x64-16 --execute --confirm
+观测:
+  - 注入前: PG 服务状态、连接数、readiness 快照
+  - 注入: 停止 PG 的命令/退出码、控制面 readiness 状态与 blocked_reasons
+  - 降级: API 是否返回 503 而非 500/挂起；是否有连接池耗尽告警
+  - 恢复: 启动 PG 后自动重连耗时、readiness 回到 200
+  - 数据: 故障窗口内是否出现半写/重复写；关键表计数核对
+结论: UNRUN
+未通过项:

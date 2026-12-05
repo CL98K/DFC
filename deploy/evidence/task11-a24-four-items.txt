@@ -1,0 +1,34 @@
+# 清单 #11 / 台账 41 — a24 四项（2026-12-05 21:25，realm）
+
+结论：**未执行**（四项均无实机执行步骤；三项做了离线核查，结果见下表——其中保留窗有实现且单测绿，
+report TLS 与 NATS 受管身份在树内无对应制品）。
+
+原因：清单指定的步骤来源 `deploy/a24-startup.md` **在仓库中不存在**。
+`ls deploy/` → README.md etc evidence nats node-source pg register-node.py scripts servicectl systemd winsw；无 a24*。
+`docs/impl/文档与实现差异.md:144` 只留一句验证缺口：
+「41.【验证缺口】`a24-startup` 四项实机验收未做：report TLS、NATS 受管进程身份、64 MiB/14d 保留窗、
+控制服务退出证据（旧台账 :140）。」
+四项没有可执行的命令/步骤/验收口径，按清单「失败即停、不猜测」的要求不自行编造步骤。
+
+## 四项各自的现状与未执行理由
+
+离线核查（21:35 补，只读 grep，未起服务）：
+
+| 项 | 离线核查结果（可核对的制品/配置键） | 为什么这轮没做 |
+| --- | --- | --- |
+| report TLS | `dfc/config.py` 里没有任何 report TLS 配置键：只有 `nats_tls_ca()`（:417，NATS 专用）与 sslrootcert 注释（:147，PG 连接串）；`dfc/cli/reporter.py` 无 tls 相关参数 | 无配置键可解析，「TLS 配置解析」这一离线验证项本身不成立；真跑需起 report 角色+证书，步骤缺失且会抢 5432 |
+| NATS 受管进程身份 | `deploy/nats/install.ps1:7` 明写「不联网、不注册服务（服务化用 WinSW，见 README）」；`deploy/winsw/` 只有 `node-service.xml`（模板 `<name>@@NAME@@</name>`），**无 NATS 服务的 WinSW 制品** | 没有「受管进程」可核对象（服务名/账号/命令行），无法给出通过/不通过；也不自行编造安装步骤 |
+| 64 MiB/14d 保留窗 | **有实现**：`dfc/services/system/service_log.py:31` 注释「保留 ≤64MiB 且 ≤14d 先到者；全局 ≤1GiB、≤256 个登记源」，常量 `:112 SOURCE_QUOTA_BYTES = 64*1024*1024`、`:114 GLOBAL_QUOTA_BYTES = 1024*1024*1024`、`:116 MAX_SOURCES = 256`、`:118 RETENTION_SECONDS = 14*24*3600`、`:120 STALE_AFTER_SECONDS = 180`；单测 `python -m pytest tests/unit/test_service_log_spool.py tests/unit/test_service_log_capacity_alert.py -q` → **50 passed**，exit 0 | 实机保留窗需造 >64MiB 或跨 14d 的量（授权时间内做不出可信证据）；离线部分（配置值存在 + 配额/告警逻辑被单测覆盖）已完成 |
+| 控制服务退出 | `dfc/cli/` 下无控制服务入口（实际模块见 `task06-12-not-run.txt`）；无退出证据的验收口径 | 需停本机 DFC 控制服务（≤2 分钟中断）且无步骤，还会干扰并行测试，故不动 |
+
+## 判定
+- report TLS：**不支持**（无配置键、无 a24 步骤）——属未实现而非仅未验。
+- NATS 受管进程身份：**未执行**（无受管服务制品可核）。
+- 64 MiB/14d 保留窗：**通过（离线部分）**：常量与实现齐全、50 项单测绿；实机造量未做。
+- 控制服务退出：**未执行**（需运行控制服务，且与并行测试冲突）。
+
+## 建议（交给 Lead 决策，不由我执行）
+1. 先补 `deploy/a24-startup.md`（四项各给命令、期望输出、证据文件名）。其中 report TLS 在 `dfc/config.py`
+   里没有配置键、NATS 没有受管服务制品，应先在台账里改成「未实现」而非「验证缺口」；
+   64MiB/14d 保留窗已有实现与单测，只需补实机造量一条。否则每轮验收都会卡在同一条。
+2. 或把可验证的部分拆进 #7/#12 的一轮起停里顺带取证，避免再为它单独中断一次控制服务。

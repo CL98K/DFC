@@ -1,0 +1,314 @@
+<script setup>
+import { computed, onMounted, reactive, ref } from 'vue'
+import { ElMessage, ElMessageBox } from 'element-plus'
+import ErrorAlert from '@/components/prod/ErrorAlert.vue'
+import { api } from '@/api/client'
+import { arrayOf, copyText, errInfo } from '@/utils/prod'
+import { fmtInt } from '@/utils/format'
+import { useSession } from '@/stores/session'
+
+const session = useSession()
+const canWrite = computed(() => session.can('权限', '用户与角色管理', 'maintenance'))
+
+const tab = ref('users')
+
+/* ---------------- 用户 ---------------- */
+const users = ref([])
+const loadingUsers = ref(false)
+const userError = ref(null)
+const userKeyword = ref('')
+const userOpen = ref(false)
+const userSaving = ref(false)
+const userFormError = ref(null)
+const userForm = reactive({ id: '', account: '', name: '', role: '', dept: '', password: '', status: '启用' })
+
+const secretOpen = ref(false)
+const secretText = ref('')
+
+const shownUsers = computed(() => {
+  const kw = userKeyword.value.trim().toLowerCase()
+  if (!kw) return users.value
+  return users.value.filter(
+    (u) => String(u.account || '').toLowerCase().includes(kw) || String(u.name || '').toLowerCase().includes(kw),
+  )
+})
+
+async function loadUsers() {
+  loadingUsers.value = true
+  userError.value = null
+  try {
+    users.value = arrayOf(await api.get('/users'))
+  } catch (e) {
+    userError.value = errInfo(e)
+    users.value = []
+  } finally {
+    loadingUsers.value = false
+  }
+}
+
+function openUser(row) {
+  userFormError.value = null
+  if (row) {
+    userForm.id = row.id
+    userForm.account = row.account || ''
+    userForm.name = row.name || ''
+    userForm.role = row.role || ''
+    userForm.dept = row.dept || ''
+    userForm.password = ''
+    userForm.status = row.status || '启用'
+  } else {
+    userForm.id = ''
+    userForm.account = ''
+    userForm.name = ''
+    userForm.role = ''
+    userForm.dept = ''
+    userForm.password = ''
+    userForm.status = '启用'
+  }
+  userOpen.value = true
+}
+
+async function saveUser() {
+  userSaving.value = true
+  userFormError.value = null
+  try {
+    if (userForm.id) {
+      const body = { name: userForm.name, status: userForm.status }
+      if (userForm.role) body.role = userForm.role
+      if (userForm.dept) body.dept = userForm.dept
+      await api.put(`/users/${encodeURIComponent(userForm.id)}`, body)
+      ElMessage.success('用户已更新')
+    } else {
+      const body = { account: userForm.account.trim(), name: userForm.name.trim() }
+      if (userForm.role) body.role = userForm.role
+      if (userForm.dept) body.dept = userForm.dept
+      if (userForm.password.trim()) body.password = userForm.password.trim()
+      const res = await api.action('/users', body)
+      ElMessage.success('用户已创建')
+      // 契约：未传 password 时返回 {user, initial_password}，必须展示给人
+      if (res && res.initial_password) {
+        secretText.value = res.initial_password
+        secretOpen.value = true
+      }
+    }
+    userOpen.value = false
+    loadUsers()
+  } catch (e) {
+    userFormError.value = errInfo(e)
+  } finally {
+    userSaving.value = false
+  }
+}
+
+async function doReset(row) {
+  try {
+    await ElMessageBox.confirm(`重置 ${row.account} 的口令？旧口令立即失效。`, '重置口令', {
+      type: 'warning',
+      confirmButtonText: '重置',
+      cancelButtonText: '取消',
+    })
+  } catch (e) {
+    return
+  }
+  try {
+    const res = await api.action(`/users/${encodeURIComponent(row.id)}/reset`, {})
+    secretText.value = res?.password || ''
+    secretOpen.value = true
+    if (res?.note) ElMessage.info(res.note)
+  } catch (e) {
+    userError.value = errInfo(e)
+  }
+}
+
+/* ---------------- 角色 ---------------- */
+const roles = ref([])
+const loadingRoles = ref(false)
+const roleError = ref(null)
+const roleOpen = ref(false)
+const roleSaving = ref(false)
+const roleFormError = ref(null)
+const roleForm = reactive({ editing: false, key: '', name: '', desc: '', color: '', copy_from: '' })
+
+const customRoleCount = computed(() => roles.value.filter((r) => !r.builtin).length)
+
+function roleColor(key) {
+  const r = roles.value.find((x) => x.key === key)
+  return r?.color || undefined
+}
+
+async function loadRoles() {
+  loadingRoles.value = true
+  roleError.value = null
+  try {
+    roles.value = arrayOf(await api.get('/roles'))
+  } catch (e) {
+    roleError.value = errInfo(e)
+    roles.value = []
+  } finally {
+    loadingRoles.value = false
+  }
+}
+
+function openRole(row) {
+  roleFormError.value = null
+  if (row) {
+    roleForm.editing = true
+    roleForm.key = row.key
+    roleForm.name = row.name || ''
+    roleForm.desc = row.desc || ''
+    roleForm.color = row.color || ''
+    roleForm.copy_from = ''
+  } else {
+    roleForm.editing = false
+    roleForm.key = ''
+    roleForm.name = ''
+    roleForm.desc = ''
+    roleForm.color = ''
+    roleForm.copy_from = ''
+  }
+  roleOpen.value = true
+}
+
+async function saveRole() {
+  roleSaving.value = true
+  roleFormError.value = null
+  try {
+    if (roleForm.editing) {
+      const body = { name: roleForm.name }
+      if (roleForm.desc) body.desc = roleForm.desc
+      if (roleForm.color) body.color = roleForm.color
+      await api.put(`/roles/${encodeURIComponent(roleForm.key)}`, body)
+      ElMessage.success('角色已更新')
+    } else {
+      const body = { key: roleForm.key.trim(), name: roleForm.name.trim() }
+      if (roleForm.desc) body.desc = roleForm.desc
+      if (roleForm.color) body.color = roleForm.color
+      if (roleForm.copy_from) body.copy_from = roleForm.copy_from
+      await api.action('/roles', body)
+      ElMessage.success('角色已创建')
+    }
+    roleOpen.value = false
+    loadRoles()
+    loadPerm()
+  } catch (e) {
+    roleFormError.value = errInfo(e)
+  } finally {
+    roleSaving.value = false
+  }
+}
+
+async function doDeleteRole(row) {
+  try {
+    await ElMessageBox.confirm(`删除角色 ${row.name || row.key}？若还有用户属于它会失败。`, '删除角色', {
+      type: 'warning',
+      confirmButtonText: '删除',
+      cancelButtonText: '取消',
+    })
+  } catch (e) {
+    return
+  }
+  try {
+    await api.del(`/roles/${encodeURIComponent(row.key)}`)
+    ElMessage.success('角色已删除')
+    loadRoles()
+    loadPerm()
+  } catch (e) {
+    if (e?.err === 'role.in_use') ElMessage.warning(e.message || '该角色仍有用户')
+    else roleError.value = errInfo(e)
+  }
+}
+
+/* ---------------- 权限矩阵 ---------------- */
+const permRoles = ref([])
+const matrix = ref([])
+const permRevision = ref(null)
+const loadingPerm = ref(false)
+const permError = ref(null)
+const permSaving = ref(false)
+/** 改动缓存：roleKey -> Map("groupaction" -> {group, action, level}) */
+const pending = reactive({})
+
+const LOCKED_ROLES = ['super', 'auditor']
+
+function isLockedRole(key) {
+  return LOCKED_ROLES.includes(key)
+}
+
+/** 把 matrix 深拷到本地可编辑副本（levels 是对象，不能直接改接口返回的引用） */
+function fillPerm(data) {
+  permRoles.value = data?.roles || []
+  matrix.value = (data?.matrix || []).map((row) => ({
+    group: row.group,
+    action: row.action,
+    levels: { ...(row.levels || {}) },
+  }))
+  permRevision.value = data?.permission_revision ?? null
+  Object.keys(pending).forEach((k) => delete pending[k])
+}
+
+async function loadPerm() {
+  loadingPerm.value = true
+  permError.value = null
+  try {
+    fillPerm(await api.get('/permissions'))
+  } catch (e) {
+    permError.value = errInfo(e)
+    matrix.value = []
+  } finally {
+    loadingPerm.value = false
+  }
+}
+
+function levelOf(row, roleKey) {
+  const bag = pending[roleKey]
+  const hit = bag && bag.get(`${row.group}${row.action}`)
+  if (hit) return hit.level
+  return row.levels?.[roleKey] || 'none'
+}
+
+function setLevel(row, roleKey, level) {
+  if (isLockedRole(roleKey)) return
+  if (!pending[roleKey]) pending[roleKey] = new Map()
+  pending[roleKey].set(`${row.group}${row.action}`, { group: row.group, action: row.action, level })
+  // 触发视图更新：pending 是 reactive，但 Map 内部变化需要一次浅拷贝赋值
+  pending[roleKey] = new Map(pending[roleKey])
+}
+
+const dirtyRoles = computed(() =>
+  Object.keys(pending).filter((k) => pending[k] && pending[k].size > 0),
+)
+
+async function savePerm() {
+  permSaving.value = true
+  permError.value = null
+  const saved = []
+  try {
+    for (const roleKey of dirtyRoles.value) {
+      const entries = Array.from(pending[roleKey].values()).map((e) => ({
+        group: e.group,
+        action: e.action,
+        level: e.level,
+      }))
+      if (!entries.length) continue
+      const res = await api.put(`/permissions/${encodeURIComponent(roleKey)}`, { entries })
+      saved.push(roleKey)
+      if (res) fillPerm(res)
+    }
+    // 矩阵变了：让全局会话权限缓存按新矩阵重算（按钮级入口收敛随之更新）
+    if (saved.length) session.loadPermissions(true)
+    ElMessage.success(saved.length ? `已保存：${saved.join('、')}` : '没有需要保存的改动')
+  } catch (e) {
+    permError.value = errInfo(e)
+    // 已成功保存的角色不在本地回滚，失败角色保留改动以便重试（不自动重试）
+    loadPerm()
+  } finally {
+    permSaving.value = false
+  }
+}
+
+onMounted(async () => {
+  await Promise.all([loadUsers(), loadRoles()])
+  loadPerm()
+})
+</script>
+

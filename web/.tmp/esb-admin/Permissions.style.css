@@ -1,0 +1,241 @@
+<style scoped>
+.perm-tabs :deep(.el-tabs__header) {
+  margin: 0 0 16px;
+}
+.perm-tabs :deep(.el-tabs__nav-wrap::after) {
+  height: 1px;
+  background: var(--dfc-line);
+}
+.perm-tabs :deep(.el-tabs__item) {
+  font-size: 13px;
+}
+
+.error-pad {
+  padding-bottom: 4px;
+}
+.hint-warn {
+  display: block;
+  margin-top: 4px;
+  color: var(--dfc-warn);
+}
+
+/* 角色目录 + 矩阵 */
+.split-aside.matrix-layout {
+  grid-template-columns: 200px minmax(0, 1fr);
+  align-items: start;
+}
+.matrix-layout > .card + .card {
+  margin-top: 0;
+}
+.role-aside {
+  position: sticky;
+  top: 16px;
+}
+.role-list {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  max-height: 520px;
+  padding: 6px;
+  overflow-y: auto;
+}
+.role-item {
+  padding: 7px 9px;
+  border: 1px solid transparent;
+  border-radius: 8px;
+  transition: background 0.15s ease, border-color 0.15s ease;
+}
+.role-item:hover {
+  background: var(--dfc-surface-2);
+}
+.role-item.locked {
+  background: var(--dfc-surface-2);
+}
+.role-item.dirty {
+  border-color: #f5d9b8;
+  background: var(--dfc-warn-soft);
+}
+.role-main {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+.role-name {
+  overflow: hidden;
+  color: var(--dfc-text);
+  font-size: 12.5px;
+  font-weight: 600;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.role-main .mono {
+  overflow: hidden;
+  font-size: 10.5px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.role-meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  margin-top: 3px;
+}
+.role-meta .pill {
+  height: 20px;
+  font-size: 11px;
+}
+.role-foot {
+  padding: 10px 12px 12px;
+  border-top: 1px solid var(--dfc-line);
+  line-height: 1.5;
+}
+.small-empty {
+  padding: 22px 10px;
+}
+
+/* 矩阵卡片 */
+.matrix-card {
+  min-width: 0;
+}
+.matrix-card .card-head {
+  gap: 12px;
+}
+.matrix-card .toolbar {
+  flex-wrap: wrap;
+  justify-content: flex-end;
+}
+.matrix-alert {
+  margin: 12px 18px 0;
+}
+.matrix-legend {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 14px;
+  padding: 8px 18px;
+  border-bottom: 1px solid var(--dfc-line);
+  background: var(--dfc-surface-2);
+}
+.legend-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  color: var(--dfc-text-2);
+  font-size: 11.5px;
+}
+.lv-glyph {
+  font-size: 14px;
+  font-weight: 700;
+  line-height: 1;
+}
+.lv-full {
+  color: var(--dfc-success);
+}
+.lv-read {
+  color: var(--dfc-warn);
+}
+.lv-none {
+  color: var(--dfc-text-3);
+}
+.matrix-scroll {
+  overflow-x: auto;
+}
+.matrix-table :deep(.el-table__cell) {
+  padding: 5px 0;
+}
+
+/* 表头角色 */
+.th-role {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 1px;
+  padding: 4px 0;
+  line-height: 1.25;
+  white-space: normal;
+}
+.th-name {
+  color: var(--dfc-text);
+  font-size: 12px;
+  font-weight: 600;
+}
+.th-key {
+  color: var(--dfc-text-3);
+  font-size: 10.5px;
+}
+.th-lock {
+  margin-top: 2px;
+  padding: 0 5px;
+  border: 1px solid var(--dfc-line);
+  border-radius: 999px;
+  color: var(--dfc-text-3);
+  font-size: 10px;
+}
+
+/* 三态单元格 */
+.level-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 30px;
+  height: 30px;
+  padding: 0;
+  border: 1px solid var(--dfc-line);
+  border-radius: 999px;
+  background: #fff;
+  cursor: pointer;
+  transition: background 0.15s ease, border-color 0.15s ease;
+}
+.level-btn:hover:not(.is-locked) {
+  border-color: var(--dfc-primary);
+  background: var(--dfc-primary-soft);
+}
+.level-btn.is-locked {
+  cursor: default;
+  opacity: 0.85;
+}
+.level-btn.lv-full {
+  border-color: #bfe8d8;
+  background: var(--dfc-success-soft);
+}
+.level-btn.lv-read {
+  border-color: #f5d9b8;
+  background: var(--dfc-warn-soft);
+}
+.level-btn.lv-none {
+  background: var(--dfc-surface-2);
+}
+
+/* 一次性口令 */
+.secret-box {
+  padding: 12px 14px;
+  border: 1px solid var(--dfc-line);
+  border-radius: 8px;
+  background: var(--dfc-surface-2);
+  font-size: 13px;
+  letter-spacing: 0.3px;
+  word-break: break-all;
+}
+
+.small {
+  font-size: 11.5px;
+}
+.mb12 {
+  margin-bottom: 12px;
+}
+.mt8 {
+  margin-top: 8px;
+}
+
+@media (max-width: 1180px) {
+  .split-aside.matrix-layout {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .role-aside {
+    position: static;
+  }
+  .role-list {
+    max-height: 240px;
+  }
+}
+</style>

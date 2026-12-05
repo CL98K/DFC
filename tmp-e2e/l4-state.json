@@ -1,0 +1,90 @@
+{
+ "suffix": "1205095217",
+ "ws_model": {
+  "id": "ws_2f9a8740dbed",
+  "name": "L4 临时-模型-1205095217",
+  "direction": "model",
+  "revision": 1,
+  "category_id": "ct_151f375c8a9c"
+ },
+ "ws_flow": {
+  "id": "ws_0083130e781c",
+  "name": "L4 临时-流程-1205095217",
+  "direction": "flow",
+  "revision": 1,
+  "category_id": "ct_2b14f62c086d"
+ },
+ "ws_ds": {
+  "id": "ws_7a56509f88b0",
+  "name": "L4 临时-数据源-1205095217",
+  "direction": "datasource",
+  "revision": 1,
+  "category_id": "ct_eefa8c58443d"
+ },
+ "pg_schema": "l4_e2e_1205095217",
+ "ds": {
+  "id": "ds_f75dd02c52dc",
+  "name": "L4-PG-1205095217"
+ },
+ "model": {
+  "id": "mdl_1c2dd1e41234",
+  "draft_revision": 6,
+  "status": "built",
+  "version": "v4",
+  "operation_id": "pub_259d0e7f3dee",
+  "build_id": "blda7a455141796",
+  "build_status": null
+ },
+ "approver": {
+  "id": "uf7aef88559ed",
+  "account": "l4approver"
+ },
+ "flow": {
+  "id": "fl_l4_1205095217",
+  "draft_revision": 2,
+  "release": "v2",
+  "operation_id": "pub_513dda2c5f67",
+  "current_release": "v2"
+ },
+ "schedule": {
+  "revision": 8,
+  "next_run": "2026-12-05 11:57:00",
+  "etag": "\"schedule-8\""
+ },
+ "execution": {
+  "id": "exe_d06ff1f26aec",
+  "release": "v2",
+  "status": "succeeded",
+  "steps": [
+   {
+    "id": "s_mdl",
+    "name": "宽表计算",
+    "status": "succeeded",
+    "rows": 3,
+    "worker": "node_4db3c856614a:15301",
+    "cost_ms": 1436
+   },
+   {
+    "id": "s_read",
+    "name": "抽取-源表",
+    "status": "succeeded",
+    "rows": 3,
+    "worker": "node_4db3c856614a:15301",
+    "cost_ms": 2056
+   },
+   {
+    "id": "s_write",
+    "name": "写回-目标表",
+    "status": "succeeded",
+    "rows": 3,
+    "worker": "node_4db3c856614a:15301",
+    "cost_ms": 2039
+   }
+  ]
+ },
+ "replay": {
+  "same": true,
+  "id1": "exe_a7a7343b8389",
+  "id2": "exe_a7a7343b8389"
+ }
+}

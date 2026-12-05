@@ -1,0 +1,2 @@
+{"e":{"level":"INFO","logger":"dfc-api","msg":"控制面日志采集已接入：instance=api@LAPTOP-VRCP42O5:52800 component=dfc-api","sequence":1,"truncated":false,"ts":"2026-12-04T10:02:27.741Z"},"h":"608521cc0cbccd9e220a7f6ad856e82bf1bd30552bbf3b51115657912a4636ed"}
+{"e":{"level":"INFO","logger":"dfc.app","msg":"数织云 DFC API 已启动：http://127.0.0.1:8901","sequence":2,"truncated":false,"ts":"2026-12-04T10:02:27.741Z"},"h":"508cdce2124815af723aab03726ad007c48f95470976beb90437b2db74c56f10"}

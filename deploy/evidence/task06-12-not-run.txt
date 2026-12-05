@@ -1,0 +1,20 @@
+# 清单 #6/#7/#8/#9/#10/#12 — 未执行及原因（2026-12-05 21:26，realm）
+
+本机这一轮只授权并执行了 #1/#2/#3/#4/#5；其余六项在本次会话里**未执行**，逐项原因如下。
+共同原因：清单引用的命令/脚本在本仓库或本机不存在，或者执行它会越过本轮授权边界
+（杀别人的测试进程、断网、改服务安装态）。
+
+| # | 台账 | 清单要求的入口 | 实际情况 | 结论 |
+| --- | --- | --- | --- | --- |
+| 6 | 34 生产旧键历史图 | `dfc doctor legacy-keys --dsn <prod>` | `dfc/cli/` 下 **没有 doctor 模块**（`python -m dfc.cli.doctor` → No module named dfc.cli.doctor）；本机也没有生产库 DSN | 未执行：命令不存在 + 无生产库授权 |
+| 7 | 35 WinRM/WinSW | `install.ps1 -Mode install`；`dfc node list` | `find . -maxdepth 3 -name install.ps1` 只有 `deploy/nats/install.ps1`（NATS 用），没有 DFC 节点的 install.ps1；`dfc.cli.node` 也不存在（节点侧 CLI 是 `dfc.cli.node_agent`，参数为 `--execute-os-operations/--known-hosts`，没有 list 子命令） | 未执行：安装脚本与 list 命令都不存在；且真机装/卸服务属于服务安装态变更，本轮授权未覆盖 |
+| 8 | 36 八类故障 | `python scripts/fault_inject.py --scenario <八类>` | `scripts/` 下无 fault_inject.py（仅有其它脚本） | 未执行：注入脚本不存在，不自行编写替代注入器 |
+| 9 | 37 失联时序 | `netsh interface set interface ... disabled` 后恢复 | 本轮明确禁止网络中断（同机 u245/u1u3 正在跑测试，断网会污染其结论） | 未执行：授权边界排除 |
+| 10 | 38 隔离 worker 派工 | `dfc worker --isolation` + `dfc flow run <id>` | `python -m dfc.cli.worker` 存在，但 `--help` 里没有 `--isolation` 相关参数；也没有 `dfc.cli.flow` | 未执行：`--isolation` 选项不存在，派工入口也不同 |
+| 12 | 39 真实分源采集 | `dfc node logs --source node:<id>:<component>` | `dfc.cli.node` 不存在（见 #7），没有 `node logs` 子命令；需要真实 worker 先产出 runtime-log | 未执行：命令不存在；需要真实节点采集链路，本轮未起 |
+
+## 给 Lead 的可执行建议
+- #6/#7/#10/#12 的清单命令与当前 CLI 布局不一致（`dfc doctor` / `dfc node` / `dfc flow` / `--isolation` 都找不到），
+  这是**清单与实现的偏差**，不是本次验收失败；建议按实际 CLI（`dfc.cli.node_agent`、`dfc.cli.worker --plan`、
+  `dfc.cli.reporter`）重写这几行的命令，再排一轮。
+- #8 缺 `scripts/fault_inject.py`，#9 需要独立时间窗（不与其他测试并行），#7 需要明确允许改服务安装态。

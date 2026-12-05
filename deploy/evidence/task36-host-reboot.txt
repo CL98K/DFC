@@ -1,0 +1,16 @@
+# DFC §3.7 36 故障注入证据：主机重启
+# 模板：两阶段（--phase before 记录，--phase post 校验）；未执行时结论保持 UNRUN。
+
+时间:
+版本:
+环境:
+命令:            # before: ... host-reboot --phase before --evidence-out ...
+                 # post:   ... host-reboot --phase post   --evidence-out ...
+观测:
+  - before: 重启前 boot_id、PID、最后心跳、计划任务/服务自启配置
+  - 重启: shutdown /r 或 reboot 的时刻、关机耗时、是否优雅退出
+  - 自启: 开机后 DFC Node Boot / systemd unit 是否自动启动；启动耗时
+  - post: 新 boot_id/PID、readiness 200、roles 四项、心跳恢复
+  - 事件: 重启窗口是否只产生一段 node.offline，并按 heartbeat_recovered 收口
+结论: UNRUN
+未通过项:

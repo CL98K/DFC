@@ -1,0 +1,56 @@
+# 清单 #3 / 台账 27 — PG 基线：建库 → 门禁 → 恢复（2026-12-05 21:10–21:14，realm）
+
+结论：**通过（版本前提不符）**。三阶段（建库 / schema 门禁 / 备份→隔离恢复）在隔离实例上全绿；
+但清单写的是「PG 17.x」，本机只装了 **PG 19.0**（`D:\LenovoSoftstore\pgsql\bin`），
+17.x 基线本身 **未验证** —— `deploy/pg/README.md:65` 也写明生产 PG17 与开发 PG19/Windows 报告不能互相代替。
+
+## 隔离实例（不碰 5432 服务实例）
+initdb -D D:/dfc-evidence/pg/data -U postgres -A scram-sha-256 --pwfile=... -E UTF8 --locale=C
+→ Success. You can now start the database server using: ...
+页面校验和：enabled
+pg_ctl -D D:/dfc-evidence/pg/data -l D:/dfc-evidence/logs/server.log -o "-p 5434" start → PID 76340
+netstat: TCP 127.0.0.1:5434 LISTENING
+psql "host=127.0.0.1 port=5434 user=postgres dbname=postgres" -At -c "select current_setting('port'), current_setting('data_directory')"
+→ 5434 | D:/dfc-evidence/pg/data
+CREATE DATABASE dfc; → OK
+
+## 阶段 1 建库（schema 初始化）
+python -c "from dfc.store import schema; schema.apply_schema(dsn, log=print)"
+manifest_checksum = dbeb55bf84d533d8
+apply = initialized
+（`dfc.cli.db` 模块不存在；初始化入口是 `dfc.store.schema.apply_schema`，`dfc/store/schema.py:661`）
+
+## 阶段 2 门禁（启动前结构校验）
+schema.verify_schema(dsn)  （deep=False，即启动门禁口径）→ ok
+证据：浅校验通过，可进入就绪判定。
+
+### 附带发现（记观察，不改变本项结论）
+schema.verify_schema(dsn, deep=True) 在**全新初始化**的库上必失败：
+SchemaError: 目标 schema 结构（列/约束/索引）与 manifest 不一致：列 NOT NULL 不符：
+dfc_maintenance_window.id 期望 False 实际 True；拒绝就绪
+structure_differences → diff_count=1，唯一一条即上述
+根因：`dfc/store/schema/delta.sql:2065` 写作 `id text PRIMARY KEY`，PK 隐含 NOT NULL，
+而 manifest 投影把「未显式写 NOT NULL」记为 False → 深校验误报。
+影响：启动门禁用浅校验，故不阻塞启动；但 deep 校验在纯净库上不可用（任何新库都会命中）。
+
+## 阶段 3 备份 + 恢复（drill）
+DFC_ENV=dev DFC_DB_DSN=postgresql://postgres:111111@127.0.0.1:5434/dfc \
+python -m dfc.cli.backup --once --drill --pq-bin D:/LenovoSoftstore/pgsql/bin \
+  --staging-dir D:/dfc-evidence/backup-staging --node-id realm-accept-5434 --approved-by realm-accept --json
+→ exit 0
+state=succeeded  completed_tables=108  size_bytes=480710
+artifact_ref=dfc-full-20261205T131432Z-bkp_441b799840f1.dump
+checksum_sha256=e2fb5a8e…
+drill: verified_ok=true  restored_tables=9  rto_seconds=2  isolated_db=dfc_drill_20261205131432
+drill.detail：隔离库 dfc_drill_20261205131432 恢复成功：9 张核心表行数与源库一致，
+schema 摘要 dbeb55bf84d5 与期望一致 … WAL 区间 0/17E8C08 → 0/21F2000（timeline 1）
+完整 JSON：`D:/dfc-evidence/logs/task03-backup.json`
+
+## 一处环境约束（复跑会遇到）
+首次不带 DFC_ENV 时备份进程直接拒启：
+配置错误：common.bad_config: sslmode=未设置 需要升级到 verify-full，但缺少受信根证书
+→ 本机隔离实例无 TLS，必须 `DFC_ENV=dev`（dsn_policy 对 production 强制 TLS 是预期行为）。
+
+## 清理
+5434 实例与 dfc / dfc_drill_* 库在验收结束时整体删除（pg_ctl stop + 删除 D:/dfc-evidence/pg），
+未在 5432 上建任何库或表。

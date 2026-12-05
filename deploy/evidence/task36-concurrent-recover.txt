@@ -1,0 +1,15 @@
+# DFC §3.7 36 故障注入证据：并发 recover
+# 模板：真机执行后逐项填写；未执行时结论保持 UNRUN。
+
+时间:
+版本:
+环境:
+命令:            # python deploy/scripts/fault_inject.py concurrent-recover --control-revision <rev> --execute --confirm
+观测:
+  - 注入前: 节点 control_revision、当前 status、已有 operations
+  - 注入: 两个不同 operation_id 并发 POST /operations（kind=recover）
+  - 响应: 恰好一个 2xx、另一个 409 node.operation_conflict；不得两个都成功
+  - 副作用: 只发生一次恢复动作；无重复事件、无重复 OS 命令
+  - 状态: 最终 control_revision / status 一致，操作记录可审计
+结论: UNRUN
+未通过项:

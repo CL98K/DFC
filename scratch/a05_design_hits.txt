@@ -1,0 +1,1622 @@
+===== docs/design\可观测性.md (36 hits)
+--- line 3
+3: > **唯一当前合同**：本设计仅定义当前全新格式；旧 API、字段、枚举和结构不注册、不归一、不补默认、不兼容读取或双读。旧输入按当前路由/字段合同拒绝，不提供弃用窗口或迁移命令；正常业务默认仅在当前合同明确允许时生效。不可变历史版本、发布冻结、执行恢复、审计、资源版本及 OS/驱动适配仍受各自安全合同保护，不授权重建数据库、转换或删除历史数据。
+--- line 9
+9: 覆盖主机、NODE、组件、总线双腿、告警及关联诊断；不提供通用 APM、客户数据查询/导出，不默认安装 Prometheus/Grafana、OpenTelemetry 或新增公网监听。节点指标由采集端主动报告；Linux SCP 仅传文件，固定维护由 OS executor 经 AsyncSSH 执行登记的有限操作，Windows 生命周期操作经 WinRM HTTPS 调用固定入口。交互式 PTY 是独立的 dfc-api 会话通道，不用于采样或替代 dfc-report 快照；不经过 worker、不声明 impact、不自动 drain，权限为node模块访问且仅SUPER可管理。每个原始输入帧须在转发前完整审计（可能含秘密，UI 先警告）；输出只实时传输、不持久化。审计失败或权限撤销关闭会话；Linux 首发，Windows 不支持。交互 shell 可影响同机 worker/N
+--- line 21
+21: | execution_id / run_id / release | 单次执行与冻结定义分离；run/release 不是请求幂等键 |
+22: | frozen_owner_id / permission_revision | 冻结责任不漂移；访问仍复核当前资格及权限版本 |
+--- line 24
+24: | bus_placement / placement_revision | 冻结 broker/stream 及放置修订，stage 引用同修订；不等同 compute 落点 |
+--- line 29
+29: | publication.phase / publication.operation_id | 发布门禁独立状态域；用 asset_kind/id/version 及冻结证据 hash 查证，不套 sink 恢复动作 |
+--- line 33
+33: 块定位字段为 chunk_id、chunk_no、source_plan_id、output_index、parent_chunk_ids、schema_fingerprint、range_digest、payload_sha256、row_count、payload_bytes、close_reason、attempt/producer_epoch；身份、0..N 输出与独立 EOF 流程见[块专题](数据源块切分设计.md) §1–2。trace 不参与块身份，EOF 不计 DATA 块/行数，不以空块或指标替代完成账。
+--- line 40
+40: | collected_at / sample_time | 声明采样完成时刻，附来源/质量；内部 TIMESTAMPTZ 与会话 UTC，API 带 Z 或 offset，展示可转 Asia/Shanghai；业务 date/wall datetime 仍按冻结 codec |
+--- line 55
+55: 进程日志只经 §3.2 的 service_log 安全分源入口读取，不提供整 NODE 原文或整节点文本下载；普通及自定义角色可被显式授予 service_log，不叠加 SUPER/node。node 模块的安全摘要权限不授日志权，service_log 也不授混租原文或秘密；AUDITOR仅audit。业务日志须execution_log模块访问，并先按账户在冻结workspace的active成员及该模块读动作过滤，再做total/count/分页/导出；SUPER全局管理例外。模块页面访问或成员资格本身均不授业务数据；无动作返回空授权集合。节点/总览/bus/告警可见不扩大业务日志权，钻取再次鉴权；冻结owner仅责任字段，错误差异/WS不得泄漏其他空间。
+--- line 61
+61: 角色展示 remark1000、创建/更新来源及 copy_from 独立快照来源，不能画成权限继承；内置限制和最多 20 个自定义角色不变。权限说明仅展示17模块布尔访问与账户空间模块动作的描述、作用域、危险操作和确认提示，不再展示角色业务动作等级；metadata不授予权限。成员展示 removed_by、updated_at/by、note1000 与原 revision/CAS，活动/移除状态沿用既有生命周期，无成员子角色。
+--- line 67
+67: WEB 独立模块展示名为“系统状态”，稳定 ID 仍为 service_log，角色目录仍为17项（8业务/9平台），不新增权限模块。管理员可为普通用户及自定义角色显式开启该模块；角色复制可复制其布尔快照，未配置/新建默认 false，不因初始化或模块目录增加自动授予；AUDITOR 仍仅 audit。页面以组件状态为主、每组件提供“查看日志”；页面、专属状态接口、日志来源/计数/条目及当前节点 runtime-logs 只需 service_log 模块，不再叠加 SUPER 或 node；旧 `/nodes/{id}/logs` 不注册，不提供整节点文本下载或转发。总览及节点详情摘要继续分别使用 overview/node 模块的原状态接口，摘要可读不自动授日志权限。执行日志仍按 execution_log 与冻结空间授权，审计仍为 audit，PG 运维事件不冒充实际进程日志。
+--- line 91
+91: 节点/任务心跳默认 60/30 s；失联阈值取对应周期乘以配置的允许缺失次数（默认 3），按最后合法心跳年龄达到阈值判定，默认 180/90 s；10 s 扫描正常另计 0–10 s，不按缺失扫描轮数判定。按在线周期/租约冻结设置修订与阈值展示；修改只对新周期/新租约生效，不追溯缩短旧期限，见主架构 §6.2.3。主机 CPU/内存/磁盘由 node_sample_interval_sec 采样（默认 60s），成功年龄 >node_sample_stale_sec（默认 180s，且 ≥3×interval）为 unknown；bus_sample_interval_sec 默认 10s，stale 派生为 3×interval（默认 30s）。节点与 bus 采样均不续独立心跳/任务 lease；60/180 与 10/30 是默认而非固定值。采样每轮读取冻结设置修订且 single-
+--- line 93
+93: DFC-managed dfc-report、worker、NATS 与 step 子进程监管快照由独立 dfc-report 经 TLS 随报告上送，默认每 60 秒采样；latest only、每节点最多 256 个进程记录，超过上限整份样本拒绝并标 unknown，不截断。missing、stale（>180s）或 invalid 均为 unknown。服务端 GET 仅读服务端最新快照，不扫描主机、不执行命令、不读取命令行、环境变量或 secrets，不提供历史进程快照或新增诊断端点。既有 report 不等于 D-118 完整快照生产者或生命周期已完成；采集/维护实现与相关用例仍 UNRUN。
+--- line 105
+105: | worker | 有效身份、隔离能力、可用槽位、冻结包/FILE/table 候选就绪及实际 NATS 健康；TCP/内存值不替代 |
+--- line 128
+128: 入口为 `GET /api/v1/bus/overview`、`GET /api/v1/nodes/{id}/bus`、`GET /api/v1/executions/{id}/bus`；DTO/错误见[接口契约](接口契约.md) §9.14。只读最新内存快照及 PG 冻结拓扑/业务投影，不同步遍历 broker、客户源或原始 chunk 账。覆盖授权 execution 的冻结 DAG、edge/partition、producer compute、实际 broker、consumer compute 与节点。
+--- line 130
+130: 冻结图/stage/bus_placement 及 revision 与实际观测并列，producer_node_id、consumer_node_id、broker_id/宿主/incarnation 分别显示；leg 为 producer_broker、broker_consumer，各判 same_host/cross_host/unknown。broker 未知不推断 loopback；任一腿跨宿主才称过网；drift 不改写冻结图。R1 及 MaxAge 1h 不是数据至少保存 1h 或无损保证，恢复按[块专题](数据源块切分设计.md)处理。
+--- line 160
+160: ### 5.4 实时快照与查询预算
+--- line 162
+162: 总线监控只看实时，不保存任何历史监控数据；不建时序表、历史桶、历史聚合或监控保留/GC。按 bus_sample_interval_sec 有界采样（默认 10s，范围 1..60），每轮冻结设置修订、与前轮不重叠，仅在内存保存有界最新快照和相邻样本短窗口；重启清空窗口。报告身份、boot、序列与 counter_epoch 校验后更新最新值；broker 事实只采一次。计数复位、样本不足、缺口、时间不可信或采样失败均返回 unknown/null，不补 0；last_good 可在最新快照单列原时间和年龄，不提供历史检索。
+--- line 164
+164: scheduler 与 service monitor 是独立于 step-runtime 的服务生命周期/监管对象，不归属 step 子进程快照。采样 single-flight；连接池、队列、并发、批量、样本数、内存字节、deadline 和重试次数有界。设计维度上限为 100 节点/5000 step、活动 edge 20000，非实测容量承诺。预算在部署审查登记；超限显式 truncated、metrics_budget_exhausted 和 coverage，业务恢复写优先，不无限积压。PG 失败不把活 broker 当崩溃，不为补指标触发业务重放。
+--- line 168
+168: | 参数 | 最新快照约束 |
+--- line 172
+172: | cursor | 绑定 snapshot_id、授权 scope 与过滤；淘汰或权限变化返回 409 bus.snapshot_stale，不保存历史快照 |
+--- line 178
+178: 角色仅授17模块布尔访问；业务execution须先核对应execution_log/runtime_monitor等业务模块，再按冻结空间的active成员及账户空间模块读动作确定授权集合，之后才查询/汇总/count/分页/WS快照；SUPER全局管理，AUDITOR仅audit。平台overview/bus/node/alert等授权账户只读明确安全摘要，不能暴露混租客户数据/业务名或通过钻取绕过业务鉴权。无业务授权集合为空/total=0，成员无动作同样无数据；缓存键含模块、scope、成员/动作授权revision与窗口。
+--- line 188
+188: 终端逐帧输入账本与通用 masked summary 分离，不能经过通用 strip/redact/truncate 后才写入。会话 ACK 只证明该原文持久确认及单次 SSH write 返回，不证明远端成功；closed/failed/unknown 与 last_acked_seq 可查询，unknown 不自动回收保护配额。上传记录稳定 upload_id、冻结路径、长度/hash、唯一提交意图与结果，不存文件内容；暂存文件可在部署预算内存在，unknown 证据不得 GC，已提交文件永久保留至独立授权删除。终端 tick/过期/撤权及 SFTP 对账仅报告安全原因，不收集输出或内容，细节和预算见[接口契约](接口契约.md)及[部署与运维](部署与运维.md)。
+--- line 192
+192: platform告警涵盖PG、四服务退出/依赖、身份、broker/主机预算、备份链、采样失败；具alert模块访问的自定义账户仅安全只读摘要，SUPER管理/确认，AUDITOR仅audit。workspace告警为授权execution/step失败、schema、任务受节点失联影响及blocked_unknown；业务详情/确认须重新核对应业务模块、冻结workspace成员和账户读/控制动作，SUPER全局管理，无owner-only过滤；平台告警不能泄业务实体或授予业务钻取权。DTO 及路由唯一合同见[接口契约](接口契约.md) §9.15；severity=critical/warning/info，status=open/acknowledged，时间使用 occurred_at；不返回 level/status_label/ts 旧镜像，界面按规范值本地化展示。
+--- line 194
+194: 自然节点失联 `node.offline` 是 platform 告警，使用 `state_domain=node_health`，node_id 必需且 operation_id=null；无维护操作不得伪造 ID 或归入 node_operation。node_health 的 state 为 lost|online，condition_state 为 active|resolved。按当前在线周期冻结阈值（默认最后可信心跳满 180 秒，正常扫描另计 0–10 秒）及当前可信身份/boot/seq 规则判 lost；节点锁内事务保证唯一 active `(node_id,type)`，重复扫描、并发与重启复用同一持续段，不逐轮创建 incident。ACK 只知悉、不恢复；只有当前可信、新鲜心跳通过身份及健康门才以 `resolution_reason=heartbeat_recov
+--- line 200
+200: source `spec.no_data_alert` 默认 `{enabled:false,timeout_sec:300,startup_grace_sec:300,severity:warning}`；timeout 范围 60..604800 秒、startup grace 0..604800 秒，severity 沿用 critical/warning/info。仅 continuous 且 connector 具备可信 idle capability 可启用，首发 Kafka；配置冻结于 flow release/execution，不是全局 settings，目录只导航 source 节点。
+--- line 202
+202: 按冻结画布映射将一个逻辑 source 展开到全部 execution steps/partitions；预警按逻辑 source 聚合，绝不按展开 step/shard 分别告警。仅当所有应读分区/片均稳定分配、健康 poll、无读取缓存/下游背压/暂停恢复且均观测为空时才可累计连续空轮询；任何一片有新记录即重置/恢复，缺一片观测为 unknown 而非空。任一记录在过滤/攒块前计为来数，模型过滤零输出也重置。零分区、rebalance、断连或 unknown 均非 empty，不从 broker lag=0/出站速率0反推。非 eligible→eligible 重新经历启动宽限，宽限完成后再累计独立的连续 empty timeout（startup_grace_sec 与 timeout_sec additive，不互相替代）；暂停/背压/未知不累计，重启新宽限，不承诺持久连续计时。
+--- line 204
+204: 统一告警中心关联 workspace/execution/逻辑画布 source 与宿主 node；告警身份为 `resource_kind=flow_source`、`resource_id=稳定画布 source 节点 ID`、`execution_id`，step_id 仅为可选的实际关联详情，不参与聚合身份。唯一 active 键为 `(execution_id,resource_id,type=source.no_data)`，重启查询复用；同持续段去重。有新数据 resolve，`resolution_reason=data_resumed`；终止或停止监测 resolve 为 `monitoring_ended`，不得称为来数恢复。暂停/背压/unknown 不 resolve。`condition_state=active|resolved`、resolved_at/res
+--- line 208
+208: HTTP 筛选/count/详情/ack 与 WS 共用授权读模型/revision；ack 幂等、审计且不改首次 ack 时间。状态 WS 仅快照+在线增量，snapshot_id/base_seq 建立屏障，seq 仅同实例流可比；实例更换、缺帧、有界队列溢出或断线重连均取新快照，不保留状态历史重放/环形恢复协议。实体 revision 去重，不累加旧总数；模块布尔值、成员、账户空间动作或账户状态变化即撤旧订阅/缓存并重新鉴权，不靠旧游标续权。日志独立 cursor 不变。未做 WS 性能实测，不宣称其性能优于轮询；HTTP GET 也不写状态。
+--- line 212
+212: 新增 `node_component` 目标：每个登记节点的 worker/report/nats 独立身份、代次、证据序列和时效，role/epoch 为 null；仅可信 OS 监管证明退出，report 自报、节点心跳和三组件最大采样时间不能代替某个组件的证据。可信非预期退出立即 fault/critical，缺报/失真按 observation_unknown/warning；仅匹配目标、代次及预先冻结的维护意图豁免预期停机，drain 不一概静默。恢复须新身份核实且连续两次新鲜就绪证据；恢复观测通道不自动解除组件 fault。受限协调生产入口以持久证据游标、监测修订及数据库唯一 active 键串行推进，每轮最多200目标、持久 keyset 续扫，未扫描不视为健康，进程内字典不作去重/恢复权威。与 node.offline 独立，具体 DTO、身份与写入边界见接口 §9.15。
+--- line 221
+221: | api/sched/resource/node 进程 | 可信OS supervisor证明非预期退出/启动失败立即 fault/critical；不等待崩溃循环计数，复发另段；只有与该目标/进程代次匹配、退出前已冻结且仍有效的维护意图才证明预期停止；exit 0、收到SIGTERM或走shutdown代码路径本身都不足以豁免，缺该意图的可信退出仍按非预期退出报警 | 新进程身份核实且连续2次服务就绪证据通过，不能仅凭PID/端口/启动命令成功 |
+--- line 227
+227: 默认扫描周期≤10s（不是SLO，目标环境未测），阈值只按服务端可信时间和同一冻结规则累计；采样新鲜窗口180s、拒绝旧实例/旧序列/未来失真时间，不用墙钟回拨或缺样加速凑失败。重启不把丢失的计数/时间猜补；持续故障查询复用同一active，连续计数无可信持久证据时从新证据重新累计，既有fault不因重启resolve。监测修订起点持久保存，UNKNOWN绝不等同进程死或已恢复。自然节点失联仍走node.offline/node_health，既有180s与身份心跳合同不变；组件异常不宣称节点offline，节点失联也不伪造组件确定退出，可同时存在不同已证实条件。
+--- line 229
+229: 生产者基于原始状态证据单调revision，在同一目标锁/事务中维护唯一active、last_seen、condition与恢复事实；重复/乱序证据不重复计数或覆盖新事实，ACK不改变此链。默认severity及安全模板由规则版本冻结，持续段不因重试降级，严重度变化须有新证据及revision。PG不可用/监测器死亡的投递边界依接口合同：本地安全日志与有界部署重试（必须有次数/时间/队列上限，未配置不启用缓冲）不等于告警已入库；恢复后重查，不回填无证历史。独立OS监管可证明monitor自身退出，但监测全灭、PG长期不可用仍有明确盲区，无外部渠道授权不发送邮件/webhook，不声称必达。所有HTTP/WS仍先alert授权再过滤/聚合，不开放SQL、日志原文或重启控制。
+--- line 238
+238: | publication | operation_id、publication.phase、evidence_revision；只查冻结构建/签收/测试证据 |
+--- line 248
+248: 模块撤销、成员移除或空间动作降权立即约束HTTP/分页/WS/告警/日志/bus聚合；冻结owner仅解释责任，移交不重写旧执行或自动授旧数据。已有共享引用绑定sourceID+immutable version+targetspace，业务分类移动/改名/关共享不撤销，不在后续build/publish/execute重查当前共享；当前列表发现及新引用仍核当前共享。非成员共享模型的list/detail/version统一仅contract DTO，不含图/源码/spec/内部依赖/草稿/样本/构建指纹/包或operation；持久执行能力不转换为内部读取权。源业务删除不因引用阻挡，后续解析明确失效，不自动换版；已受理执行pin材料及unknown/恢复/备份/审计证据按原安全合同保护。offboarding撤会话/组件身份/未用enrollment/缓存并交接恢复责任，不自动取消执行、
+--- line 250
+250: 行为验收按[测试与验收](测试与验收.md)验证身份/序列/撤销、本地采样、默认60/30与180/90+扫描、单实例监管、quota原子预留、双腿差分/reset/缺样、预算/先授权聚合、HTTP/WS屏障、sink证据，以及新增账号/配置和source无数据预警§13/§14（全部UNRUN）。设置值可配置且逐轮冻结，不将默认当固定值；source空轮询报告仍须由代码与目标环境实测。文本检查不证明实现、兼容、性能或SLO；五类跨机及24h长稳未在本次运行。范围与实施约束见[未决项](未决项.md)。
+===== docs/design\接口契约.md (175 hits)
+--- line 3
+3: > **唯一当前合同**：本设计仅定义当前全新格式；旧 API、字段、枚举和结构不注册、不归一、不补默认、不兼容读取或双读。旧输入按当前路由/字段合同拒绝，不提供弃用窗口或迁移命令；正常业务默认仅在当前合同明确允许时生效。不可变历史版本、发布冻结、执行恢复、审计、资源版本及 OS/驱动适配仍受各自安全合同保护，不授权重建数据库、转换或删除历史数据。
+--- line 10
+10: 本文规定 HTTP、DTO、权限、版本与冻结语义；实现须满足 §10，验证边界见 §12。monitor 仅监管服务主机四控制服务，NODE OS 分别监管 worker、NATS 与 report，worker 不承担 NATS 生命周期；完整接线和目标环境运行仍待验证。本文是目标合同，不声明兼容或运行验证。
+--- line 100
+100: 2. 每个 method/path 声明 §9.9.1 的模块及短动作，缺声明默认拒绝；角色只授模块 BOOLEAN，业务请求另验 active 空间成员与 `module_actions`，成员不隐含 read，动作互不继承。模块关闭时菜单、页面、直接 URL/API/WS 全拒绝，模块/动作不足返回 403；通过后仅在可见集合查找，不存在或不可见返回 404。SUPER 全局但仍受状态、冻结、幂等及安全门禁约束；AUDITOR 仅 audit 读/导出。owner/flow_owner 仅追责。执行、日志、监控及派生血缘按 execution 创建时冻结 workspace_id 授权，不取 system created_by 或当前流程位置；共享 model/operator 安全契约与新引用例外见 §9.9.2。
+--- line 161
+161: | `operator.test_stale` | 409 | test_id 不存在成功报告、已失效或与冻结版本摘要不匹配 | 算子试算报告不匹配（当前 %s），请重新试算 |
+--- line 164
+164: | `operator.in_use` | 409 | 该算子/版本仍被活动 release、恢复链或其他冻结引用保护，不能物理删除 | 算子 %s 仍有 %d 个受保护引用；先下线，待引用释放后再删除 |
+--- line 173
+173: | `execution.backfill_unsupported` | 409 | 冻结 read_plan 没有可验证的补数能力 | 当前读取计划不支持所请求补数（当前 %s） |
+--- line 182
+182: | `node.snapshot_not_found` | 404 | 节点列表冻结页不存在、已到期或已淘汰；不披露其他会话的快照 | 节点列表快照已失效，请重新订阅 |
+--- line 238
+238: | `resource_update.receipt_conflict` | 409 | 准备收据与冻结 task、目标材料/索引合同或当前候选绑定不匹配 | 资源准备收据与冻结目标不匹配 |
+--- line 247
+247: | `workspace.reference_in_use` | 409 | 引用仍被活动构建/执行或冻结快照占用 | 依赖引用仍在使用，暂不能撤销 |
+--- line 306
+306: 通用列表使用 `page/size` 及 `LIMIT/OFFSET`；专节明确 keyset/cursor 的接口遵循其快照、排序与游标合同。是否改用游标分页取决于目标负载下的实际查询表现；变更须保持稳定排序和授权范围。
+--- line 317
+317: **`summary` 统计当前用户获授权可见集合的全量，不受 `status`/`flow` 查询过滤影响**；认证、方法对应的 §9.9.1 稳定动作与执行冻结 `workspace_id` 范围始终生效。普通/自定义角色必须同时为该空间的 active 成员；owner/flow_owner 只作责任与审计，不再单独决定授权。SUPER 全局判权但保留安全门禁，AUDITOR 仅 audit、不得读取执行或业务集合；列表、总数、搜索、聚合与 WS 均先过滤授权集合再计算，不查询或泄露不可见空间。
+--- line 342
+342: | `POST /flows/{id}/release` | 多一个 release，原有 release 被冻结两次 | `Idempotency-Key` |
+--- line 372
+372: run_id 标识冻结发布，同一 run 可反复触发不同 execution_id，不能充当执行幂等键。统一使用主架构附录的 dfc_idempotency 与 durable build intent；资源刷新使用 §9.10.2 的资源刷新 intent，不把仅适用模型的 build intent 当作通用任务框架。
+--- line 395
+395: - 成功返回新 draft_revision；同人双标签页与 API 重启前后同样生效。发布校验并锁定该 revision，将同一份快照和 build intent 一起冻结，不能在事务外重新取草稿，也不能以发布版本检测草稿并发。
+--- line 415
+415: - 控制面展示时间按上一条格式不带时区；业务值 codec、补数边界及 Kafka by_time 输入采用各自冻结合同，不能因本节展示约定丢弃其精度或时区。
+--- line 449
+449: `nodes` 订阅参数为 `{page,size,status?,include_deleted?}`，规范化及授权同 §9.6；每个订阅绑定一页及其过滤集。snapshot 包含 `snapshot_id,revision,items,total,page,size,online_count`。新增/删除、成员移出/移入该页，或 status 改变影响过滤/计数时发送整页新 snapshot，原子替换页与统计；成员未变的指标更新可发送完整节点 DTO 的 delta，带所属 snapshot_id、前驱及当前 revision。page/size/filter 改变须重取快照。超过64KB时由同一 `GET /nodes` 携 snapshot_id 获取冻结页，WS 从该 barrier 后有界排队；HTTP 装载后连续衔接，缺帧、溢出、快照失效则重新 snapshot。不截断 HT
+--- line 451
+451: 以下快照、订阅、断线重连及≤60秒巡检条款只适用于通知 WS `/api/v1/ws`。独立节点终端 WS 的一次 attach、禁止重连/回放、绝对期限及≤5秒撤权复查严格按 §9.13.2，不继承通知流恢复行为。
+--- line 455
+455: WS 仅提供新快照与连接在线期间的增量，不提供状态历史重放或环形状态恢复。snapshot 为明确 revision 的全量，delta 含 entity revision、upserts/deletes；chunk 以 chunk_id 及 partition 定位，不能只用 chunk_no。旧 revision/重复消息不回滚状态；断线重连、缺帧、实例变换或有界发送队列溢出均放弃旧增量并取得新快照，再以 snapshot barrier revision 衔接在线增量。超过 64KB 的完整结果通过授权 HTTP 分页/快照获取，不能截断 JSON 或丢删除事件。topic 逐项校验权限与归属，任一项无权则整体拒绝；权限撤回即撤订阅。日志保留独立 cursor，不受状态流重置影响。保留 WS 是交互设计选择，尚无实测性能优势结论；HTTP 查询同样无写副作用，不以轮询会写状态为理由。
+--- line 465
+465: 数据源 create/update/delete/probe、模型/流程 create/update/delete/test/publish/use、算子 create/update/delete/test/publish/offline/use、资源 create/update/delete/test/import/publish/refresh 分别独立授权。执行查看/控制/恢复用 `runtime_monitor.read/control/recovery`，业务日志用 `execution_log.read/export`，派生血缘用 `lineage.read/export/correct`，均按冻结空间过滤。平台 `overview/bus/node/alert/workspace/identity/audit/settings/service_log` 按 §9.9.1 固定
+--- line 543
+543: | GET | `/executions` | `exec.ExecutionListHandler` | `dfc_execution` | 是 | `runtime_monitor.read`∩冻结空间成员 |
+544: | GET | `/executions/{id}` | `exec.ExecutionHandler` | +`dfc_exec_step`、`dfc_exec_chunk` | 是 | `runtime_monitor.read`∩冻结空间成员；日志另验 |
+545: | POST | `/executions/{id}/stop` | `exec.ExecutionStopHandler` | `dfc_execution`、`dfc_exec_step`、`dfc_exec_chunk` | 近似 | `runtime_monitor.control`∩冻结空间成员 |
+546: | POST | `/executions/{id}/retry` | `ext.ExecutionRetryHandler` | `dfc_execution`（新建） | 否 | `runtime_monitor.recovery`∩冻结空间成员 |
+547: | POST | `/executions/{id}/backfill` | `ext.ExecutionBackfillHandler` | `dfc_execution`（新建） | 否 | `runtime_monitor.recovery`∩冻结空间成员 |
+548: | POST | `/executions/{id}/steps/{step}/rerun` | `ext.ExecutionRerunHandler` | `dfc_execution`（新建）、`dfc_exec_step`、恢复/lineage intent | 键防重 | `runtime_monitor.recovery`∩冻结空间成员 |
+549: | GET | `/executions/{id}/steps/{step}/chunks` | `ext.StepChunkListHandler` | `dfc_exec_chunk` | 是 | `runtime_monitor.read`∩冻结空间成员 |
+550: | GET | `/executions/{id}/steps/{step}/chunks/{chunk}` | `ext.ChunkDataHandler` | `dfc_exec_chunk`（+NATS 取内容） | 是 | `runtime_monitor.read`∩冻结空间成员及数据 capability |
+551: | GET | `/executions/{id}/bus` | `ext.ExecutionBusHandler` | PG 冻结拓扑/生命周期＋最新内存观测 | 是 | `runtime_monitor.read`∩冻结空间成员 |
+552: | GET | `/executions/{id}/layout` | `ext.ExecutionLayoutHandler` | `dfc_exec_step`、`dfc_exec_chunk`、`dfc_node` | 是 | `runtime_monitor.read`∩冻结空间成员 |
+553: | GET | `/executions/{id}/logs` | `ext.ExecutionLogsHandler` | `dfc_exec_log` | 是 | `execution_log.read`∩冻结空间成员；下载另需 export |
+--- line 596
+596: | POST | `/alerts/{id}/ack` | `ext.AlertAckHandler` | `dfc_alert`、`dfc_audit` | 近似 | 平台 SUPER；业务 `runtime_monitor.control`∩冻结空间成员 |
+--- line 629
+629: | 9.9 | DELETE | `/workspaces/{wid}/references/{reference_id}` | 目标模块 update∩成员；不破坏已冻结引用 |
+--- line 713
+713: | 9.14 | GET | `/bus/overview` | bus 模块安全平台摘要；业务投影另验冻结空间 runtime_monitor.read |
+714: | 9.14 | GET | `/nodes/{id}/bus` | node 模块安全平台摘要；业务投影另验冻结空间 runtime_monitor.read |
+715: | 9.15 | GET | `/alerts/{id}` | alert 模块安全平台摘要；业务另验冻结空间 runtime_monitor.read |
+--- line 784
+784: | FILE | 受控输入存储策略引用；格式与解析参数在不可变 input_id 上冻结 | read.input_id、完整 hash/schema/parser 与全候选校验回执 | 首发只读，拒绝 load.write |
+--- line 812
+812: - 这是逻辑删除，非物理 purge。删除与新增绑定/刷新在同一数据源锁下串行，先展示影响，再写墓碑并使后续草稿/build/refresh/新执行的源解析明确失效，不自动替换源。既有业务引用、FILE 输入及冻结 release/execution/恢复/备份 pins 不单独阻止墓碑；不级联清配置/凭据引用、FILE 内容、版本或历史证据。已受理执行的冻结服务绑定及材料保留，逻辑删除不等于撤销其凭据或授权新读取；物理回收须另证全部实际占用及恢复保护已解除。元数据仅在物理回收阶段按安全外键处理，不在 DELETE 中级联。
+--- line 833
+833: | worker 运行期连接 | 已冻结 execution workspace、read/write/source plan 与最小服务身份 | 不使用浏览器角色临时探测；按租约、epoch 及冻结 secret 引用授权；不冒用 SUPER |
+--- line 880
+880: | `GET /api/v1/datasources/{id}/file-inputs/{input_id}` | 200 返回状态、hash/字节、格式、冻结解析契约/schema、错误码及合法候选节点回执摘要 | 不返回物理路径、存储 URL 或密钥；ready 不等于所有候选已分发 |
+--- line 886
+886: 流程草稿引用在保存事务内增减输入 pin；发布冻结 `input_id/sha256/byte_size/format/parse_options/schema/parser_version` 及全部候选 worker 集合，持久记录逐节点分发任务。每节点私有 staging 完整收取、校验 hash/大小/清单并原子固化后，以节点身份和分发代次提交回执；固定候选全部就绪才可发布成功，运行前还须确认同版本可用。离线/失败不得静默剔除候选；execution 再持独立 pin 直到恢复/未知写回/审计保留条件解除。校验损坏只可恢复同版本，不能读同名最新文件；分发与备份 pin 也参与清理门禁。实体与回执、pin 持久结构见主架构附录 A.1.4.1；记录边界与格式详见[数据源块切分设计](数据源块切分设计.md)§7。
+--- line 894
+894: **模型/算子混合列表排序合同**：先按当前模块、active成员动作或当前shared+published安全合同过滤，再应用合法查询条件；每资产身份只出现一次，具有完整成员读权（含SUPER）的归成员组，不因同时shared重复列出，也不把无read成员提升为成员视图。成员组在前，按资产头 updated_at 倒序、相同时间按稳定资产id升序；无该时间的项排该组末尾再按id升序，不用GET时间补齐。非成员共享组在后，只按稳定资产id升序，不以未公开updated_at或草稿变动影响排序。id按服务端一致的字节序比较，不依赖数据库本地化排序。该有序可见集合才用于total和分页；禁止成员页取完再拼共享页、先分页再过滤或先计全量。模型仍返回现有数组形状（不新增分页参数），算子按§9.3.1的page/size切同一有序集合；不扩大共享DTO，不承诺跨请求快照分页，期间授权/资产改变须重读
+--- line 896
+896: 共享非成员采用严格白名单投影：仅返回 `{id,name,desc,workspace_id,category_id,version,status,input_spec,output_spec,contract_hash}`，version 为确切已发布不可变版本，status 固定 published，input_spec/output_spec 只含对外字段名、类型及必要约束。不返回样本、数据默认值、owner、草稿/最近构建号、图、节点 spec、内部依赖/连接/凭据、源码、快照、包引用、构建指纹或发布 operation。列表、详情、版本 HTTP 与对应 WS 共用该投影；缓存绑定授权及投影类型。contract_hash 仅为公开合同对象 `{schema_version:1,asset_id:id,version,input_spec,output_spec}` 按 RFC 
+--- line 900
+900: 源空间 `model.read` 成员（或 SUPER）返回 `data` = 模型头 + `nodes: []` + `edges: []`。共享非成员仅返回上述公开合同白名单，不含 nodes/edges/spec；query、expand、版本或快照接口不能升级为画布视图。不满足源浏览授权或当前共享发现条件时返回 `404 model.not_found`。节点形状见 [数织云DFC架构设计.md](数织云DFC架构设计.md) 第 4 章；**类型专属字段统一在 `spec` 里**：
+--- line 910
+910: 模型 input.spec 仅含 fields、samples[]，output.spec 仅含 fields。输出结构可由编辑器按当前 datasource 模块、源空间成员及既有结构读取权限引用数据源表结构并显式保存字段快照，或直接采用实际相连虚拟表的完整结构；前者须与相连虚拟表按字段名、类型及可空性兼容，缺列拒绝，后者 fields 必须与相连虚拟表一致。引用结构不读取业务行、不绑定运行数据源、不在保存/构建时外连探测；不持久化 datasource/table/sql、凭据、写回目标或新增结构引用执行字段。源结构变化不自动刷新 fields，用户须重新引用、校验并构建新版本。两种出口均将相连虚拟表的数据按冻结 fields 送入既有总线，end 只标记边界；实际读取及写回配置只在流程 extract/load 的 read/write（§9.4）。字段快照不变时换库/表不改变模型 
+--- line 914
+914: **画布字段与资源引用合同**：字段 `name/business_name/type` 为必填声明，`nullable` 为布尔、缺省 true；`key/index` 为布尔、缺省 false，不能把字符串 `"false"` 当真值。可选 `default` 采用 `{present:false}` 或 `{present:true,value:<符合声明类型的JSON值>}`；省略等同无默认，不能用空字符串表示未填写。`value:null` 仅在 nullable=true 合法，整数/布尔不收字符串替代，decimal/date/datetime 沿既有类型与 C.4 codec 校验，不经浮点或本地时区隐式改型。业务名称、key/index/default 当前为保留声明；保存须验证形状与类型，但不得自动变成运行期唯一约束、索引创建或 NULL/missing 填充。需要其执
+--- line 916
+916: `resource.spec` 统一显式保存 `{resource_id,resource_version_id,sha256,alias}`，alias 为同层唯一非空别名，不是资源身份或数据源表名；服务端按权限验证版本属于资源、摘要和完整 schema/键/codec，发布冻结并 pin。资源可以源于 manual/upload/query，但画布均引用已完成的不可变资源版本，不能以 `datasource_id/datasource_table` 直读当前表或用 current 补版本。来源展示从资源元数据取得，不使用 `resource_kind` 判别执行来源。直接数据源须先按 §9.10 的 query 资源完整物化/发布，流式源则在流程 extract 配置。画布“从数据源选择”只引导创建/配置 query 资源，用户显式刷新、全量校验并发布后再选精确版本回填四键；不内联增加
+--- line 918
+918: 算子节点仅接受 `spec.operator_ref={op,version}` 并必须指定已发布版本；旧 flat `op`/`op_version` 字段无论单独或与 operator_ref 并存均按 `400 common.bad_param` 定位拒绝，不提升、双读、回填或忽略；`spec.param_bindings` 按入参名保存 `{from_node,output_field}`，外部绑定候选来自上游版本声明的 `output_spec`（存储列名 output_schema 不改变 API canonical 名称）。固定值另存 `spec.param_values={入参名:类型化值}`；同一入参只能绑定或固定取值之一，禁止双写、未知入参或未配置的必填入参。`control=input` 允许二选一；`select/iselect` 只能使用 param_values
+--- line 920
+920: **保存完整性合同**：POST 完整图及 PUT 提交的合并后整图均执行上述合同；历史 snapshot/version restore 产出新草稿，也须同事务校验完整恢复图与当前目标授权，结构非法400 common.bad_param，依赖精确版本不可用409 model.restore_unavailable，失败不改草稿或历史，不放行旧图或自动补字段；不因旧库/测试夹具缺 business_name 放宽必填，不自动用 name 回填、批量迁移或双读旧字段。空 resource.spec、缺任何绑定字段或尚未配置的算子节点不能作为合法服务端草稿保存；未完成编辑保留在当前编辑器未保存状态，明确显示未保存与 node/field 错误，不伪报保存成功，不新增占位节点/半合法草稿状态。仅 name/desc 的 PUT 仍须按合并后现有图校验，不能绕过坏图；合法已发布不可变版本及已受理
+--- line 922
+922: 资源校验在持有当前用户/目标空间授权上下文的模型服务中完成：先核可见性，再核精确版本存在、属于 resource_id、可引用状态和权威 sha256/schema/键/codec；客户端四键不可省略 sha256，服务端比对后持久化权威值，不能仅补摘要或只校形状。错误沿 400 common.bad_param 定位 node/field，不向无权者区分隐藏资源是否存在；错误详情不含隐藏元数据。资源字段类型来自该不可变版本的完整 schema，不退化为 any；算子仅使用所指定不可变版本的 output_schema，缺失不得退回可变 spec.fields。绑定字段不存在、类型未知或不能证明兼容均拒绝；保存不外连探测、执行源码或读取资源数据。构建/试算/发布继续按当前授权和冻结合同重验，不能把一次保存成功当长期授权或材料 pin；与撤权、资源逻辑删除/版本GC及模型保存的竞态须按既有权
+--- line 936
+936: - 成功 200、data=null：同事务写 deleted_at/deleted_by、推进 draft_revision、撤销该资产未来发现/新引用与新构建/试算/发布资格并持久审计、幂等回执；这里只完成业务逻辑删除，不宣称包/快照/资源 pins 或 payload 已清理。普通列表、详情、版本入口随后 404/不列出；相同主体/规范请求在 §5.3 窗口内先匹配并重放原回执，异体 409 idempotency.conflict；不同 key 对已删对象 404，不创建第二删除意图。
+937: - 普通共享/草稿引用不阻止源逻辑删除，界面提示受影响引用，后续新解析明确失效，不补 current 或自动换版；已受理执行及获授权历史证据保留冻结版本与材料，按原冻结执行权限读取，不能借历史入口恢复源浏览权。build/release、活动/unknown execution、lease/reservation、恢复/备份/审计与材料 pins 的全部保护按既有GC合同释放后才允许物理回收；逻辑删除与新 execution 受理/加pin同锁或CAS，先受理者材料保留，后受理者拒绝。
+938: - 不新增 model.status=archived/deleted，删除事实与既有 draft/published/offline 及版本/构建状态分开；空间归档仍只禁止新业务写入，不保证历史列表消失。分类须先处理资产再删；不通过成员移除或 workspace force/cascade 绕过资产删除、独立journal及清理门禁。workspace 删除仍执行 §9.9 的冻结与独立恢复日志合同，不能因已逻辑删模型跳过材料核销。本接口不授权自动清理差异文档列出的任何真实对象。
+--- line 949
+949: 以下完整版本 DTO 仅供源空间 `model.read` 成员（或 SUPER）。共享非成员只列当前允许新引用的已发布版本，逐项使用上述公开合同白名单，不返回草稿、构建失败/灰度记录、note、owner、指纹、snapshot_id、package_ref、operation_id 或构建 trace。版本详情/快照读取同样受该投影约束，未公开版本不可凭猜测版本号访问；内部图和冻结依赖不开放下载。已有引用解析仅走授权目标空间受控执行路径，不重新要求源分类共享，也不授予源空间浏览权限。
+--- line 968
+968: 本节算子指可调用函数资产。DCG 表达式函数（如 `$string`、`$filter`、`$lookup`）全部归入内置算子业务空间；直接映射、常量、关联、过滤、展开、块内聚合、条件分派、字段清洗等图能力不成为算子资产。DCG 源策略的 64 个唯一函数按主架构 C.1 分类清单逐项登记，裸调用别名不增身份；历史报告的 68 项不作全量接入证据。模型图冻结能力配置，函数调用冻结资产 ID 与精确实现版本。
+--- line 970
+970: 所有算子共用 `dfc_operator` 资产头（kind、engine、workspace_id、category_id）；Python 与 DCG 分别存不可变类型化版本，不把 DCG 强行套成 Python form。builtin 空间初始仅 SUPER 成员，后续成员按 operator 对应动作管理，builtin 标记不产生额外 SUPER 锁或自动公开。更新实现始终新建版本，已有冻结调用不换版本。owner 仅追责。`{op}` 为服务端不透明身份，路径映射受控并拒绝目录逃逸；当前实现缺口保留于差异文档，不因目标契约声称已接入。
+--- line 987
+987: - `implementation`/Python code 仅 `operator.update`∩成员或 SUPER 可读，builtin/user 相同。响应不得泄露宿主路径、环境变量或凭据；版本契约与实现随版本冻结，试算同名字段必须一致，不得临时覆盖。
+--- line 995
+995: - 算子入出参 type 的唯一类型语义沿主架构 C.4：`int`（有符号64位）、`float`（64位）、`decimal(p,s)`、`string(n)`、`bool`、`date`、`datetime`；另仅允许完整声明元素/成员结构的 `list/object`，不允许裸 list/object、any、任意类名、函数/指针、pickle 或 Python/Rust 私有对象。n 为正整数，p/s 为合法显式精度与小数位；约束、nullable、时间语义及规范 codec 随版本冻结。资源专用类型名、DCG底层 int64/float64/str 不是此 API 的自动别名；二进制/瞬时值须使用已登记的显式适配合同，不能临时扩充闭集。Python/Rust 可表示某类型不等于平台支持它；engine 仍仅 python/dcg，本合同不新增 Rust 引擎。create/up
+996: - **既定类型约束无豁免（2026-12-03补充）**：新写及新引用版本的 `decimal(p,s)`/`string(n)` 不接受裸 decimal/string；试算、参数/options、构建和实际执行同样检查范围/精度/长度，不能只在写声明时校验。dfc-temporal-v1 按 C.4.3.1 的 T 分隔及固定6位微秒，墙上时间与UTC瞬时语义不能因接受多种文本而混同。Python可转换不等于平台可隐式转换。builtin/user身份不构成类型检查豁免；DCG函数底层宽泛值域由其冻结函数合同与显式平台边界适配验证，不将any/json/int64直接当平台字段声明。旧非法声明原样保全但不因此获准用于新试算/发布/构建；缺合法适配的新引用明确失败，后续生成合规新版本，不迁移/回填旧版本或补猜测长度/精度。
+997: - input_spec.fields 的每个入参可含 `control:input|select|iselect`，省略规范化为 input（仅此缺省，不回填或改写旧不可变版本）；输出字段不接受 control/options。input 不接受 options；select/iselect 必须有非空静态 `options:[{label:string,value:类型化值}]`，label 非空且≤128字符、按该字段 codec 的规范值去重，所有 value 严格符合 type/nullable。首版下拉仅标量，结构类型只能 input。每字段≤200项，单项规范JSON≤8KiB，选项总量计入原请求/声明预算；不得引用动态SQL、数据源、URL或执行函数生成选项。控件只用于无线画布算子入参，不改变独立试算的受限执行合同；test.params 不能被误当外部数据源绑定。控件/选
+998: - **内置控件分域（2026-12-04）**：DCG 函数参数不得伪装成 `input_spec.fields` 的通用 any/value 槽位。所选版本冻结 `call_spec={callable,effective_engine:"dcg",min_args,max_args,source,parameters}`；callable 是规范 `$函数名`，source 含 registry_version、完整 runtime_sha256、implementation 及 implementation_sha256。parameters 按实际调用顺序含 name、domain、source_kind、required、variadic、control，select/iselect 另含静态 typed options；可含明确 default 或 default_kind（
+999: - 九种画布原语的配置使用独立 `configuration_spec={scope:"canvas",callable:false,op,parameters}`，与 DCG call_spec 不并用、不登记成表达式函数；保留配置字段路径和 required_when/forbidden_when/default_when 等显式条件，不能把 clean 动作、lookup 策略或 router 分支当行数据字段绑定。元数据随 code/params/签名和实现摘要冻结；读取只投影所选版本，不从当前目录重建缺项。缺失、摘要错误或结构非法返回 `common.not_ready`，不回退旧 generic schema。该合同不新增 `spec.call_args` 或通用算子编译入口；页面函数编辑器只生成现有 expr，由已有编译链重验；空 input/output fields 不是
+--- line 1011
+1011: - 新版本 draft 须重新通过对应 engine test 后 publish。Python release 的 inline_code_sha256 与 code_sha256 一致；DCG 冻结对应版本实现 hash，不能以全局最新实现替换。
+--- line 1023
+1023: - 请求：`{version!, sample_rows!, input_spec!, output_spec!, expected_scalar_spec?, target_field?, params!}` + 必填 `Idempotency-Key`；请求出现旧 `input_schema`/`output_schema`/`expected_scalar_schema` 一律返回 `400 common.bad_param`，即使与 canonical 字段同值也不接受。样例非空且有界；schema 冻结字段名、类型、nullable 及 codec；value 必须提供 expected_scalar_spec 及目标字段绑定。上传物不隐含默认样例或模型 layer。样例/schema 须满足字节、行、字段、嵌套预算；记录 test_id、代码/参数/form/rows_effe
+--- line 1037
+1037: - 副作用：通过后以版本/code/params/schema/sample hash CAS 登记成功报告 test_id，并将当前 draft 置 tested、写审计；不产生 release，不修改已发布物。成功响应还返回 test_id、code_sha256、schema_hash、sample_hash。publish 必须显式提供成功 test_id，核对同版本、代码/参数/form/rows_effect 及 schema/sample 摘要未变，否则 409 operator.test_stale。独立试算只证明该 schema 与样例，不能证明任意模型兼容或安全；模型编译和执行仍校验实际 layer/冻结 codec、输入输出及基数。失败保留脱敏报告，不撤销此前通过报告，也不能以旧报告发布新代码。
+--- line 1046
+1046: - 语义：`tested → published`，新草稿可显式引用该版本；已发布版本允许`offline`，已有冻结引用不变。
+--- line 1075
+1075: - `no_data_alert`：仅 `extract` 的 `read` 可选 `spec.no_data_alert`（与 step `read_json` 中规范化保存同一对象，不另存第二份配置）；省略表示关闭。对象可含 `enabled`（必填 boolean，默认 false）、`timeout_sec`（整数 60..604800，默认 300）、`startup_grace_sec`（整数 0..604800，默认 300）、`severity`（`critical|warning|info`，默认 `warning`）。enabled=true 时四项均须显式提供。只允许 continuous 且具有可信 idle 观测能力的源，首发仅 Kafka；有限批源或不支持源保存/发布均拒绝 `400 flow.invalid_inputs`，不可静默忽略。草稿修改不回写 rel
+1076: - `parallelism`：只在 `extract` 步骤上出现，可选，整数。画布上是一个源节点，发布物里展开成 `parallelism` 个 source step（`step_id` 形如 `s1.0` … `s1.3`），各读一段互不重叠的源数据：关系库按主键区间、Kafka 按 `partitions` 集合、FILE 按不可变清单与该格式允许的记录边界冻结划分，OBJECT 为后续能力。与 `shards` 同一个机制（发布期展开，不是运行期按块拆），字段名不同只因为落在源侧；默认 `1`（不展开），可配 `1..N`，`N` 由发布期按源数据量与单进程读速率算推荐值，**改小只降吞吐、不报错**。发布后冻结。`transform` 步骤上不允许出现（它有输出 topic，多副本写同一 topic 会破坏下游 union 的位点与块序）。
+--- line 1091
+1091: - Kafka 无数据判定按逻辑画布 source 汇总，不按 parallelism 展开的 step/partition 分别告警。release/execution 冻结逻辑 source→全部展开 step/partition 映射；需全部应读分区稳定分配且可信 eligible、均 empty 才可计时。当前连续订阅须健康真实 poll、无待处理读取记录、无背压、非暂停/恢复/对账；任一分区新读记录（模型过滤/攒块前）即重置该 source 连续空时段。无分区、rebalance、poll 失联、观测缺失/过期/未知、任一分片缺报告都不可判空；从任一不 eligible 转为全 eligible 时重新启动 grace，按连续而非累计空时长判定；重启不续计，重新 grace。任一分区来数即恢复整体 source，非分区独立告警。暂停/背压/未知不 resolve 已开告警；正常终
+--- line 1093
+1093: - read 必须含首发白名单中的可读 ds_id，其余按 source_class 条件校验：SQL table/投影 SQL，NoSQL collection/filter/projection，MQ topic/partitions/start 策略；FILE 必须是 ready 的 read.input_id，冻结 manifest/hash/schema/parser 并通过全候选分发门禁。OBJECT 清单读取仅为后续设计，首发拒绝。sql 仅 SQL 有效且发布期校验，非 SQL 不要求 table。持久化 read_plan/checkpoint 由服务端生成，客户端不直接改账本位点，见[数据源块切分设计.md](数据源块切分设计.md)。
+--- line 1095
+1095: - 首发同时支持有限读取与持续订阅，所选读取模式进入冻结 read_spec/source_plan。有限模式冻结每分区 exclusive end；持续模式不要求预设 end，也不以当前高水位推断 EOF，正常停止边界与 EOF 按 §9.5 stop 及块专题执行。无数据观测沿用既有任务报告与当前内存聚合，不增加指标历史或采集框架；报告携带当前 execution epoch、attempt、递增 sequence、观测时点/新鲜度及其分区真实 poll、分配/健康、空读/新记录、背压/暂停/恢复状态。服务端只接受当前 attempt 新鲜、单调合法观测；同事务核对 epoch/attempt/sequence 幂等推进报告 cursor 与告警，陈旧/乱序/旧 attempt 报告不能触发、复用或恢复新事件。阈值触发需先持久化可信证据；PG 不可用时不得虚报，后续仅由合法新鲜观测重判
+1096: - `reset_offset`：`none` | `earliest` | `latest` | `by_time`，默认 `none`，只在新计划准备时解析。`none` 须有可验证的已确认起点，缺失即失败，不能猜测从最早/最新开始；显式 reset 策略为新计划选取起始位点，`by_time` 配 `reset_offset_ts`（毫秒时间戳），解析结果冻结后不得在恢复时重新计算。原 execution 恢复只读原 source_plan 与 `dfc_source_*` 持久 checkpoint 并核对源 retention，不以 `dfc_exec_chunk` 展示数据或外部 consumer group 提交替代恢复权威，也不静默重置已过期位点。
+1097: - partitions 为 all 或显式分区数组，发布/运行计划冻结实际分区集合。每分区独立 offset 区间、chunk_no 与 checkpoint；连续源按 rows/bytes/latency 封口。checkpoint 按对应 chunk PREPARED、PubAck 及分区连续确认前缀推进，外部 group offset 不得领先；不宣称跨分区混块仍可用单一标量位点恢复。
+1098: - write 含首发可写 ds_id 与类专属目标：SQL table/mode/mapping/match_keys/update_columns，NoSQL collection/键/模式，MQ topic/key-value 映射；FILE 只读、OBJECT 连接器首发禁用。SQL 目标由客户预建，无 DDL。冻结 sink 的 block_atomic/可幂等能力与键，不把所有 sink 都视为块原子。
+1099: - SQL `write.mode` 固定为 `upsert`；`mapping` 为模型输出字段→目标列的一对一映射。`match_keys` 为非空目标列列表，完整对应目标已有主键/唯一约束，键必须已映射且值非 NULL。`update_columns` 必填，可为空，只能包含已映射的非键目标列；新键插入全部映射列，已有键只更新这些列，未映射列保留。插入的未映射列由目标默认值/生成规则处理，缺少必需值则失败；缺失映射字段不能当 NULL，显式 NULL 按约束校验。驱动须提供等价 UPSERT；不支持、匹配键不唯一或 MySQL 多个唯一约束产生歧义时拒绝，不退回 INSERT/REPLACE。发布冻结上述配置；同一有序输入同键后值覆盖先值，批处理不能改变顺序语义。跨 execution 及故障旧值重放不承诺全局最后值或 exactly-once，unknown 与外部 fencing
+--- line 1129
+1129: | 7 | 源区间互不重叠 | 只对 `extract` 步骤：`parallelism` 必须在 `1..N` 之间；`parallelism > 1` 时各 step 的读取区间两两不相交且合起来等于全集——SQL 核稳定键边界；MQ 核冻结分区分配；FILE/OBJECT 核冻结清单逐项归属、无遗漏/重复，仅前缀不相交不能证明全集覆盖。动态源按块专题 checkpoint 合同验证 | `s1 填了 8 路，推荐上限 4 路`、`s1 分 4 路，第 2 路与第 3 路的边界相同`、`s1 与 s1.2 都读分区 0` |
+--- line 1136
+1136: - 成功：`200` → `{release:"v13",build_status:"succeeded",promoted_at:null,publication_operation_id,operation_url,snapshot_schema_version,message:"候选快照已冻结，待灰度及人工门禁，原线上指针保持不变"}`；HTTP200 只表示候选已持久冻结，不代表正式发布。`release` 是本次候选版本号，唯一正式指针是持久列 `dfc_flow.release`（API 流程头 `flow.release`），与 `flow.promoted_at`、`flow.publication_operation_id` 同事务提交；候选受理不改流程头 release。release 快照冻结 source/sink 两端规范化配置及 `datasource_id/s
+--- line 1138
+1138: - 语义：同事务冻结完整 DAG 及 package/resource/operator/FILE pins 与候选集到不可变 release snapshot，创建 §9.11 publication operation，尚不切换流程头 release、不写 promoted_at、不启用 schedule。只有对应 promote CAS 成功后才正式发布并设 promoted_at；已有生产指针和在途 execution 不变。失败/unknown 候选只能查证，不借 run 绕门禁。
+--- line 1162
+1162: - 语义：不读源库/broker、不落执行或预留记录，使用冻结 release、持久配额、活动预留及就绪事实模拟完整 stage；配额始终≥1，初始化见 §9.6，完整 stage 原子准入见主架构 §7.1.1。身份、存活、物料和依赖就绪独立核验，内存仅监控；same_node 不推断 broker 位置或网络路径。
+--- line 1171
+1171: - 副作用：`dfc_flow.status = offline`，当前 release 置 `offline`；**正在跑的执行不受影响**，它用的是快照。
+--- line 1219
+1219: - release_json：本次执行冻结 DAG 快照；详情另返回 control_intent=run/pause/stop/abort、recovery_state=ready/checking/blocked_unknown/unrecoverable、stage 与 bus_placement 及 edge/partition EOF 事实。公开 status 仍仅 running/succeeded/failed/stopped；不能把内部控制/恢复字段塞入公开 status，或用 stopped 掩盖 unknown。
+--- line 1227
+1227: - 默认语义为优雅停止：先持久化停止 intent 并禁止新的独立派发；对连续 Kafka（首发支持），首次受理时将每个既定分区的排他 stop_offset 冻结到原 source_plan，重复 stop 不能重新取更晚边界。有效 owner 保留原 epoch，可在冻结边界内继续必要 fetch、封口和排空已有/边界内工作；超出冻结边界的已 fetch 记录不得纳入本次处理范围。确认 PREPARED 发布、PubAck、连续持久 checkpoint 及有界下游排空，父进程 flush 账本且子进程退出后，才释放 owner/使 epoch 失效并落真实终态。不能先失效正常 owner 再要求其提交排空结果。
+1228: - 暂停与终止分开：pause 只停取/排空不发 EOF；stop 在冻结边界内每 partition 连续 checkpoint 确认后发布独立 edge/partition EOF 并取得 PubAck，下游逐入边确认 EOF 后 flush 输出、完成账本且子进程退出，才可成功/停止。零输出不生成空 DATA 也不能省略 EOF；union 等待全部必需入边/分区，不凭某一输入 EOF 结束。source_plan、边界、checkpoint 与输出身份按块专题保留，未确认不得提前声称 stopped。
+--- line 1236
+1236: - retry 及 step rerun 前统一检查 recovery_state；blocked_unknown/unrecoverable 拒绝自动重试且返回对应 not_retryable/not_rerunnable。sink unknown 须先隔离旧进程/外部写入能力、人工对账并持久化结论，不能仅加 epoch 或调用 retry 清除阻塞。retry 创建新 execution 并关联 parent_id；这是基于原冻结发布/read_plan 的受控恢复，不复制原 execution 的 stream/consumer 身份。可复用的成功产物必须显式记录 parent lineage 并校验保留可用性、schema 及 sink 重放能力；不可笼统标记成功 step 沿用。租约失效后的自动恢复属于同 execution，保留 source_plan_id/partition
+--- line 1240
+1240: - 请求：`{from!, to!}` + `Idempotency-Key`；类型必须与冻结 backfill_capability 一致：date 采用 YYYY-MM-DD，datetime 采用该计划明确的精度与时区，timestamptz 必须带显式偏移。拒绝不带单位的数字时间戳、隐含时区及不同类型混用。
+--- line 1243
+1243: - 语义：只允许原冻结 read_plan 明确声明 backfill_capability 的源；from/to 必须符合声明时间类型与时区，采用严格 [from,to)、from<to，不接受歧义时间戳或默认 created_at。能力须冻结时间字段/codec/时区及参数化谓词生成器；SQL 字段白名单且参数绑定，FILE 按明确业务时间列过滤，Kafka 只有经验证时间→分区 offset 映射并冻结范围才允许；其他源同样先证明能力，无能力 409 execution.backfill_unsupported，unknown 未对账 409 execution.not_retryable。新 execution/source_plan 及范围、lineage、bus 均独立，不推进原 execution 或 `dfc_task_watermark` 正常业务水位，不承诺外部 sin
+--- line 1249
+1249: - 重算在新 execution 冻结 selected_step 及必要输入/下游闭包、原发布/read_plan 与 lineage；只复用有明确可用性及 hash/schema 证明的保留产物，缺材料或不能确定安全闭包则 409。新 execution 的 attempt 从自身计划开始；原 execution 租约故障恢复的 attempt 递增是另一动作。先校验下游重放能力，不能仅凭 chunk_no 覆盖外部目标。追加或非幂等 sink 不承诺无重复；无法安全重放返回 409 execution.step_not_rerunnable，要求显式新执行/补数。去重键与恢复规则见块专题。
+--- line 1270
+1270: - 成功：`{execution_id, bus_placement, bus_state, bus_manifest, stream, broker_observation, first_seq, last_seq, messages, bytes, max_bytes, water_pct, sampled_at, last_error, consumers:[{execution_id, upstream_step_id, downstream_step_id, durable, filter_subject, num_pending, num_ack_pending, lag, last_active}]}`；bus_placement 取本执行冻结版本，consumer 明确入边身份，不只给一个 step 名。只返回 num_ack_pending，不返回旧 ack_pendin
+--- line 1273
+1273: - 本接口只读最新内存观测及 PG 冻结拓扑、生命周期账，不按请求探测 broker，不消费消息、不推进位点、不创建或删除资源。后台按授权观测范围有界采样，不全量扫描全部 execution。stream 容量与每条入边积压分别展示，run_id 不替代 execution 身份。
+--- line 1275
+1275: - 发布/保存 DAG 只冻结模板；新 execution 的管理 reconciler 先幂等建立并核验 stream 与全部 stream 入边 durable，PG 持久化 ready 后才允许任务启动。同 execution 恢复核验并复用原资源；新 execution 不继承旧 consumer。subject 只是路由名称，无独立 create/delete。完整 provision、清理资格、旧写者隔离与删除中断恢复见[主架构](数织云DFC架构设计.md) §8.4.7 及[部署与运维](部署与运维.md) §3；消息 max_age=1h 不代表资源自动删除或必须等待 1h。
+--- line 1282
+1282: - execution 创建时冻结不可变 bus_placement={broker_owner, broker_identity, stream_id, placement_revision, mode}；每个 stage reservation 引用同一 placement_revision。broker_owner 承载 R1 JetStream 数据，与 compute 落点独立；same_node 仅表示边两端计算进程同机，不证明 broker 本地或 loopback。R1 owner/磁盘不可恢复时显式进入 unrecoverable 并人工处置，不静默切到空 broker 或宣称数据完整。
+--- line 1287
+1287: - 本接口纯读冻结计划、持久调度决策、资源预留、账本与节点成功样本，不读 broker、不读源库，不运行求解器、不刷新排队年龄或建立保护，不因读取请求探测节点。新字段为目标合同，实施与行为验收仍待完成。
+--- line 1300
+1300: - snapshot_id 是服务端不透明冻结页身份，绑定会话主体/权限版本、规范化过滤、page/size及barrier revision，只存授权非敏感DTO。无ID请求创建快照；有ID请求须带相同参数，仅返回原冻结页，不探测/修改节点。ID固定60秒到期、不滑动，每会话最多2页，第3页淘汰最早页；断线/登出/撤权可提前失效。不存在/过期/其他会话的ID统一404 `node.snapshot_not_found`，参数不符400 `common.bad_param`，权限始终按当前规则重查，撤权不返回缓存。WS兜底与HTTP引用相同ID；失效依 §7.6 重新取快照，不承诺跨页一致遍历。
+--- line 1303
+1303: - `cpu_logical_cores` 表示合法可信报告的 `host_logical_cpus` 机器事实，未知为 `null`，不是人工配额；不返回旧 `cpu_cores` 别名。`mem_total_mb` 等内存字段仅供监控，不作为准入条件。合法样本缺失、样本年龄超过该轮冻结配置的 `node_sample_stale_sec`（默认 180 秒）或时间偏差 >60 秒时当前监控值为 unknown/null，历史值必须带原采样时间；指标过期不清除已持久配额。
+--- line 1315
+1315: - 成功：`201` → 节点对象；绝不返回 `username`、`password`、密文或摘要。仅具备锁定动作 node 模块及 SUPER 写入政策 的 super 登记后初始 `status=pending`；不连目标机器、不做同步探测。请求凭据不保存原始请求体，仅 AES-GCM 密文进入节点私有持久字段；维护回执、审计与报告不含凭据。安装归属从该创建请求经校验的 `install_dir` 登记，不接受维护操作重新指定任意路径。super 经 §9.13 直接签发节点主体令牌，独立 dfc-report 用最小报告角色的独立 Bearer 经 TLS 主动报告；worker 使用独立任务角色身份，不共用 OS 或 NATS 凭据；dfc-node 仅接收/协调，不提供任意 shell。sampled_at 仅最后可信有效采样，sample_attempt_at 为最后合法报告
+--- line 1328
+1328: **`GET /api/v1/nodes/{id}/processes`** — 最近授权进程快照（node 模块安全只读政策，仅 对应模块授权者；非 live probe）
+--- line 1336
+1336: 仅返回经授权接收的最近节点报告快照，不在 GET 时登录或探测目标机；由独立 dfc-report 采集，范围仅该 report 自身、DFC worker、其 NATS 与 step 子进程，不扫描全机。每节点最新快照最多 256 个进程；超限报告整体拒绝并将进程状态记为 unknown，不截断成看似完整的列表。`quality` 取值为 `valid|unknown`；缺失、超过 180 秒陈旧或字段无效时返回 `quality=unknown,processes=null`，并返回 `quality_reason`；不得用旧列表冒充当前值。节点主记录保存 `process_sampled_at/process_quality/process_quality_reason`，与最新快照行原子替换；进程新鲜度独立于节点心跳及其它指标，以 process_sampled_at 判断 180
+--- line 1338
+1338: 节点运行日志仅走 §9.17 的 `/nodes/{id}/runtime-logs` 与精确 source_id 合同；旧 `/nodes/{id}/logs` 不注册、不提供本地整节点文本下载或转发。业务执行日志仍独立走 `GET /executions/{id}/logs`，要求 `execution_log.read` 与当前 active 成员∩执行冻结 workspace_id，下载另需 `execution_log.export`（archived 可读历史，owner/flow_owner 仅审计责任）；`runtime_monitor.read`、node 或 service_log 不替代业务日志授权，不把混租业务执行明细合并到运行日志。
+--- line 1391
+1391: **`GET /api/v1/roles`** — `[{key,name,desc,remark,color,builtin,user_count,created_at,updated_at,created_by,updated_by,copy_from}]`；`copy_from` 仅为创建时来源快照的 provenance，不是继承。`name`≤128、`desc`/可选 `remark`≤1000 字符；可选文本省略保留、显式 `null` 清空（创建时缺省为空），必填名称不可清空。`color` 沿用既有安全色值；新增色值须通过受控颜色校验，不接受任意样式/HTML，不另造不兼容枚举。
+--- line 1399
+1399: - 请求：`{key!, name!, desc?, remark?, color?, copy_from?, expected_permission_revision!}`；`name` 必填非空≤128，`desc` 可选≤1000，`remark` 可选≤1000 字符；可选文本省略保留、null 清空，创建时省略为空；创建/更新时间及操作者由服务端维护。全局权限 CAS 见 §9.9.1。`copy_from` 只记录来源快照，不建立继承。
+--- line 1401
+1401: - `copy_from` 是已有 `normal`、`auditor` 或自定义角色的 key：复制当前 17 模块 BOOLEAN 快照，包含源角色已有的 `service_log` 值，缺项为 `false`，不复制任何空间成员或 `module_actions`；复制 `super` 拒绝。复制不建立继承或后续同步关系；不传时全部模块为 `false`。仅自定义角色的 `identity` 必须为 `false`，复制或写入若为 `true` 整批拒绝，不静默降权；`service_log` 可由管理员显式开启，不因初始化或目录新增自动授予。
+--- line 1440
+1440: - 顶层 `permission_revision` 为 PG 全局权限版本，是 `expected_permission_revision` 的读取来源，与模块目录和角色模块配置同一一致快照返回；示例仅示意。角色按 key 升序。`modules` 必须恰含上述 17 个稳定机器 ID，值只能 BOOLEAN；名称仅展示，不参与判定。
+--- line 1490
+1490: - 错误：`400 setting.block_too_large`（业务 payload 超过 8 MiB，或 payload+规范 envelope/有界 headers 超出声明的冻结 wire 预算）、`400 common.bad_param`（block_rows 非正、block_max_latency_ms 不在 100..60000、heartbeat_task≥heartbeat_node、未知设置项、提交体为空）。设置提交与版本发布做静态预算/配置一致性校验，不连接实际 NATS；不得因 broker 临时不可达拒绝版本发布，也不得把 NATS 外部 IO 放进 PG 发布事务。实际 broker/stream 上限不是本接口静态 400 的探测依据。
+1491: - 执行/发送准入另行读取实际 broker 与新建或复用 stream 的有效配置，二者均须支持冻结 wire 上限；连接、自动重连、broker 切换或 stream 配置变化后须重新核验，完成前不得启用 producer/发送。不可达、未知或不足均阻断相关执行/发送并给出原因，不回滚已发布版本；部署流水线及初次启动检查不能替代运行门禁。每次发送仍核实际字节大小；8 MiB 业务块限制不等于所有 HTTP 请求体限制。
+--- line 1493
+1493: - 新增在线键及约束：`node_sample_interval_sec=60` 整数 10..3600；`node_sample_stale_sec=180` 整数 30..10800 且须 ≥3×sample interval；`bus_sample_interval_sec=10` 整数 1..60；`log_level=INFO`，枚举 DEBUG/INFO/WARNING/ERROR（即使 DEBUG 也不得记录敏感信息）；`gc_interval_sec=3600` 整数 60..86400；`gc_batch_rows=5000` 整数 1..5000；`gc_batch_pause_ms=50` 整数 0..10000；`resource_min_versions=10` 整数 1..10000。降低资源最小版本数须先走 §9.16 同一保留预览端点，再以原强 ETag 和
+--- line 1497
+1497: - **交叉校验必须执行**：`heartbeat_node`、`heartbeat_task`、`missing_times` 均为可精确存储的正整数，拒绝布尔/小数/字符串及乘积溢出；`heartbeat_task<heartbeat_node`。失联阈值为各周期×missing_times，默认 60 s/30 s×3=180 s/90 s；按最后合法心跳时间差，不按扫描次数，正常扫描另计 0–10 s。节点上线周期及每份新任务 lease 原子冻结配置 revision、周期和阈值；变更只作用于新周期/新 lease，不缩短存量阈值，不用重新登记清除 unknown。
+--- line 1557
+1557: | 业务 | `datasource` 数据源管理；`model` 融合模型；`operator` 算子库；`lineage` 血缘分析；`resource` 数据字典；`flow` 流程编排；`execution_log` 调度日志；`runtime_monitor` 运行监控 | 每账户每空间独立动作集合；日志/监控/血缘按 execution 冻结 workspace，不新增资产空间 |
+--- line 1560
+1560: 平台操作策略：overview/bus 只开放非敏感基础设施汇总，禁止业务名称、客户值和连接/执行详情泄露；node 模块授权者只读安全摘要，所有注册/维护/PTY/上传/身份变更仅 SUPER；alert 模块授权者读安全平台条件，平台确认/处置仅 SUPER，业务告警另验 runtime_monitor 和空间动作；workspace 模块只提供本人可见空间头/本人有效动作，创建/归档/删除/成员和授权配置仅 SUPER；identity 的所有读写仅 SUPER；audit 为模块授权者安全只读/导出，AUDITOR 仅此模块；settings 模块仅安全只读摘要，设置写和运维仅 SUPER，页面禁止修改 PG 配置。service_log展示为“系统状态”，管理员可给normal/自定义角色开启；专属状态与运行日志/结构化运维事件只核该模块，不叠SUPER/overview/nod
+--- line 1569
+1569: | lineage | read, export, correct | execution 冻结空间内派生事实，不拥有独立资产 |
+--- line 1581
+1581: 服务端每请求/订阅/发送重新读取账号状态和有效权限版本，先校验已登记模块/动作，未知值即使 SUPER 也拒绝。业务作用域由资产或 execution 冻结 workspace_id 解析，不信任客户端覆盖；批量、统计、导出、搜索、WS、附件及钻取使用同一谓词并在事务提交前重验。权限缓存无法核验、版本读取失败或冻结归属缺失时失败关闭；不回退旧角色动作或审计员全局业务可见。
+--- line 1590
+1590: 业务空间是资产归属与授权边界，业务分类是空间内唯一扁平分组：业务空间→业务分类→资产，一资产恰好一个 category_id，不存在父子分类、独立目录或固定全局功能分类。新空间 direction 为 `datasource|model|operator|lineage|resource|flow|execution_log|runtime_monitor` 八个业务模块之一，与 §9.9.1 的八个业务模块一一对应，创建后不可修改；lineage 是派生视图入口、execution_log 与 runtime_monitor 是日志/监控视图入口，这三者不拥有独立资产，也不产生独立归属。日志/监控数据按 execution 冻结空间授权，同方向空间仅作为视图入口。没有 general/待整理、默认空间或 root/null 分类回退；未建真实空间及分类不能创建业务资产，历史无证明归属数据
+--- line 1596
+1596: 引用固定资产 ID+精确不可变版本+目标空间，授权能力不可转让到其他目标空间。资产改分类、分类改名/关闭共享不撤销既有引用，后续构建/发布/执行不重验源共享开关或源成员；仍重验调用者目标模块/成员/动作、引用 active、源资产未删除、版本存在且契约兼容。源删除允许受理，即使已有引用，先展示影响警告；删除事务标记源墓碑及引用 invalid，后续解析明确失败且不自动换版本。已经受理冻结的 execution 继续用独立执行 pins 保留的材料。下线仅拒绝新引用，既有引用不变。
+--- line 1598
+1598: 共享模型是封装发布契约，不要求其内部算子/连接逐项共享。执行使用发布时冻结且仍由平台控制的服务绑定，不冒用 SUPER，不向消费者发放依赖浏览权、连接秘密或任意执行凭据；版本完整性、绑定失效、预算及外部副作用门禁照常校验。成员 status 为 active/removed；module_actions 为 §9.9.1 的独立模块动作数组，移除/重加/动作变更均同事务推进 member_revision 和全局 permission_revision，重加不自动恢复已清空动作。owner 仅追责。
+--- line 1604
+1604: | GET `/workspaces?direction={direction}` | workspace 模块开启；page/size/q/status；direction 可选（八方向之一），省略或空串即不限方向（业务空间页默认展示全部），按本人 active 成员过滤；SUPER 可见全部 | 200 `{items:[{id,name,direction,module_type,status,revision,etag,permission_revision,created_at,updated_at,category_count,member_count}],total,page,size}`；AUDITOR 无 workspace 业务模块入口，返回403 auth.forbidden，不为返回 null 放开列表。`member_count` 为该空间 active 成员关系
+--- line 1607
+1607: | PUT `/workspaces/{wid}` | 仅 super（锁定 workspace 模块及 SUPER 管理政策）、If-Match、I；`{name?,remark?,status?:active或archived,expected_permission_revision}`；禁止修改 direction | 200 新 revision/etag 及 permission_revision | 归档同事务暂停该空间全部 schedule 并写 paused_reason=workspace_archived、推进权限版本；禁止新建/编辑/发布/触发，但获授权历史读/安全停止可用。活动/unknown execution 保留冻结 scope/service identity 与证据，不强制回滚或先停完再归档；冲突 409 workspace.version_conflic
+--- line 1610
+1610: | DELETE `/workspaces/{wid}/references/{reference_id}` | 目标绑定模块 update+active 成员，或 SUPER；If-Match、I | 200 `{reference_id,revision,state:revoked,revoked_at}` | 后续新操作明确拒绝；已受理冻结 execution 不变；不以仅有引用阻止源逻辑删除 |
+--- line 1617
+1617: | DELETE `/workspaces/{wid}` | 仅 super；If-Match 空间 revision、Idempotency-Key；可对 active 或 archived 空间发起，请求仅确认目标空间，不接受 force/cascade | 202 `{operation_id,state:pending或blocked或unknown,status_url:"/workspaces/{wid}/deletion"}`，仅表示墓碑已持久登记且独立日志已确认；state 为日志确认后该操作实际登记的状态，unknown 表示操作受理但核验/副作用仍待对账，不表示可继续清理。仅日志确认本身 unknown 时不返回 202；相同用户、方法、规范路径及 key+body 在 §5.3 窗口内重放原始回执（即使当前状态已变化），异 body 409 | If-Match 与墓
+--- line 1621
+1621: 空间权限修订的 PG 提交是撤权屏障：HTTP 下一次鉴权读取新 permission_revision，WS 撤销对应订阅并重新生成授权 snapshot，≤60 秒巡检仅兜底故障通知；订阅不可继续以旧 scope 统计。已运行任务使用已冻结配置继续受平台控制，不把浏览器撤权当外部 sink 回滚；已离职人不再获 HTTP/WS 或新任务凭据。
+--- line 1628
+1628: | POST `/asset-transfers` | 锁定 workspace 模块及 SUPER 管理政策，仅 super、I；同 validate 输入 + `plan_hash` | 201 `{mode:copy_new_ids,copied:[{kind,source_id,target_id,target_workspace_id,category_id,draft_revision:1}],id_map,source_unchanged:true,permission_revision}` | 锁双空间和完整依赖闭包，逐项重验目标direction兼容（不兼容409 workspace.direction_incompatible），重验目标 owner 接收及 CAS 后原子建新 ID、新草稿与内部依赖 ID 映射；plan 过期返回 409 transfer.plan_
+--- line 1631
+1631: | POST `/users/{uid}/offboarding` | 锁定 identity 模块及 SUPER 政策，仅 super、I；`{expected_user_revision,expected_permission_revision,asset_set_hash,assignments:[{workspace_id,to_user_id,assets:[{kind,id,expected_revision}]}]}` | 200 `{user_id,status:禁用,transferred,removed_memberships,permission_revision,sessions_revoked:true,paused_schedule_ids,active_execution_ids}` | 禁止自离职，内置 super/auditor 账号按既有身份保护锁定规则
+--- line 1633
+1633: 既有 PUT/DELETE users 不得绕过上述闭包：禁用/删除有负责资产或活动/unknown 效果者 409 user.offboarding_required；改角色、权限或成员资格在同事务增加 permission_revision，但不删除 HTTP 会话；后续每次请求读取当前账号状态、角色、成员与权限修订重新判权，不能沿用 token 中的旧权限。提交后撤销受影响 WS 订阅并要求按新授权重新订阅，版本巡检≤60 秒兜底。禁用、删除、离职、改密/重置口令仍按各自规则撤销会话和 WS，不与单纯角色/成员调整混同。资产无有效 owner、owner 已禁用或归属冲突时隔离待移交，仅 SUPER 维护入口可见；模块授权、成员资格或旧引用均不单独开放隔离资产头、名称或计数，不自动加入全员空间；execution 缺可证明的冻结 workspace 归属同样隔离。flow_owner
+--- line 1653
+1653: 资源头、版本、草稿和行读取使用 `resource.read`；创建 resource.create、草稿/行维护 resource.update、资产删除 resource.delete、验证 resource.test、导入 resource.import、手工字典发布 resource.publish、源连接刷新 resource.refresh 分别独立。动作与模块开启及 workspace active membership 相交，成员/维护不隐含 read；AUDITOR 无资源读取例外。upload/query 的创建、改源、手动刷新及计划启用还须对所引用数据源具有 `datasource.read` 和对应 FILE/表读取能力；服务端冻结操作者及授权修订，受理与真正读取前均复核当前授权，禁用/离职/归档暂停计划，历史执行的冻结服务身份不因此改写。以下草稿/行接口只接受 m
+--- line 1657
+1657: | GET `/resources` | workspace_id?,category_id?,source_kind?,q,page,size,sort?:name或created_at,order?:asc或desc | 200 `{items:[{id,name,workspace_id,category_id,source_kind,current_version_id,draft_revision,revision}],total,page,size}` | 默认 created_at desc；同值均补 id asc，名称按固定 UTF-8 字节序、空排序值末尾；非法 sort/order 为400 common.bad_param。q 为名称不区分大小写的字面子串或 id 字面前缀，转义 SQL 通配符；先授权及全部筛选，再统一排序、计数、分页，不泄露不可见资产。页间变更不承
+--- line 1662
+1662: | DELETE `/resources/{rid}` | `resource.delete`、If-Match、I | 200 null | 同资源行锁核计划已停、无活动/unknown 刷新，否则 409 resource.refresh_conflict；仅写逻辑墓碑、影响审计并将普通业务引用置 invalid，后续解析失败不换版本。草稿/build/release/execution/FILE/恢复/备份 pins 不阻挡墓碑，也不授权物理删除；版本、材料、索引及历史继续按实际 pins 保留，既有冻结执行不变，物理 GC 另核全部保护 |
+--- line 1679
+1679: - upload 的 source 为 `{datasource_id,input_id}`，必须引用 §9.2.1 已 ready 且不可变的 CSV/XLSX input；input 始终归其父 FILE 数据源所在空间，不要求与 resource 同空间。创建/改源/受理刷新及实际读取前均复核源空间 datasource.read/FILE 读取能力与目标资源空间动作；冻结 input_id、sha256、parse_options/schema 摘要并建立引用 pin，不接受文件名、URL 或本地路径充当内容。文件替换须先上传新的 ready input，再用 PUT/CAS 改引用；旧 input 仅在全部旧版本/刷新/备份 pin 解除后可清理。JSON/CSV/XLSX 人工字典导入仍走上述 draft/import，二者不混用。
+1680: - query 的 source 为 `{datasource_id,sql}`，只接受首发关系型数据源能力内的单条只读 SELECT，SQL 与授权表集合经服务端解析/驱动只读模式校验；拒绝多语句、DDL/DML、写入型 CTE/函数、任意客户端文件/网络副作用。凭据只引用数据源受控凭据，不嵌入 source/响应/审计。刷新冻结 source_revision、source 数据源配置修订、schema/键/codec、读取能力及凭据引用；读取前若配置或授权已不匹配则安全失败，不能换用新配置冒充旧意图。SQL 读取沿源端只读一致快照能力；能力不足时明确拒绝，不能拼跨快照结果。输出列须与声明 schema/唯一键全量一致，沿已有分块、解析和外部读取超时安全预算，不新增资源缓存容量上限。
+--- line 1682
+1682: - 手动 publish 接受与计划触发均在资源行锁下核 source_revision、活动刷新唯一槽及授权，把冻结源合同、actor/权限修订、trigger（manual 或 scheduled）和审计/幂等回执同事务写入资源所属的 durable refresh intent。receipt 为 `{refresh_id,resource_id,source_revision,trigger,scheduled_at?,state:pending或running或succeeded或failed或skipped,revision,created_at,started_at?,finished_at?,resource_version_id?,safe_error_code?,safe_error_message?}`；失败不含客户值、凭据/原始 SQL。POST 202 重放创建时
+1683: - dfc-resource 单活认领以 intent revision/attempt CAS 并冻结输入；读取/构建在业务事务外进行，完成时按资源→intent 固定锁序校验唯一活跃 attempt、source_revision 与完整结果，全量验证后比对 payload/schema/codec：均未变则复用当前 resource_version_id，否则分配唯一新 vid、写不可变 version/源摘要并切 current；同事务更新 last_checked_at、置 succeeded、记录结果 vid 及审计。失败置 failed，safe_error_code 使用 resource.source_invalid/resource.refresh_failed 或受控上游错误，保留旧 current 与所有旧 pin；已提交成功从 receipt 恢复，绝不再次分配版
+1684: - 配置 revision 与刷新 receipt revision 分离：完成刷新只更新 current/last_checked_at 与 receipt，不递增 source_revision；current 切换、源改动、publish、删除均同资源行锁串行。schema/键/codec、ready FILE 引用与源配置快照随不可变版本保留；模型/运行仍只绑定具体 vid，不自动跟随 current 或计划刷新。
+--- line 1686
+1686: PATCH 作为 §3.1 已有 HTTP 状态闭集内的显式方法增量，不能以 PUT 部分更新代替整行并发。schema/行每次成功变更只增一次 draft_revision，批次内行各自 row_revision 递增；publish 不把草稿变成可变 payload。模型保存必须显式绑定 `{resource_id,resource_version_id,sha256}` 并验证资源归属/版本所属；跨空间资源必须经指向该模型所属目标空间的 active 精确已发布版本引用；新建引用时核源 active 成员及 resource.read，既有引用只核目标动作、引用状态、源未删除和版本/摘要，不重验源成员或共享，不赋予源 rows 浏览权。发布 pin 并冻结 columns/codec/键。已发布模型包、release 及 execution 初始绑定永不改写，运行不读 current
+--- line 1707
+1707: **范围与不可变身份**：只有仍运行的 execution 中、仍运行且在块内无状态的 `model|transform` 步骤可受理；transform 仅在当前实现支持且冻结 capability 明确允许时受理。拒绝跨块 aggregate/stateful、custom 未明确声明该能力、上游物化 table，以及 schema/键/index 定义或模型/算子更新；这不是模型热部署入口。关联步骤逐步骤在块间采用，不承诺全 DAG 在同一业务时刻切换。每个 execution/step 有完整不可变 `resource_set`，列出全部绑定位置（包括未变资源），每项明确 `{binding_id,resource_id,resource_version_id,sha256}` 及冻结 columns/schema_hash、key、codec_version、规范顺序和 inde
+--- line 1713
+1713: | POST `/executions/{id}/resource-updates` | `runtime_monitor.control` + 每项 `resource.read`、I；`{expected_revision,steps:[{step_id,expected_scope_revision,target_resources:[{binding_id,resource_id,resource_version_id,sha256}]}],note?}`；expected_revision 为 `dfc_execution.resource_control_revision`（初值 1），首次从 GET 取得，受理 CAS 成功递增一次，与各 scope revision 及单请求 revision 独立；步骤/绑定不可重复，target_resources 必须精确覆盖所选步骤
+--- line 1717
+1717: Update DTO 为 `{update_id,execution_id,revision,state,requested_by,requested_at,note,ready_at,applied_at,finished_at,error,steps:[{step_id,initial_resource_set_id,previous_resource_set_id,target_resource_set_id,expected_scope_revision,active_scope_revision,state,ready_at,first_input_identity,first_bound_at,error,target_resources,preparation_receipts}],audit:{actor,workspace_id,request_digest,trace_
+--- line 1721
+1721: 1. 接受事务核 execution/step 仍运行、能力及全部预期 revision；每 execution 至多一个未结束请求，无隐式队列。冻结请求的完整目标清单和全部候选 worker，校验所属/授权/已发布版本及摘要，不在受理后读取 current。与原冻结绑定严格比较 schema（field_id/类型/nullable/默认语义）、键定义/编码、codec、规范顺序和 index 定义/格式；全量 `one` 键唯一性验证，`first/all` 使用确定且版本内稳定的规范顺序，不能只采样或按拉取/哈希遍历顺序取首项。SQL 刷新先在源的一致快照事务内取得完整版本，不能拼跨时分页；多库不承诺共同源时点原子性。
+1722: 2. `accepted → preparing`：为每个冻结候选持久创建独立准备授权，不把同一步唯一 runtime lease 发给多个候选。授权精确绑定 `{preparation_id,generation,execution_id,step_id,update_id,resource_set_id,node_id,principal_id,worker_boot_id,manifest_sha256,indexes_sha256}`；generation 为该候选单调正整数，只授权下载/安装该完整集及准备事件，不授权运行输入、续 runtime lease、写输出或推进 active。冻结候选保持完整；后台在短事务把授权及投递 outbox 同时写入，提交后才经已有受认证定向 worker 控制通道投递。outbox 按 preparation_id/generation 重发同
+--- line 1737
+1737: 当前DFC编译器为自有Python实现，目录播种不代表完整DCG调用链集成；后续2.4.0候选按架构C.1.2冻结清单与验证推进；不得把目标集成写成既有能力。算子目录与 source SQL 合同不新增 generic script 节点/通用脚本算子，不把结果交付实现为 BI。builtin/user、Python/DCG 均按 operator 模块与空间 CRUD/生命周期独立动作授权，无额外 SUPER 锁；实现源码另需 operator.update。model 与 flow 都属于 workspace 资产；owner 不绕过动作权限。审阅/差异仅返回调用者获授权的字段/schema/图结构，不返回执行中的客户业务值、凭据或无权源码。
+--- line 1739
+1739: 发布一致性门禁仅比较内容 hash 与环境 hash。既有 `fp_source`、`fp_package`、`fp_env` 字段继续返回：内容/包 hash 与环境 hash 用于对应的两项比较，source、schema、compiler 指纹仅用于诊断和差异定位，不新增独立指纹门禁。此限制不取消已有权限、模型有效性、测试/人工灰度及冻结资源完整性检查，也不删除任务恢复所需的 schema/hash 事实。
+--- line 1745
+1745: | GET `/models/{id}/history/{snapshot_id}` | `model.read` | 200 `{snapshot_id,parent_snapshot_id,kind,revision,content_hash,created_at,actor,note,snapshot}`；snapshot 为附录 A.1.12 的 schema_version=1 完整 model 分支，名称/描述取 snapshot.header.name/desc，图取 snapshot.nodes/edges，I/O 及资源版本从冻结节点 schema/resources 和 dependencies 投影，不另存第二套快照结构 | snapshot 不可变；未授权字段在形成输出前过滤，禁止跨空间 diff |
+--- line 1749
+1749: | POST `/models/{id}/publish` | `model.publish`、I；`{expected_draft_revision,note?}` | 200 `{version,build_status:building,build_id,operation_id,operation_url}`；与 §9.3 兼容 | 冻结同一 revision、算子/资源 pins 与 hash、门禁配置及全部候选，再持久 build intent；并发 409 model.version_conflict/not_publishable |
+--- line 1752
+1752: | POST `/models/{id}/versions/{version}/approve` | `model.publish`、I；`{operation_id,expected_state_revision,decision:approve或reject,note}` | 200 `{operation_id,approval_id,decision,phase,state_revision}` | 人工确认绑定本次冻结 hash/灰度证据，申请人与确认人不同；审批拒绝不称发布成功；409 publication.gate_not_ready/version_conflict。关闭配置不豁免其余门禁 |
+1753: | POST `/models/{id}/versions/{version}/grayscale` | `model.publish`、I；`{operation_id,expected_state_revision,sample_input_id,cohort,block_limit}` | 202 `{operation_id,phase:grayscale,test_execution_id,state_revision}` | 只用冻结样例/file injector 及隔离目标，不写正式 sink；cohort 是冻结候选子集、其余候选仍须完整就绪；block_limit 为 1..冻结 grayscale_blocks。409 publication.gate_not_ready，400 common.bad_param |
+--- line 1756
+1756: | POST `/flows` | `flow.create`、I；`{workspace_id!,category_id!,name,kind,steps,edges,max_chain?}` | 201 流程头+draft_revision=1 完整图（含持久化 max_chain） | 省略 max_chain 时读取创建时当前全局设置（新安装初始 50）并作为流程值持久化；显式值优先，已有显式值不因全局设置变更回写。发布/执行冻结采用该流程值，执行中不重读全局值；校验基础形状与空间所有依赖，不能跨 workspace 绑定未授权源 |
+1757: | GET `/flows/{id}/history`、`GET /flows/{id}/history/{snapshot_id}` | `flow.read` | 分页版本索引/该 revision 完整不可变 snapshot | 包含 steps/edges/read/write 规范化配置、模型 version、resource_version、候选节点及 bus 模板引用；按冻结 revision 读取 |
+--- line 1761
+1761: | POST `/flows/{id}/releases/{release}/grayscale` | `flow.publish`、I；`{operation_id,expected_state_revision,sample_input_id,cohort,block_limit}` | 202 `{operation_id,phase:grayscale,test_execution_id,state_revision}` | 同模型 file injector/隔离目标，输入来自 ready FILE 且冻结 hash；409 publication.gate_not_ready，400 common.bad_param |
+--- line 1763
+1763: | POST `/flows/{id}/releases/{release}/rollback` | `flow.publish` 且 `flow.update`、I；`{operation_id,expected_state_revision,expected_draft_revision,target_release,reason}` | 201 `{new_draft_revision,restored_from_release:target_release,operation_id}` | 只复制目标完整快照为新草稿重走发布；旧执行不变。409 flow.version_conflict/restore_unavailable；unknown 先对账 |
+--- line 1767
+1767: 模型与流程快照显式携带 `schema_version:1`，外层版本 DTO 用 `snapshot_schema_version:1` 声明同一值；严格按主架构附录 A.1.12 的 model/flow 判别联合快照 schema 解析，缺字段/不支持版本拒绝，不套当前草稿结构。history 是所有已成功冻结 build 及 published 的完整不可变快照索引，不承诺每次草稿 save 都生成历史版本；API 与主架构共用唯一 kind 枚举 `build_snapshot|published`，普通草稿保存不生成历史项。snapshot_id 映射既有 manifest/snapshot 持久身份及 content_hash，不能临时拼当前图。失败/unknown build 只保留 operation 诊断与冻结意图，不伪造可恢复的成功历史。flow history 同样
+--- line 1771
+1771: model publish 维持 §9.3 HTTP 200 受理，flow release 维持统一候选响应 DTO 并提供 publication_operation_id/operation_url；同事务冻结 draft revision、source SQL、model package、resource_version_id、operator version、候选集及门禁配置+durable intent。操作/审批记录见主架构附录；产物/灰度输入/环境 hash 一变，旧结论失效，不能手填 check 通过。资源/算子 current 不漂移已冻结版本；模型/流程 history/detail/diff/restore 及资源/算子版本读取每次重验当前 workspace 成员/动作。模型本身不存 source SQL，SQL 仅冻结于 flow read_spec。
+--- line 1785
+1785: 人工处置复用既有 reconcile 路径，不增加路由。`action` 缺省为 `propose`，请求使用上表字段并增加 `isolation_evidence`（旧writer/子进程停止、外部写权限隔离的受控证据引用）；external_receipt 是可核验的目标证明引用，不接受任意URL。服务器分配 reconciliation_id，冻结 effect身份、payload hash、target revision、原attempt/epoch、全部unknown范围、决定/理由/证据摘要及 proposal_hash。delivery详情返回安全的提案/复核状态、state_revision、proposal_hash及摘要。每次提案、拒绝、批准和核验状态改变均递增delivery的state_revision；初次提案与后续复核的202响应各自返回本次提交后的state_
+--- line 1789
+1789: manual_compensation申请增加 `{compensation:{capability_id,parameters}}`，只能选服务端预注册固定能力及其有界参数；服务器冻结计划/plan_hash/目标范围/原幂等身份，双人批准后才签发 approved_plan_id，由delivery详情读取。compensate核对该ID与delivery、reconciliation、冻结计划及当前revision/批准有效性一致，先持久唯一intent再调用固定能力；不执行自由SQL/脚本。批准/受理/超时均不等于成功，unknown保留原身份和占用，仅查证、不换key盲重试。
+--- line 1791
+1791: 核验闭环须证实旧writer fencing和外部写隔离、覆盖全部unknown effects；按 execution→delivery→稳定ID排序effect/消费账加锁，CAS state_revision、proposal_hash及原效果身份，原子持久提案、不同主体复核、批准计划及每条dfc_sink_effect关联。confirmed_applied仅在匹配目标证明充分时置SUCCEEDED，消费ACKED/连续前缀/预算释放仍走原账本事务；confirmed_not_applied置KNOWN_FAILED，不伪ACK或释放未消费预算，受控重试另按冻结幂等/恢复合同。补偿须实际完成且证明原unknown已消除或归一，才可记录对应终态；仅批准仍compensation_required。覆盖不全、证据冲突、旧writer未隔离、CAS失败或任何unknown均保持阻塞及pi
+--- line 1809
+1809: | POST `/internal/nodes/{id}/reports` | 仅 Bearer 已绑定该 node/principal 且角色允许；`{key_id,boot_id,report_seq,report_schema_version:1,nonce,collected_at,monotonic_elapsed_ms,components,capacity,environment_check:{status:passed|failed|unknown,reason_code},processes?,broker_observations}`，首次 boot report_seq=1，并按当前主体校验 boot 声明；environment_check 按 §9.13.1 固定 preflight 的闭集 status/reason_code 仅报告 Python 版本≥3.8
+--- line 1811
+1811: | POST `/internal/nodes/{id}/tasks/{task}/events` | 普通事件同 heartbeat 的 runtime lease 授权；仅 `resource_update.prepared` 按 §9.10.3 独立准备授权核 principal/boot/preparation_id/generation，不要求当前 runtime owner；task=step_id，body.execution_id/step_id 必填精确匹配，候选由认证主体及冻结授权派生 | 202 `{accepted,event_revision,received_at}` | 同 event_id 同体重放首回执，异体409 task.event_conflict；准备收据核完整材料/索引与当前授权代际，旧授权409 resource_update.preparat
+--- line 1824
+1824: 节点内 principal、epoch 与 boot_id 各司其职：principal 标身份，boot_id 标进程启动周期，report_seq/task sequence 单调去重，lease epoch fence 旧执行者。指标过期标 unknown/null，不保留过期值冒充当前值；bus 按该轮冻结配置的 `bus_sample_interval_sec`（默认 10 秒）采样，样本年龄超过该轮间隔的 3 倍（默认 30 秒）标 stale。节点/task 心跳默认间隔 60/30 秒、缺失倍数 3，对应自最后合法心跳起 180/90 秒失联，再加正常巡检 0–10 秒；非默认按冻结配置的周期×倍数判断，不按巡检次数计时，不追溯缩短存量周期/lease。不得把总线报告序列等同节点在线心跳。旧身份撤销后的迟到报告一律拒绝，不得刷新存活或监控事实。
+--- line 1850
+1850: 新启动周期仍须按本节身份协议登记新boot、从seq=1发送；恢复后的首次合法心跳可立即发送，不等待常规周期，也不伪造时间或绕过原序列/时间质量门禁。丢ACK重发同boot/seq/nonce及冻结内容，不跳号；旧boot迟到不刷新心跳。远端默认180s加0–10s失联扫描、组件证据stale和任务90s租约门禁保持独立；失联不证明退出，入口succeeded不解决旧lease/unknown。OS管理器或WSL发行版本身未运行时，恢复其宿主启动能力属部署方责任，不能通过轮询GET/ACK/改状态模拟连接恢复；WSL双层自启验证要求见部署合同。新增故障验收仍UNRUN。
+--- line 1878
+1878: HTTP 创建/升级前错误只复用现有目录：401 auth.required、403 auth.forbidden、404 node.not_found、非 Linux 为 400 node.platform_unsupported、409 node.control_conflict、400 common.bad_param、413 common.request_too_large、503 common.not_ready、409 idempotency.conflict；不新增 terminal 专用错误。预算、PG/审计、认证或信任配置缺失/非法/不可用时 503 fail closed。expires_at 在创建时按冻结的 SESSION_SECONDS 固定为绝对期限，I 重放、attach 和流量均不得延长。
+--- line 1906
+1906: 本节固定分阶段目标 API，不以当前单步 `/files` 路径替代，也不宣称已实现。浏览器将明确选择的原始文件流入 `dfc-api` 有界本地 staging，后台随后用登记 SSH 凭据、known_hosts 验证及 SFTP 投递；不自动执行上传内容。仅 Linux 支持。独立根由部署 `DFC_NODE_UPLOAD_ROOTS` JSON 配置，形状为 `node_id → [absolute Linux roots]`，在目标机预置并验证；列表首个根为该节点本次新上传的投递根，服务端创建时冻结，不接受调用者选根或后续配置替换。根必须与安装、数据、NATS store、恢复/备份及 FILE 输入目录物理隔离，缺失/无效/不可验证则 503 common.not_ready，不自动创建或扩大根。
+--- line 1908
+1908: path 只允许非空 Linux 相对路径，UTF-8 总长≤1024字节、每段≤255字节，不做双重 URL 解码或替换归一化绕过校验；拒绝绝对路径、盘符、UNC/设备路径、反斜线、NUL、空段、`.`/`..`，以及任一祖先/目标符号链接、重解析点或逃逸。创建、SFTP 暂存及提交前均按冻结根与实际物理父目录复核，目录身份/防竞态边界不能证明时 fail closed；不从用户路径推导 host、username 或凭据，不创建任意祖先目录。
+--- line 1926
+1926: 完整 submission intent、冻结 node/path/root、唯一 upload/submission 归属证据及元数据审计持久确认之后，后台才可建立经主机密钥验证的 SFTP。先在最终父目录生成不可预测随机名并 exclusive 创建临时文件（不得跟随符号链接），流式写入并核对 size/hash；最后仅允许经确认支持的原子 no-replace rename，或经验证同文件系统的原子 hardlink no-replace 成功后 unlink 自有临时名。不允许普通可覆盖 rename、先删目标或 check-then-overwrite；若目标端能力/身份或同文件系统事实不能证明则不提交。最终目标已存在用 node.upload_exists，不能覆盖，不能因 hash 相同冒认本次成功。
+--- line 1930
+1930: unknown 必须保留 upload_id、node、冻结 path/root、临时/最终对象及唯一 submission ownership 证据、审计与 quota，禁止自动重发、rename、link、delete、续写或清理。后台只读对账必须同时证明本次唯一提交归属与 size/hash；同 hash 本身不证明归属，不得将既有目标据为本次成功。证据不足继续 unknown，不能以超时、GET 或“文件看起来一样”解除保护。仅在已确认无提交效果且自有孤儿暂存身份明确时，才允许按期限清理、审计并释放对应实际 quota；不确定则保持保护。committed 文件不由 GC、配置变更或 uninstall 删除；卸载保留上传根及全部已提交内容。
+--- line 1932
+1932: ## 9.13.4 节点进程快照
+--- line 1934
+1934: 本节路由、快照 DTO、权限、TTL 与 stale/unknown 语义统一见 §9.6 `GET /nodes/{id}/processes`；本标题不另定义重复 DTO。可观测性边界见[可观测性](可观测性.md) §4.1。
+--- line 1937
+1937: execution bus 沿 §9.5 冻结拓扑；共享 node/broker 可见不授权其上其他 workspace execution。以下 GET 只读最新内存快照及 PG 冻结拓扑/业务确认投影，不按请求探测 broker，不创建或修复 stream/consumer。质量枚举统一 `fresh|idle|unknown|stale|blocked`；idle 须有足量新样本证明零流量，无样本为 unknown。archived 空间只保留授权执行事实读取，不保存或查询监控历史。
+--- line 1941
+1941: | GET `/bus/overview` | bus 模块开放安全基础设施汇总；业务数据另要求 `runtime_monitor.read`∩冻结空间 active membership。query `workspace_id?,cursor?,limit?,series_limit?`；limit 默认 50、最大 200；cursor 绑定 snapshot、授权 scope 与过滤；非数字或低于下限的 limit 返回 400 common.bad_param；超过 200 返回 400 bus.invalid_limit，不夹取。series_limit 默认 100、范围 1—200，超范围返回 400 bus.invalid_limit | 200 `{scope,snapshot_id,sampled_at,quality,quality_reason,coverage:{
+--- line 1943
+1943: | GET `/executions/{id}/bus` | `runtime_monitor.read`∩冻结 workspace 成员；单对象，无分页或 cursor | 200 原对象+`{snapshot_id,measurement_window,quality,quality_reason,coverage,producer_broker,broker_consumer}`；consumers 按 consumer 粒度含 num_pending/num_ack_pending/lag | 404 execution.not_found；不可达或未观测值为 null+unknown，last_good 仅含 sample_time 与 age；GET 不重建 bus；本路由不返回 bus.snapshot_stale |
+--- line 1945
+1945: cursor 仅用于 overview 与 node 钻取；execution bus 是单对象快照，不分页。所有未观测、不可证明的指标为 null，不反推 edge 积压或 stream 计数；`last_good` 仅含 sample_time/age，不保留历史样本体。两腿 DTO 各为 `{leg,placement_revision,counter_epoch,report_seq,sample_time,observed_at,window_start,window_end,payload_bytes_total,rows_total,chunks_total,payload_bytes_per_sec,wire_bytes_total,num_pending,num_ack_pending,oldest_unacked_age_s,quality,quality_reason
+--- line 1947
+1947: 按该轮冻结配置的 `bus_sample_interval_sec`（默认 10 秒）收样，只维护有界最新快照及内存相邻样本短窗口；不保存任何总线监控历史，不建时序表、历史聚合、监控保留或 GC。无新样本超过该轮间隔的 3 倍（默认 30 秒）标 stale，当前数值 unknown/null；重启、缺端点、跨 counter_epoch 或 covered_seconds=0 均不补 0。from/to、resolution、历史 window_s/points_limit 不再是总线查询参数，提交返回 400 common.bad_param。overview/node 按稳定 execution_id 排序，使用 cursor 绑定 snapshot_id、授权 scope 与过滤；快照淘汰或权限变化返回 409 bus.snapshot_stale 重取，不为分页保留历史快照。ex
+--- line 1949
+1949: logical_blocks/logical_bytes 只读既有权威业务确认累计投影，不叠加两腿/重试；无证据为 null。HTTP/WS 仅取最新快照，禁止逐 chunk 扫描、逐 message 新建去重账或按请求探测 broker。每请求 limit 或 series_limit 超过 200 均返回 400 bus.invalid_limit，不夹取；series_limit 默认 100、最大 200，超查询预算 422 bus.query_budget_exceeded，安全详情仅给 retry_after_s，不给历史分辨率建议。连接、队列、样本数、内存字节、deadline 与响应有界，超限显式 truncated/coverage，不影响业务账。先按角色、动作、成员与冻结 execution scope 过滤再算 sum/count/rate；WS topic 不能替代
+--- line 1955
+1955: 统一告警 DTO：`{id,revision,scope:platform|workspace,workspace_id?,resource_kind?,resource_id?,step_id?,node_id?,component,role,epoch,type,severity,status,condition_state?,resolved_at?,resolution_reason?,state_domain,execution_id?,operation_id?,execution:{recovery_state}?,publication:{phase}?,node_operation:{state}?,node_health:{state:lost|online}?,platform_health:{target_kind,target_id,rule_id,rule_ve
+--- line 1972
+1972: | GET `/executions/{id}/logs` | `execution_log.read`∩冻结空间成员；`cursor?/limit?/step?/level?` | `{items:[{ts,level,step,component,role,epoch,msg,trace_id,state_domain:execution,execution_id,execution:{recovery_state}?,operation_id?,publication:{phase}?,series_identity?,quality?,quality_reason?,evidence_revision?}],next_cursor,has_more,steps}` | 独立于状态 WS 的日志 cursor；只能读该 execution 业务日志，结构化筛选按冻结 executio
+--- line 1975
+1975: | GET `/ops/alerts` | alert 模块读安全平台条件，AUDITOR 无此模块；业务项另验 runtime_monitor.read∩冻结空间成员；query scope（默认 platform，可为 workspace）、role、component、severity、from、to、page、size | 200 `{items:[告警DTO],total,page,size,counts:{open,acknowledged,active,resolved,critical,warning,info},scope,scope_revision}`；告警 DTO 沿用本节统一结构 | 先按授权 scope/role/component/时间窗过滤；counts 为该集合统计，severity 仅过滤 items/total，不缩减 counts。平台告警不能通过 
+--- line 2003
+2003: 沿用稳定平台模块 `service_log`，展示名改为“系统状态”，角色目录精确 **17=8业务+9平台**，不新增模块 ID。本节为本轮目标设计，不代表实现已具备。管理员可为 normal/自定义角色显式开启 service_log；仅 identity 保留 SUPER，AUDITOR 固定仅 audit。角色复制可复制 service_log 当前布尔快照；新建未配置项默认 false，禁止用 `set(MODULE_IDS)-{identity}` 等默认集合因模块目录变化自动授予；不设计旧库迁移、回填或自动扩权。审计仍为 audit，不合并为运行日志。
+--- line 2005
+2005: WEB 独立“系统状态”页以状态为主，默认五控制服务 `dfc-api/dfc-scheduler/dfc-resource/dfc-node/dfc-monitor`；输入节点编号查询固定 worker/report/nats 三组件，并按下述依赖接口展示 PostgreSQL 探测状态。页面与专属只读状态接口只核 service_log，不叠 SUPER、overview 或 node，复用同一最新安全事实，不返回业务字段、路径或秘密。**详细组件面板集中在系统状态，总览不重复五组件卡片，只保留控制服务异常摘要及有权限的跳转。**总览通过既有 `/services/status` 核 overview，从同一快照提取 exited、not_ready、unknown、stale 或 quality=unknown 的项；unknown 显示“证据不足”，不得计为已死亡。无异常不重复展示
+--- line 2031
+2031: **尝试与容量事实合同**：可信生产者在发起探测前冻结 attempt_id、生产者实例/代次及单调序号，完成后按该身份提交不可变结果；每个新接受的已完成尝试（包括失败）在同一事实事务推进 evidence_revision 与聚合 snapshot_revision，不能只在成功时推进。同身份同事实重投返回原修订且不改 received_at/计数，同身份异事实拒绝；迟到旧代次/旧序号不得覆盖当前事实。重启须先核登记代次/持久游标，无法核实则不写；去重身份/摘要由受限生产者持久保存，淘汰边界以前的重投拒绝，不能以进程计数器重启从零覆盖。读侧过期投影不写事实修订；调用者按修订及时间重新计算新鲜度，不能把修订未变当作永不陈旧。缺 last_success_at 或独立成功证据时不得投影 valid/ready/alive；当前质量降 unknown，安全原因闭集补 evidence_inco
+--- line 2039
+2039: 首版只向新序列读取，不提供向旧页翻页：首次尾页取当前最近limit条并按sequence升序返回；next_cursor指向本次已扫描位置之后（不是最后一条匹配结果之后）。即使已到尾且has_more=false也返回可复用next_cursor，后续轮询只读新序列；has_more仅指当前快照已知尚有待扫描序列，不承诺未来无日志。扫描预算到达可返回空items/partial=true及推进后的cursor。cursor 绑定用户/授权修订、source、generation、过滤器与读取位置，opaque 且校验完整性；撤权、源代际改变、轮转或过期失效返回 409 log.cursor_expired，须显式重新取尾，不静默跳过。不可见来源 404 log.source_not_found；已授权但采集未接通或不可用且无缓存 503 common.not_ready；仅当采集当前不可用
+--- line 2074
+2074: - layout 从冻结计划、worker 落点、活动预留、块账本和合法节点/broker 观测构造；监控缺失为 unknown/null，不伪造机器、网络路径、broker 本地性或采集结果。发布模拟只给候选方案，运行布局给实际事实。
+--- line 2095
+2095: | 版本 CAS 与冻结 | 同用户并发草稿更新、API 重启前后 CAS、子表更新回滚、发布冻结与并发保存/发布竞争均原子处理 |
+===== docs/design\数据源块切分设计.md (61 hits)
+--- line 3
+3: > **唯一当前合同**：本设计仅定义当前全新格式；旧 API、字段、枚举和结构不注册、不归一、不补默认、不兼容读取或双读。旧输入按当前路由/字段合同拒绝，不提供弃用窗口或迁移命令；正常业务默认仅在当前合同明确允许时生效。不可变历史版本、发布冻结、执行恢复、审计、资源版本及 OS/驱动适配仍受各自安全合同保护，不授权重建数据库、转换或删除历史数据。
+--- line 5
+5: > 状态：目标合同，未完成实现对齐与运行验证。仓库已有连接器及执行块 JSON 编码路径，不能据此认定本文的冻结计划、准确封块、持久确认及恢复合同全部实现；产品范围与一致性边界见[决策清单](未决项.md)。弱一致读取、整次重跑等降级模式必须具有逐源显式配置与授权，不能自动启用。
+--- line 7
+7: > 范围：SQL、NoSQL、MQ、OBJECT、FILE 的源端切分、冻结计划、检查点及重试；不扩展 Connector SPI 方法、不定义新数据库表的最终 DDL，也不改变下游算子/写入合同。相关总览见[主架构](数织云DFC架构设计.md)第 3 章、第 8 章及附录 B、D。
+--- line 19
+19: 源读取使用冻结的 `ReadPlan`：计划含 execution/release、冻结 workspace_id 及 flow_owner 责任身份、被引用数据源/FILE 的确切身份和版本、connector 种类与版本、源定义指纹、schema 指纹、读取模式、分区/shard 集合、确定性边界/快照标识、封口阈值、文件/对象清单，以及各 partition 的起点与终点。执行查看/操作对自定义账户按角色模块布尔访问、当前有效成员及账户/空间/模块动作核验冻结空间；SUPER全局管理、AUDITOR仅audit，不因审计角色泄漏执行数据。不能按created_by或资产当前所在空间推断；跨空间移动、owner 变更不得重写旧计划。创建新计划前核验全部依赖在授权范围内，归属不明时隔离待移交，不默认公开。计划在真正读取前原子写定，随后只读；若无法冻结某字段，必须在该字段上显式采用有状态 
+--- line 21
+21: 每个 transport chunk 的元数据包含：`execution_id`、`step_id`、`source_plan_id`、`partition_id`（单域固定为 `__single__`，不得使用 NULL）、`kind`（闭集仅 `DATA` 或 `EOF`）、`chunk_no`、稳定 `chunk_id`、`schema_fingerprint`、`range_digest`、`codec_version`、`payload_sha256`、`row_count`、序列化字节数、`close_reason`、attempt/producer_epoch 信息。本文的源 DATA 稳定 ID 由冻结执行/step/计划、单一 partition 和该 partition 内从 0 开始的连续 DATA 序号构成；EOF 采用单独控制身份，不占 DATA 序号。`chun
+--- line 23
+23: 控制面保存不可变计划及 checkpoint 账：每个 partition 的读取游标、已产生 chunk 范围/摘要、已 NATS 确认的发布序号、EOF 状态。冻结计划与动态封块账是两个持久化边界：plan 先写定；每次动态封块再写定准确 range、固定 ordinal、schema/codec 版本、载荷摘要和重建依据，之后才能首次发布。固定 ordinal 生成后不能用另一份 range 占用。同一 partition 只推进连续已确认前缀；并行发布时后续块先获 PubAck 也不能跳过前面的缺口。
+--- line 25
+25: 重建依据必须足够重现同一块的同一载荷：可选持久化不可变待发载荷，或保存可重复读取的源版本/快照、准确 record 范围、固定编码及校验结果。只有源 range 而没有有效快照，不足以恢复已冻结块；仅依赖 NATS 也不能覆盖首次发布前及 PubAck 结果未知的窗口。主架构附录 A.1.5.1 以 `dfc_source_plan`、`dfc_source_partition`、`dfc_source_chunk` 落控制面账；默认保存不可变待发 payload，只有经过验证的同快照等价重建才允许以 rebuild_spec 替代。保留期及源物化成本见 D-05/D-10；大规模 PG 载荷/WAL 容量仍须验证。NATS 消息可辅助重放；恢复按实际未完成范围核验。准确持久 payload 与必要权威账完整时，不因原快照或 broker 保留期到期拒绝恢复；只有所需范围既无准确 payl
+--- line 27
+27: schema 合同冻结字段名称/顺序、类型、NULL 能力、精度/时区、缺字段与额外字段规则，以及序列化版本；空源也在 plan 中有 schema。每条 record 先按同一 schema 校验/规范化再计行计字节，不能在块内静默扩列或修改类型。schema 改变时停止原计划的新读取；使用变更后的 schema 必须创建新 execution 与新 ReadPlan，不提供旧格式兼容旁路。原冻结计划及准确载荷仅按原合同恢复未完成范围，不被新 schema 替换；重新序列化的摘要不一致须报错，不能借新 attempt 替换原 chunk 内容。
+--- line 29
+29: 投递保证采用有条件的 at-least-once：仅在原冻结输入及未完成范围的准确 payload/同快照等价重建依据、PG 权威账与必要依赖持续可用，且外部 sink 未知已按合同处置时成立；允许重复，不承诺固定重复上限。R1 单副本、中转最多 1 小时保留、容量淘汰和单机 PG 都不构成无损保证。缺块后须逐范围证明可准确重建才恢复；证明不足则明确失败/人工处置，不跳过范围、不宣称该故障范围满足 at-least-once，也不将“可能丢失且可能重复”错误归类为 at-most-once。D-05 历史备份有其 RPO 窗口，不能替代实时恢复材料的存在证明。
+--- line 35
+35: 封块算法是有序 record 前缀算法，适用于所有五类源：逐条取得 record 及其源位置，先校验 schema，再尝试并入当前候选块。每次封口前按冻结 schema 将完整候选 `rows` 编为规范 `dfc-msgpack-rows-v1` 最终 payload，只有 `row_count ≤ 100000` 且该实际完整 payload 长度 `≤ 8×1024×1024` 才可发布；每 32 行估算仅可用于提前触发检查，不能替代这个最终条件。若新增 record 使载荷超限，就从当前候选尾部退回 record 并保留为下一块前缀，重新编码直到满足限制；保守地逐条退回即可，不以大小单调性假设取代实际编码验证。最终通过的同一 bytes 用于 size/hash、PREPARE、发布及重投，不再次 pack 后复用原摘要。单 record 仍超限按下述超大行处理。相同行数、不同字符
+--- line 38
+38: - 空结果不产 0 行 DATA；所有源均以独立 EOF 控制消息结束有限范围，不把 EOF 附在最后一个非空 DATA 上。EOF 不是数据块，`chunk_no` 为空且不占 DATA 序号；每个冻结 partition（含空 partition）各有一个稳定 EOF 身份，按 execution/step/计划/partition 和控制种类唯一，attempt/epoch 不改变该身份。EOF 记录最终位置及终结 range 摘要，重放同身份不得改写终结边界；持续订阅运行/暂停不发 EOF，仅持久停止边界完成后按 §5 终结。
+--- line 44
+44: 父进程对每个 PREPARED、发布确认、连续 checkpoint 和 EOF 更新核验有效 step lease、owner instance、step_epoch 与 partition generation；子进程不直接访问元数据库。PREPARE 提交成功后父进程返回 PREPARED_ACK，子进程收到该确认才可首次发布；PubAck 后提交发布结果和连续 checkpoint，再返回 CHECKPOINT_ACK。任一 PG 提交或 IPC 确认未知，先按原事件/块身份查账或重传，不能猜成功或分配新身份。同 ID 不同 range/schema/codec/payload 摘要拒绝。partition 的 EOF 状态必须只有一个权威来源：采用独立持久状态或从 EOF 账推导，不能维护相互独立的两套真值。stop intent 及 exclusive stop_offset 
+--- line 48
+48: 下游 ack 的合同按节点类型区分：变换节点先持久冻结本输入的完成结果及 0..N 输出清单；零输出也须持久记录完成，非零输出须全部取得 PubAck 并持久记录发布结果，之后在主架构规定的 PG 事务中推进本输入边/partition 连续确认及完成，再 ACK 输入；不等待输出被下游业务消费。输出发布只把 pending 预算转为 inflight，不能释放总边预算；相关输出经下游权威消费确认后才释放，见主架构 §8.4。末端 sink 须将已知外部提交结果与 PG 业务确认可靠入账后才 ack；外部结果未知时保留 unknown 阻塞并人工核对，不自动视为成功或盲目重写。无下游消息时不存在“先发布”步骤，但不能省略业务完成账；该事实及其故障边界按 §2.1 执行，不产生网络 ZERO 消息。外部写与 NATS ack 仍有双写窗口：SQL sink 固定按显式目标键 UPSERT，键
+--- line 50
+50: 重新运行须区分：从头全量重跑创建新 execution 与新 ReadPlan；同 execution 故障恢复读取原冻结计划；用户发起续跑只能复用兼容计划。源版本/快照、schema、过滤条件、分区集合或文件/对象指纹变更时拒绝复用原计划续跑；改用新源须创建新 execution 与 ReadPlan，并按逐源配置明确记录缺行、重复风险。
+--- line 54
+54: **零输出完成合同**：`ZERO` 只是零输出的控制面完成事实名称，不是第三种外部 kind，也不是一条空 DATA。源空结果只发稳定 EOF；变换过滤全部行时冻结 `output_manifest=[]`、`output_count=0` 及空清单规范摘要，并将输入行由 `PREPARING` 原子置 `COMPLETE`。该记录须同时绑定稳定 input_identity、父块集合及输入摘要、不可变 resource_set_id 和当前有效 owner/lease/epoch；PREPARING 的默认空清单绝不是零输出证据。完成零输出不插入 source/transform/edge ZERO 行、不调用 publish、不伪造 PubAck/broker sequence，也不预留任何输出边 message/wire/payload 预算；输入边原有预算仍须等输入消费确认事务才
+--- line 56
+56: **确认顺序**：父进程确认零输出 COMPLETE 已提交后，才能在受 fence 的 PG 事务中标本输入业务消费 ACKED、推进输入边连续业务前缀并释放该输入边占用，最后发送传输 ACK。COMPLETE 后 ACKED 前崩溃，按同一输入身份和摘要恢复该空清单并完成确认，不重新计算或改绑新资源集；COMPLETE 提交结果未知先查原身份，未能证实持久完成就不 ACK、不推进、不释放输入边预算。零输出并不等于输入范围终结：只有所有冻结输入 partition 的 EOF、在先输入完成及全部非零输出发布均满足门禁，才生成本输出 partition 的独立 EOF。全零输出的有限 partition 不发 DATA，但仍发一个稳定 EOF；持续源暂时无数据或 pause 不发 EOF。
+--- line 61
+61: | 变换输出的局部片序号与 `output_index` | 局部片序号只参与同一 input/输出 partition 的稳定身份；step 输出 partition 的 `output_index` 则仅为非空 DATA 连续分配。父进程按该输出 partition 锁定游标，并与对应 PREPARED DATA 同事务持久分配，最迟在输入清单 COMPLETE 时冻结完整映射；不得按计算开始时的内存游标先占号。并发输入可以按持久分配顺序排序，不承诺额外的输入全局顺序；要求保序的算子须由其冻结合同另设门禁。零输出不增游标；PREPARING 若已分配非零片序号，恢复须补全同一输入身份的原分配，不能回收重用、改为空清单或跨过该缺口发布后续序号。不能补全则阻断该输出 partition，不得留下无账洞；重放复用已冻结映射。EOF 使用独立控制身份，不从该游标取号。 |
+62: | edge `ordinal` 与业务 checkpoint | 是每个 execution/edge/partition 实际消息的持久顺序，不与上述 DATA 序号或 broker sequence 混用；仅 DATA、最终 EOF 各占一个连续位置，空 partition 的 EOF 可位于 ordinal 0。每条消息的序号和 PREPARED 同事务冻结，重投不重编号；ZERO 不占位置。业务 checkpoint 仅推进 PG `consumer_state=ACKED` 的连续前缀，不因生产端 PubAck、后到稀疏 ACK 或空结果跳过缺口。 |
+--- line 72
+72: 覆盖主文档列明的 MySQL、PostgreSQL、SQL Server、Oracle、达梦、人大金仓，以及 Hive、ClickHouse、Doris、StarRocks。不能因都使用 SQL 就假设相同快照、事务、NULL 比较、limit 语法、游标可恢复性或排序一致性；connector 适配层必须声明所选能力，未声明则禁用相应模式。下表是逐产品实现门槛，除资料节明确核验的内容外，均须按选定部署版本验证，不是本项目已实测支持清单。
+--- line 76
+76: | MySQL | 区分 InnoDB 等存储引擎；固定事务隔离和一致读会话，采样与读取不能各开事务而声称同一快照 | 不能将某连接上的一致读事务当成可跨连接/崩溃导入的快照；若无经验证共享/持久快照，单事务扫描或在源冻结窗口读取，并标明连接丢失后的重跑范围 |
+77: | PostgreSQL | 可用有序索引扫描；若选 export/import snapshot，应在采样与 worker 事务中按产品时序建立同一快照 | 导出快照依赖导出事务有效期，不能把 snapshot 标识当永久恢复 token；连接/事务丢失后必须验证仍可导入，否则改为新 execution 或不可变源副本 |
+78: | SQL Server | 明确 SNAPSHOT 事务、READ_COMMITTED_SNAPSHOT 等一致性范围，不把多个 statement/transaction 的各自快照当统一计划快照 | 若选 temporal AS OF 等历史读取须事先具备源表能力且固定时点；否则使用单事务读或显式源冻结方案，驱动游标不能代替重读合同 |
+--- line 80
+80: | 达梦 DM | 明确实际版本的 MVCC/隔离、分页方言、字符排序和 NULL 顺序；唯一非 NULL 键仍是平台默认门槛 | 只有验证跨连接历史读/等价快照后才能并行恢复；未确认时限定单会话一致扫描或源冻结，不能由 Oracle 兼容语法推定 SCN 能力 |
+81: | 人大金仓 KingbaseES | 明确实际版本/兼容模式、排序规则及事务隔离；验证 keyset 展开谓词 | 不因 PostgreSQL 兼容协议而继承 export snapshot/持久恢复承诺；能力未确认时同样降为单会话或源冻结 |
+82: | Hive | 冻结分区、文件/ACID 可见性清单；分区/桶可作 shard，桶内顺序仍须另定义 | 仅固定分区名不足以冻结正在变更的分区内容；非 ACID 表需不可变文件/表快照，不能假定所有执行引擎共享全局游标 |
+83: | ClickHouse | 明确 MergeTree 系列/分布式表、排序键是否唯一、投影/FINAL 等查询设置；冻结副本/查询口径 | 排序键不自动唯一，查询级一致性不等于多次 range 查询共享可恢复快照；未能证明共享视图时使用单次扫描或不可变导出 |
+84: | Doris | 明确 Duplicate/Unique/Aggregate 模型和实际可见行语义、分桶及排序键；以查询结果 record 为口径 | 数据模型/statement 一致读不直接证明跨查询快照可重建；冻结表版本/不可变导出能力未验证时禁用精准并行重读 |
+--- line 87
+87: 计划冻结 SELECT/参数、查询指纹、schema、快照及读取模式。原始 cursor 模式原样执行用户 SELECT，不强制唯一键或 ORDER BY，也不注入谓词/排序；已封块依准确持久 payload 恢复，未读取部分只有原快照仍有效或可证明等价重建时才继续，不能按 record ordinal 无条件续读。按键范围切分/重读模式必须由用户显式启用，并冻结唯一全序键、方向、NULL 顺序、边界及方言；添加 keyset 谓词属于该模式，不能暗中改写原始 SQL。
+--- line 89
+89: **有序键的推荐模式**：在相同一致性快照上采集键边界，按全序键取半开区间 `[lower, upper)`，首尾用显式无界标志而非伪造类型内最小/最大值；最后区间为 `[lower,+∞)`。复合键按字典序展开成显式谓词，例如非 NULL 升序 `(k1 > :a) OR (k1 = :a AND k2 > :b)`；三列依次扩展前缀相等项，混合升降序逐分量选择 `>` 或 `<`，比较规则/绑定参数类型与 ORDER BY 完全一致。禁止连接列值为字符串假造复合排序，禁止用驱动默认字符排序替代数据库 collation。
+--- line 91
+91: 默认只接受所有排序分量非 NULL 且唯一的键；UNIQUE 约束是否允许多个 NULL 须按产品验证，不能直接等同全序。若显式允许 NULL，冻结每分量的 NULL 先后（可用 `CASE WHEN k IS NULL THEN 0 ELSE 1 END` 等显式 rank），按 `(null_rank, value)` 的词典顺序展开，NULL 相等用 `IS NULL` 分支，不能靠 `NULL = NULL` 或不明三值语义的 row-value 比较。采样与读取使用同一表达式及索引/性能预算。对于无主键表，可使用用户指定、经快照校验唯一且非空的排序列；无稳定全序时不伪造顺序，不使用无 ORDER BY 的 LIMIT/OFFSET，建议限制为单次流式扫描、不能从 record ordinal 中途精确恢复，失败时整次重跑；该模式仅在逐源配置明确允许整次重跑及其重复风险时启用。
+--- line 93
+93: **边界采样**：禁止用多次深 `OFFSET` 点查制造 N 个边界。优先在支持的快照中做一次覆盖排序键的有序游标扫描，按估计目标行数/权重抽取边界，写入 plan；代价是完整索引/键扫描，必须纳入发布耗时、源负载与取消预算。没有可用快照或稳定统计时，不把跨查询采样结果冒充原子切分；可退化为一个有序扫描 partition 并记录实际 range。分区键/排序键型的大数据引擎按产品能力决定：Hive 若以分区/桶为域，计划冻结分区清单并逐分区读取；ClickHouse/Doris/StarRocks 只有在产品保证查询快照/一致读和排序域时才启用并行键界限。任一无法证明无重叠且无遗漏则拒绝并行切分。
+--- line 95
+95: 逐块持久化准确 record 首尾键、inclusive/exclusive、源版本、编码、payload 指纹及 §1 重建依据；恢复只重建同一块。首末唯一键可在原快照按闭区间取回；尚未读取的下一键不能充当已确认上界。
+--- line 97
+97: 仅保存 anchor 的整区间重读，须逐源显式批准代价与重复风险，且结果尚未对下游可见，或具备经批准的整个 anchor 回滚/原子替换协议；否则只能新 execution 重跑，不能用原 chunk_id 发布不同 payload，不能靠“作废”撤销 append。源变化须由快照/时间旅行或冻结写入维护窗隔离；非一致读须用户明确确认，更新/删除造成的边界漂移不可冒充精确恢复。
+--- line 99
+99: 增量抽取的水位需包含唯一 tie-breaker，例如 `(updated_at, primary_key)`，并冻结上下界及精度/时区。每次成功发布块后，checkpoint 只推进至该块确切结束键；更新型数据的迟到窗口/重叠回看会带来重复，窗口及回看范围须按源配置冻结，并由下游幂等键吸收重复；未配置该能力时不得自动扩展读取范围。单独使用时间戳或非唯一自增边界不能保证同一时间戳的多行无遗漏。
+--- line 107
+107: | MongoDB 查询/聚合 cursor | 冻结 filter、projection、sort、read preference/read concern、shard 集合及 session/snapshot 信息（若产品和部署支持）；checkpoint 优先使用稳定复合键范围 | 普通 cursor id 是服务器端游标/会话资源，不等于跨进程/过期可恢复 token。没有 snapshot 或稳定键范围时只能从本次扫描开头重读或失败重开，不宣称从 cursor 恢复 |
+108: | Redis SCAN 类遍历 | 冻结数据库/键模式/节点或 slot 域及迭代起止；返回 cursor 保存为进度提示，不能当快照或可 seek 的 record 索引 | 返回空数组但 cursor 非 0 仍继续，只有完整迭代回 0 才结束；COUNT 是提示，不保证批大小，元素可跨批重复。仅在逐源显式批准弱一致及重复/遗漏风险后启用，不默认宣称完整 at-least-once 快照。若要求每 key 一次，须另验证稳定键集合/快照与全扫描去重方案；去重不能弥补并发变更造成的遗漏，单 chunk 去重不足。SCAN 后 GET 值也无原子同一时点保证 |
+109: | HBase/宽列按 row-key 范围扫描 | 冻结 region/row-key 半开范围、过滤器、时间范围/版本数与 schema；checkpoint 为最后已发布 row key（必要时 inclusive 重读） | region split 后不得把旧 region locator 当成数据边界；以 row-key range 重建 scanner。多版本/时间范围等条件须固定，不能只存 region 游标 |
+110: | 仅提供 opaque continuation token 的 API | 保存 token 及生成 token 所绑定的查询指纹、snapshot/version、过期时间和前一块摘要 | 只有产品明示 token 跨连接/进程稳定且有效期覆盖重试时才可恢复；否则 checkpoint 仅是诊断资料，失败必须从冻结快照起重扫或终止 |
+--- line 114
+114: NoSQL 一个 server batch 可被拆成多个 transport chunk；若 API 只给批尾 token，就不能在首个 chunk PubAck 后把 token 推进到批尾。必须持久化整个 batch/剩余 record 及批前后 token 和批内索引，待覆盖该批的连续 chunks 确认后才推进批尾 token；或证明从批前 token 可稳定重取相同 batch。否则崩溃会跳过尚未发布的半批。Mongo 普通 cursor 与 Change Stream resume token 分属不同读取模型，不得将后者自动套在查询扫描；HBase 整行若跨多个 RPC/batch，需先组装完整逻辑 record 再套单行超限规则，不能把 partial row 当完整行推进。Redis 集群拓扑变动时需冻结/验证各节点或 slot 遍历域，无稳定快照就明确整扫描弱一致/重跑
+--- line 118
+118: Kafka 为外部源，首发同时支持有限批与持续订阅。ReadPlan 冻结 cluster/topic ID 及名称、partition 集合、逐 partition start_offset、隔离级别、schema、时间戳类型/时区、reset 策略和 execution 身份。有限批冻结 exclusive end_offset 向量；read_committed 按选定客户端验证的可见终点/LSO，不用物理 log end；向量不是 topic 原子快照。持续模式无预定 end，当前高水位不是 EOF；新 partition 另开 execution，topic 重建/ID 变化失败。
+--- line 122
+122: 逐块 PREPARED→PubAck→PG 连续确认前缀/checkpoint，checkpoint 为 next-offset。禁用 Kafka 自动提交；外部 group offset 仅可选优化，PG 落盘后才提交不大于该前缀的 next-offset，失败不回退 DFC 账，领先则失败核查。PubAck 未知或 PubAck 后 PG 失败重投原 identity/准确 payload，见 §2。隔离 group 或 assign/seek 策略须与冻结 owner 统一；rebalance/revocation 旧 owner 停止 poll/发布/外部提交，任务 epoch fence 迟到写，新 owner 从 DFC 安全 checkpoint seek，不盲信 group offset、不重新套 reset 策略。首次 preflight 核冻结 start 仍可读；恢复
+--- line 124
+124: pause 保留 plan/checkpoint、不发 EOF、不越已确认前缀提交。正常 stop 首次持久 intent 一次冻结各 partition exclusive stop_offset（本次最后纳入位置之后的 next-offset），重请求不移动；保留 owner 读至边界，poll 有界可取消，已获取但越界 record 不纳入。边界内全部 PREPARED/PubAck/连续 checkpoint 完成，才确认该 partition 并发独立 EOF；全部冻结 partition（含空 partition）的 EOF、下游有界排空、flush 及子进程退出完成，才释放/fence owner 并进入 stopped。有限批按冻结 end 执行同样 EOF/汇聚门禁。强制取消、排空超时或 owner 丢失先 fence，未确认范围保留 fenced/unknown、安全 
+--- line 130
+130: 读取对象存储不能以运行时连续分页列举本身作为不可变快照。先冻结 manifest：bucket/account/endpoint、prefix/filter、键的字节序/排序规则、分页完成标志、对象键、versionId（可用时）、ETag/明确 checksum、size、最后修改时间、格式/压缩/reader 设置及 manifest 哈希。列举需消费到无 continuation token 并持久化完整清单后才可 READING。清单生成期间若对象集合会变化，分页完备不代表集合是某一时点快照；需启用版本化清单/Inventory 或由源端维护窗冻结写入，或者明确该 manifest 只是一次非原子列举并由用户接受可能遗漏/包含并发变更。版本级一致读/列举能力按所选厂商 API 另核验。分页 token 仅是生成清单的临时游标；失败续建需能防止重复/漏键，且最终清单哈希固定。运行时逐
+--- line 132
+132: 一个对象内部依格式形成 reader batch 和 transport chunk，checkpoint 包括 manifest ID、object index/key/version 指纹和格式内 record 位置。一个 chunk 跨对象时必须存每对象子 range，不建议跨对象合并，减小恢复复杂度。resume 不重走变化中的 list token，也不将对象字典序的 `chunk_no` 当纯函数边界。对象并行度按冻结 manifest 分片；每 shard 独立 checkpoint。增删对象不会改变本次 manifest，但版本不可读/已过期必须失败。
+--- line 134
+134: 压缩对象按压缩流解码到 record 边界；普通 gzip 等不可 seek 流遇到故障时从对象起点解压重读，不能伪造压缩字节随机定位。只有索引格式或可 seek 压缩格式才可保存内部 offset。manifest 太大时可分块持久化但应有稳定排序、页数/哈希及完成标志；计划冻结前禁止并行 worker 各自独立列举。
+--- line 138
+138: 首发仅 CSV、JSONL、XLSX、Parquet；gzip 仅包裹 CSV/JSONL，不支持旧 XLS、任意压缩包、宏或 Excel 公式执行。CSV 冻结 dialect（含显式 tab 分隔模式）、编码与 header；JSONL 冻结编码与空行策略（默认空行报错）；XLSX 冻结 sheet/header、公式仅取已缓存值且缓存缺失报错，不执行公式/外链；Parquet 冻结 schema 及 reader 版本。所有解析均受解压后字节、record、列数、内存与时间预算约束，预算在读入/展开前检查，超限按 D-12 失败不越位。
+--- line 140
+140: 输入受控上传：SUPER全局管理；自定义账户须datasource模块访问、active空间成员及对应上传动作；AUDITOR仅审计，不以角色获得上传或数据读取。服务端产生 opaque input_id，流式接收至私有 staging，计算全文件 SHA-256、size 及格式/schema 摘要，核验通过后以不可变版本原子落盘并登记 PG manifest；用户文件名只作显示元数据，不能作为服务器路径。上传失败/断连不会产生可引用 ready 输入。发布与执行准备冻结 manifest 及解析器配置，将完整副本与 manifest 分发到全部冻结候选 worker 并逐一核 size/hash；缺一、离线或超时均不 ready，不静默缩集合。文件清单固定逻辑顺序、input_id/版本、全 hash、编码、schema、压缩、sheet/header 及 record 索引，路径由本
+--- line 142
+142: 同一 input_id 不可覆盖；替换上传生成新版本并重新冻结计划。读取/恢复前验证本地完整副本及 manifest，损坏则阻止读取，由原不可变输入重新同步，不能拿当前同名文件续跑。输入在 draft/release/execution、分发与备份引用期间受 pin 保护，不能因上传 TTL 或 execution 结束直接删除。控制 API、PG 身份/权限/ready 回执、清理互斥见[接口契约](接口契约.md)§9.2.1 及主架构附录 A；换 worker 须仍有同一已验证副本，不把本机可打开等同跨机可恢复。
+--- line 146
+146: | CSV/TSV | 必须用冻结 dialect、quote/escape、编码和 newline 策略解析逻辑 record；字段内可含换行，不能在裸字节 LF 上切块 | 持久化 record 序号及 parser 可重建位置。推荐从文件头顺序解析至指定 record，或在首次扫描生成边界索引（byte offset 只记录解析器确认的 record 起点）；不能证明边界时只能全文件顺序读取/失败重跑 |
+147: | JSON Lines | 每行 JSON 须为独立 record 且换行约定冻结；编码有效、尾行可无换行 | 保存文件指纹、record 序号及物理 byte offset；恢复前 seek 到 record 起点并重新解析校验。无效 JSON 行不跳过推进 |
+--- line 149
+149: | Parquet | 以 row group 及组内 row index 切分；优先一个 row group 再按行/字节封 transport chunk | 冻结 footer 元数据指纹、row-group 序号、组内行号及 schema；对象/文件不可变时可从 row group 重读。page 压缩编码意味着文件字节偏移不是逻辑行号；page 索引可用于跳过读取但不是通用 record checkpoint |
+--- line 152
+152: 首发多文件集仅接受受控上传后冻结的显式清单，不扫描目录或共享盘发现文件；目录扫描留后续。清单顺序稳定，计划冻结逐文件 fingerprint；文件增删、schema 变化或本地副本版本不符时拒绝续跑。跨文件 chunk 会使恢复 range 复杂，推荐文件内独立 chunk，文件边界是 shard 边界。空文件不发 data chunk 但纳入 EOF；只有 header 的 CSV 同样按零数据行结束。
+--- line 161
+161: | 源版本、snapshot/token/offset 保留窗变化 | 先定位实际未完成/缺失范围；准确持久 payload 可用则按原身份恢复。仅仍需重读且原版本/等价快照不可用的范围失败；不因更早已确认范围过期误停，不换当前源续读 | 不越过缺失范围 |
+--- line 163
+163: | 数据库快照过期/驱动 cursor 丢失 | 按本节源版本变化规则定位实际缺失范围：先用准确 payload；仍需读取时验证原快照可重开或等价重建，否则明确失败 | 不越过无法恢复范围 |
+--- line 180
+180: | 主架构 §3.6、附录 A.1.5.1、D.4 | anchor/read range 不等于 transport chunk；ReadPlan 与准确 PREPARED 账不可由 chunk_no 替代 | 本文 §1–2；冻结范围、编码、摘要及重建依据 |
+181: | 主架构 §3.6、附录 B.1.1 | 用户 SQL 单 cursor 与平台受限 keyset 是独立模式；不隐式改写任意 SQL | 本文 §3；复合键、NULL、快照失效和无键恢复测试 |
+--- line 184
+184: | 主架构附录 B.1.3 | MQ 冻结 partition 及起始位点，有限批冻结 end_offset，持续模式无预定 end 且停止时另冻结 stop_offset；所有源均受行数/实际 payload 上限约束 | 本文 §5；持续订阅、stop/pause/rebalance、offset 空洞、MaxAge=1h 非保证与 EOF |
+185: | 主架构附录 B.1.4 | 完整 manifest 冻结后读对象；版本/条件读取校验，列举 token 仅用于生成清单 | 本文 §6；清单生成中崩溃与对象版本变化 |
+--- line 188
+188: | 主架构 §6.2.6 | 文件/对象分片由冻结实际集合验证互斥完备，不能只用前缀推断 | 本文 §6–7；集合覆盖及空分片 EOF |
+--- line 190
+190: | 主架构业务空间/数据字典、接口契约 §9.9、测试与验收 §11 | ReadPlan/execution 冻结 workspace，访问取当前成员资格与动作交集；字典默认固定，显式热更新只在调用间为新输入持久绑定完整不可变版本集，重放用原集，不改源计划/块身份 | W-SPACE/FOLDER/OFFBOARD 与 W-DICT-PUBLISH；撤权 HTTP/WS 一致、旧执行归属不漂移、字典新版本不改变原 chunk 身份或旧包 |
+--- line 199
+199: - Kafka consumer 及 MongoDB 快照行为须在实现前按选定产品版本补充核验；本文不声称已验证客户端库/broker 行为。
+===== docs/design\数织云DFC架构设计.md (452 hits)
+--- line 3
+3: > **唯一当前合同**：本设计仅定义当前全新格式；旧 API、字段、枚举和结构不注册、不归一、不补默认、不兼容读取或双读。旧输入按当前路由/字段合同拒绝，不提供弃用窗口或迁移命令；正常业务默认仅在当前合同明确允许时生效。不可变历史版本、发布冻结、执行恢复、审计、资源版本及 OS/驱动适配仍受各自安全合同保护，不授权重建数据库、转换或删除历史数据。
+--- line 15
+15: - [第 3 章 · 数据源](#第-3-章--数据源)：五类能力、资源快照、Connector；块边界详见[数据源块切分设计](数据源块切分设计.md)。
+--- line 57
+57: | 实时推送 | WebSocket `/api/v1/ws` | 接口面内 500ms 库 watcher 推增量与快照 |
+--- line 96
+96: | 服务层 | 元数据、流程编排、模型与构建、融合建模、数据管道、调度、执行编排、节点管理、权限与审计、快照同步（`dfc-resource`）、节点状态采集（`dfc-node`） | 唯一权威：配置、版本、权限、审计都在这里 |
+97: | 执行层 | `dfc-worker` 与每机一个 NATS JetStream | 执行冻结计划；仅临时缓存可丢弃，持久计划、块边界、检查点与待发载荷按恢复合同保留 |
+--- line 120
+120: 元数据库、客户源库、块通道分别设超时与失败域：调度面不连客户库，快照同步面不派租约，接口面只做有界探测。`dfc-api` 的配置写入、认证与审计不是只读；“API 只读库”只适用于执行状态 watcher。
+--- line 133
+133: │   ├── release/            图校验、版本冻结、资源与包绑定
+--- line 135
+135: │   ├── resource/           快照刷新、规范化、哈希与不可变版本
+--- line 159
+159: | build / release | 冻结草稿、包依赖、资源版本、编排图 | 可校验模型包、完整清单、不可变发布快照 | 先持久化构建意图；构建状态推进，发布记录绑定指纹与资源版本 | 进程重启可恢复构建意图；临时产物校验完成后原子发布；编译失败不改原发布快照 |
+160: | scheduler | 触发请求、执行快照、节点容量、首块或结束信号、租约到期 | 执行身份、布局、带执行代际的步骤租约 | PostgreSQL 中的执行与步骤持久账为权威，配额借还与执行代际均采用条件更新 | 失联重派递增执行代际；拒收旧代际的控制事件；不承诺阻止已发出的外部副作用，仍为至少一次执行 |
+161: | resource | 来源配置、刷新请求、已冻结结构 | 内部载荷、内容摘要、不可变资源版本身份 | 同一资源只有一个刷新者；新版本校验成功后更新当前版本指向 | 拉取、解析、完整性校验或实际分配失败时保留旧版本；已发布快照不随当前版本指向漂移 |
+--- line 163
+163: | worker 常驻父进程 | 本机 NATS 就绪事实、冻结资源与包、执行与步骤租约、子进程事件 | 同步结果、任务子进程、元库批次、心跳与终态 | 有界 IPC 队列与资源引用；父进程管理本机任务和通信、写入元库，自身及 NATS/report 由 OS 分别监管 | worker 不管理 NATS 生命周期；OS 仅在旧进程树确认退出后有界重启。健康未知或 PG 断连不触发重启；NATS 未就绪不领新任务，已有任务按恢复与背压合同处理并继续报告；数据库不可用先背压，超时安全停止子进程，最终刷写成功后才提交成功终态 |
+164: | step / operators | 冻结包与配置、mmap 资源句柄、数据块 | 下游块或目标写入、结构化事件 | 子进程私有块与算子内存；每条入边独立消费状态 | 块持久发布或写目标后确认；失败不确认；所有入边结束后才结束，无跨块聚合 |
+--- line 167
+167: | realtime | PostgreSQL 有界读模型、HTTP 已提交变更、WebSocket 订阅 | 快照、增量、连接与发送队列 | 每实体修订缓存、每订阅在线序号与有界临时队列；不保存状态历史 | 每 500ms 扫描；行修订最大值不能作为扫描游标；断档重发快照，慢客户端背压或断连；控制面不依赖 NATS |
+--- line 174
+174: 业务空间是业务授权边界。普通空间 `module_type=business`，创建时必须选择 `datasource|model|operator|lineage|resource|flow|execution_log|runtime_monitor` 八个 direction 之一（与八个业务模块一一对应）；`module_type=common` 用于真实内置算子空间 `ws_operator_builtin`（direction=operator）。不存在 general、待整理空间或默认空间兜底；未创建且获授权的真实空间不能承接业务操作。lineage 方向是派生视图入口，execution_log 与 runtime_monitor 是日志/监控视图入口，三者都不持有独立资产；调度日志和运行监控按 execution 冻结的 workspace_id 授权，同方向空间仅作视图入
+--- line 178
+178: 引用绑定 source asset_id、精确不可变 version_id 和 target_workspace_id，不绑定分类名或共享开关。新引用建立时在同一事务验证源版本 published、源未删除、共享准入或源成员读权限，以及目标空间成员及引用/使用动作；SUPER 可全局管理。既有引用是仅限该目标空间/资产版本的持久能力，分类改名、移动及关闭共享不撤销它，后续 build/publish/execute 不再检查源分类共享或要求调用人加入源空间；仍验证目标模块/成员/动作、引用自身状态及源未删除。共享模型封装执行冻结的内部依赖，不要求内部算子、连接等逐项公开；内部绑定由受控执行身份、冻结凭据及沙箱使用，不返回秘密或内部源码，不冒充 SUPER。节点与 broker 仍是共享基础设施，按候选、配额及能力调度，不保证空间物理隔离。
+--- line 183
+183: | 同空间分类移动/重命名 | 核对应动作及预期修订；分类平级，资产始终恰一分类；批次原子提交 | 身份、版本、既有引用及执行快照不变；关闭共享仅影响新发现/新引用 |
+--- line 185
+185: | 跨空间只读引用 | 已发布 operator/model 按源成员 read/use 或分类共享准入；已发布 resource 仅源模块开启+active 成员+resource.read 私有准入，无 resource.use/资源共享。目标 model/flow 模块、成员及 update 有效；事务冻结精确源身份/版本及目标空间 | 既有引用不受分类移动、改名、关共享影响；源删除后后续解析明确失效，不替换版本；已受理 execution 继续使用冻结材料 |
+186: | 血缘/调度日志/运行监控 | 各自模块访问加 execution 冻结空间对应动作，先授权再派生和聚合 | 不新增资产空间；平台总览/总线/告警钻取不能绕过业务授权 |
+--- line 188
+188: | 空间永久删除 | 仅 super 发起异步删除；If-Match 与 Idempotency-Key；先持久墓碑、冻结新准入并暂停计划，再检查执行、转移、构建、drain、lease、预留、pins、恢复/备份引用及外部对象引用；任一活动或 unknown 均阻塞，不强制清除。开始清理前，须将墓碑及审计快照写入独立、追加式恢复日志并确认记录/hash；未确认时只保留冻结意图，不删业务数据 | 完成后清除全部在线业务空间数据及可证明归属的 payload；共享 payload 仅在确认无其他空间/恢复引用后删除。墓碑与对应审计事实共用 `retention_audit_days`，默认 180 天、硬下限 90 天；不得早于最后一个可恢复备份链到期且恢复保护核验完成时清理。备份不即时改写。恢复旧备份后从独立恢复日志重放删除墓碑及审计事实，再开放服务；墓碑清理前按 operation_id
+189: | 责任移交 | super 选择活跃空间成员；预览资产/计划/运行，预期修订+批次审计；先移交再移除成员/禁用账号 | 保留创建者、历史责任人与操作者；运行依冻结凭据/租约，WS 撤权；凭据另行轮换 |
+--- line 191
+191: 空间删除恢复生产合同见[部署与运维](部署与运维.md) §6：墓碑、冻结、审计快照与 outbox 同 PG 事务；dispatcher 以 operation_id 写独立签名追加链，原事件读回并 CAS 确认后才允许 DELETE 返回 202/清理。网络不得置于持锁事务；超时保留冻结意图且 503，不另造操作。旧备份恢复须在 writer fence 下重放至独立日志当前可信 head，不能只回放到备份时游标。备份链目录、恢复/演练 pins 与删除共用锁和 generation CAS；保留至少 30 天及最新可恢复链，默认不自动删，SUPER 与独立备份部署身份双确认。未实现的 producer、签名验证、catalog 和 replay 门禁是实现缺口。
+--- line 201
+201: | SQL | 关系型六库 + 大数据引擎四种：MySQL、PostgreSQL、SQL Server、Oracle、达梦、人大金仓；Hive、ClickHouse、Doris、StarRocks | 冻结抽取锚区间、排序键与 source position；动态传输块另记边界 | ✔ | ✔ 按显式匹配键 `UPSERT`，不存在插入、存在更新映射字段 | 有事务（大数据引擎视产品而定），跨块可对账 |
+--- line 204
+204: | OBJECT（后续，不首发） | 对象存储（S3 兼容接口），含 OSS、MinIO | 冻结完整清单及对象强版本，再按格式感知记录范围封块 | 后续 | 后续按块 `put` 对象 | 清单固定对象集合/顺序；备份使用对象存储不等于开放 OBJECT 连接器 |
+205: | FILE（首发只读） | 受控上传的 CSV、JSONL、XLSX、Parquet；gzip 仅支持 CSV/JSONL，不支持旧 XLS | 冻结文件身份、完整 SHA-256 摘要、字节数及解析合同；全部冻结候选 worker 完整校验后才就绪（§A.1.4.1） | ✔ | ✘ 只读 | 冻结清单及文件内逻辑记录序；不接受客户端服务器路径 |
+--- line 211
+211: 写回按目标能力分别冻结：SQL 键控 UPSERT、NoSQL 单文档/单键 upsert 或覆盖、MQ 按分区 key produce、OBJECT 按稳定块身份写对象；不得把它们统称为主键覆盖：
+--- line 222
+222: 另有两条五类都成立：接口面的探测与采样走短超时小池，执行面的批量读写走长连接池，互不混用；抽取条件由 DAG 源节点给，raw SQL 模式原样交给 connector，不改写、不优化；显式 keyset 模式按 §3.6.4 冻结投影、唯一非 NULL 排序键及参数化分页模板。融合模型的 `filter` 算子做块内逐行过滤，两条路不冲突。
+--- line 226
+226: ### 3.2 两种读法：流与快照
+--- line 228
+228: 同一个数据源可读为流或快照：流在 DAG 的 `source` 节点逐块抽取（§5.3）；快照在融合模型的资源节点引用完整不可变版本。执行默认固定发布版本；V1 支持按 §3.2.5 显式更新运行资源，绝不原地修改快照。
+--- line 230
+230: 快照固定发布时引用的不可变版本；流的源重读则受源版本、隔离级别和持久位点约束，不能仅凭块号宣称同块同内容。二者的恢复合同见[数据源块切分设计](数据源块切分设计.md)，快照不随源库后续变化。
+--- line 232
+232: 快照在入库时冻结编码、列序与类型，每个新版本保存一份 `dfc-msgpack-rows-v1` MessagePack 行数组载荷（§6.3.3、§A.1.11），使用同一 schema 还原 `list[dict]`；既有版本不重编码覆盖。
+--- line 236
+236: 数据库中的快照版本使用不可变版本身份。执行端不能把父进程里的 Python `list[dict]` 当作可由独立 step 子进程共享的对象；每台 worker 机按版本生成只读 mmap 快照文件与查找索引，step 子进程只读映射所需列与页，不得修改源文件。父进程校验内容摘要、管理引用与文件生命周期；跨主机不共享文件，worker 不连接客户源库。
+--- line 240
+240: **快照到 mmap 的转换合同。** `dfc-msgpack-rows-v1` 是完整材料的线格式，不是可直接按列随机访问的 mmap 格式。父进程在受保护、按不可变版本命名的 staging 中顺序读取原 payload，增量核验全量字节数/SHA-256、schema 摘要、规范编码及全部行；不得先 `unpack` 整个 rows 或构造整表 `list[dict]`。解码器逐行/逐单元推进，仅保留有限输入窗口与当前受预算约束的值；索引构建以有限批次和磁盘 spill/外排处理，不得靠全表 Python 哈希表完成唯一性校验或排序。
+--- line 242
+242: 本机派生格式冻结为 `dfc-resource-mmap-v1`：`rows.bin` 顺次保存每行的完整规范 MessagePack 行数组字节，不含总 envelope；`offsets.bin` 为小端 uint64 的 N+1 个行偏移，首项 0、末项等于 rows.bin 长度，其余严格递增，每对偏移精确界定一行。空资源只有偏移 0。`manifest.json` 为 JCS UTF-8，精确键为 `{format:"dfc-resource-mmap-v1",codec_version:"dfc-msgpack-rows-v1",schema_sha256,payload_sha256,payload_size,row_count,files:[{name,size,sha256}],indexes:[{binding_id,index_spec_sha256,files:[{
+--- line 256
+256: #### 3.2.4 快照从哪来
+--- line 261
+261: 2. 受控文件：上传 CSV 或 Excel 文件，按格式解析为逻辑记录，冻结列序与类型后产生版本；不接受任意服务器路径或目录扫描。
+262: 3. SQL 查询：选择 SQL 类数据源与表，可选一条查询（规则同 §3.6.4）；冻结查询结果为资源版本。
+--- line 266
+266: `dfc-resource` 按计划或手动刷新；同资源只保留一个活动刷新，计划重叠跳过，手动并发请求拒绝。每次全量规范化并比对内容、结构和编码摘要：均相同则复用当前版本并更新检查时间及成功回执，否则原子生成新版本。运行中刷新只创建候选不可变版本，不改变发布或执行的绑定；SQL 跨页读取必须沿同一受支持的一致快照，无法证明续读一致时丢弃候选并重取。多源集合只保证成员选择原子，不承诺不同数据库源的同一时刻快照。
+--- line 268
+268: 执行初始按发布快照装载；显式更新后按逐输入持久绑定的不可变版本集装载（§3.2.5），均不读取会漂移的“当前版本”。父进程在自检或后台准备阶段从 PostgreSQL 读取精确版本材料，校验 SHA-256 后原子生成只读 mmap，子进程仅映射并通过读接口访问。多机各自在本机物化，不同步客户文件、不连接客户源库；引用释放后按保留策略回收。
+--- line 274
+274: **范围。** 支持正在执行的无状态、块内融合模型更新手工字典、受控文件或 SQL 快照的数据版本；流程不停机，旧集在准备期间继续处理。默认仍固定发布版本，普通刷新绝不自动切换。模型、算子、结构、键、索引定义、源汇配置及上游步骤物化整表不借此更新；跨块聚合、流 join、有状态或未明确声明支持的自定义算子拒绝热更新。新旧双份材料和完整索引会增加准备时间及内存、磁盘开销，不承诺零性能影响。
+--- line 280
+280: | 1. 发起 | 页面选择运行中的执行、受影响模型步骤及各步骤完整目标版本集；展示版本差异、兼容性和影响范围。服务端检查流程维护权及资源读取权；跨空间目标资源必须经直接指向 execution 冻结 flow workspace 的 active 精确版本引用，模型内部引用不转授。源数据源绑定另按两端当前权限读取，固定请求摘要、版本清单和预期修订。同一执行至多一个未结束请求；重复同内容返原回执，冲突明确拒绝，不用后来的请求覆盖先前请求。 |
+--- line 282
+282: | 3. 后台准备 | 在全部冻结候选节点准备新材料、只读 mmap 及实际使用的完整索引，保持旧句柄可用。严格核字段身份、运行列名、列序、类型和精度、空值、键、编码及索引规格不变；全量检查 `one` 右表唯一性，固定 `first` / `all` 的规范行序。每候选以独立 preparation_id/generation/principal/worker_boot 授权并经持久 outbox 定向投递；回执绑定执行/步骤/请求/目标集/候选及此授权代际，不借唯一 runtime lease；过期回执不推进。 |
+--- line 292
+292: **SQL 刷新。** 一次完整刷新必须使用连接器明确支持的一致快照；跨块和分页保持同一快照。全部数据读取、规范编码、摘要、结构和键校验完成后才发布不可变版本；断连不能证明同快照续读时废弃候选并重新抽取，禁止拼接两个时刻。跨独立数据库只承诺完整版本集选择原子，不承诺源端同一时刻快照。
+--- line 316
+316: `Chunk` 统一采用 §8.2.1、§D.3 信封。业务载荷为按冻结列序排列的 `list[dict]`；执行/步骤、计划/分区、稳定块身份、逻辑序位、尝试/代际、结构/编码版本、准确范围及摘要均属控制元数据，不注入业务行。DATA 非空，EOF 独立且不占数据序位。
+--- line 369
+369: 列元信息给出切块候选建议：主键→唯一索引→有索引时间列→不可空整型列，取首个；实际键仍须满足 §3.6.4 唯一、非 NULL 及冻结要求。
+--- line 387
+387: 执行准备期冻结源身份、读取规格、分片与稳定锚点、源版本或快照凭据、格式与编码版本；对象存储先冻结完整清单，文件按格式索引与强内容身份恢复。源计划、每分片连续进度和已准备块账的数据库结构见§A.1.5.1。
+--- line 389
+389: 源一致性是显式配置：可恢复读取、失败后整次重跑、弱一致读取分别声明能力与限制。发布快照固化逐源配置，执行详情回显；不得静默降级。整次重跑创建新 execution 并保留旧审计，可能再次写入已成功的 sink，不能冒充原 execution 的 checkpoint 续做。弱一致允许源变化导致重复或遗漏，但不允许跳过已发现的坏记录。恢复按实际未完成范围核验准确持久 payload、必要权威账及等价重建依据；仅保留期到期不构成失败。必要权威账不足，或所需范围既无准确 payload 又不能等价重建时，才明确失败，见[块切分设计](数据源块切分设计.md) §1、§8。
+--- line 395
+395: 源节点是抽取条件的唯一来源；查询语句配置仅用于 SQL 类源。原始模式保留原始单条 SELECT，不隐式注入分页、时间、租户或排序；有界读取可以封多个传输块，但只有不可变待发载荷或可证明同快照重建时才能续跑。平台仍校验并拒绝 DDL、DML、多语句和事务控制。
+--- line 397
+397: 显式键集模式须由用户配置排序键、空值规则、边界参数模板及一致性能力，连接器按已声明模板绑定值；不能把任意原始 SQL 偷偷改写为键集模式。原始模式不具有隐含的恢复保证。发布时冻结实际读取方式与读取规格，并和输入输出合同对账；执行详情回显实际语句、参数与行数。模型过滤仍只做块内过滤；抽样不额外过滤；灰度文件注入器沿用 §4.7。
+--- line 422
+422: SQL 写出配置必须冻结更新或插入模式、匹配键、列映射和更新列清单；映射方向统一为模型输出字段到目标列，匹配键与更新列清单均使用目标列名。匹配键必须是非空列名列表，可为复合键，且对应目标已有主键或唯一约束；记录键值为空、键未映射、约束不存在或适配器不能安全按键更新或插入时拒绝发布与写入，不退化为追加。更新列清单只包含映射后的非键目标列；不存在的行插入全部映射列，已存在的行仅更新这些列，未映射列保持原值。显式 NULL 按列可空性写入；缺失的必需映射字段失败，不能把缺失当 NULL 覆盖。空更新列集合时已匹配行不改动，未匹配行仍插入。
+--- line 451
+451: | 同步面（`dfc-resource`） | `list_tables` / `describe_table` / `read_chunks`（逐块读取并构建规范快照） | 刷新计划到期或经授权的显式刷新请求 | 独立进程、连接与刷新超时；每块仍≤100000 行/8 MiB。格式、完整性或实际分配失败保留旧版本，不设快照或总缓存容量门禁 |
+--- line 465
+465: | 网络瞬断 | 连接超时、连接重置、`Broken pipe` | 条件允许 | 只读操作须能从已确认位点重读且不改变冻结读取语义；写操作须确认未产生效果或具备经验证的同身份幂等重试能力，才最多重试 3 次（1 / 4 / 16 秒），总耗时服从调用 deadline |
+--- line 475
+475: ### 3.10 数据字典：草稿、版本与冻结快照
+--- line 479
+479: 数据字典按业务空间、业务分类和稳定资源身份组织字典及只读快照，维护结构、数据行、版本与引用关系。首发来源仅手工字典、受控文件与 SQL 查询，规范化和错误处理沿用 §3.2；OBJECT 来源和目录扫描后续再做。所有来源最终发布为不可变资源版本，执行进程只读指定版本，不访问作者草稿。
+--- line 486
+486: | 导入 | 支持 JSON、CSV、XLSX，单批最多 10000 行；JSON 请求体≤8 MiB，CSV/XLSX 单文件≤64 MiB，from-file及draft/import文件multipart完整请求体≤72 MiB。两条文件入口须有界接收至受控暂存，不在API内存全量缓存；接收并发、暂存总量及绝对时限必须有限且先行生效，元数据预算和错误码见接口合同。该例外不扩大其他上传、导出或任务块上限。文件解析另受列数、单元格、解压总量、解析内存/CPU/时长、临时盘及并发预算约束：前七个数值配置缺省采用接口合同中的文档默认值并按键/进程告警一次，文件导入仍要求配置暂存目录；ZIP 压缩比阈值仅对达到最小体积的 ZIP 生效。并发闸门是进程内限制，多进程总有效上限随进程数线性增加。预算超限拒绝。导入现有手工字典，冻结结构摘要及预期草稿修订，显式映射列和选择追加或替换；不猜测结构、合并
+--- line 490
+490: 作者草稿及其数据行与运行快照属于不同生命周期。保存草稿不自动发布；已发布行永不原地修改，草稿仍可继续编辑。运行绑定资源身份、不可变版本、内容摘要和所需列；更新引用必须显式指定新版本。版本差异包含结构和行数变化，当前版本指针不作运行绑定。构建、发布、执行及备份按既有 pin 规则原子固定快照；GC 复核当前版本、系统配置的最近版本保留下限（默认 10 版）及全部 pin，不因删除草稿、目录或用户离职删除被引用载荷。备份包含草稿及数据行以恢复编辑状态，运行恢复只认冻结版本。数据字典先校验 resource 模块访问，再校验本空间成员及对应 read、编辑、导入或发布/刷新动作；成员身份本身不授予读取。来源连接另按 datasource 模块及来源空间动作授权，不复用其他模块动作。SUPER 全局管理，AUDITOR 不读取业务资源。
+--- line 503
+503: - 资源表节点只能由 `start` 引出，出边可连虚拟表，也可连算子链中的算子，向目标提供冻结的只读整表及索引。资源边始终是 `table` 依赖，不是把资源当作第二条 `stream` 插入主链；算子仍从加工主链接收数据块，资源依赖须在消费前就绪（§4.2、§3.2）。
+--- line 531
+531: 资源节点不产生块流。构建冻结并引用不可变资源版本，自检核对完整版本及索引；运行期按 §3.2 生成同机只读 mmap 版本并通过版本句柄提供 lookup。私有适配对象与索引仍占进程工作集，不能宣称 mmap 消除这些开销，也不另设缓存容量门禁。
+--- line 543
+543: | 数据类型 | ✓ | 七种标量：整数、浮点数、定精度十进制、限长字符串、布尔、日期、日期时间；内部中间结构另支持有明确元素类型的列表及有明确成员定义的对象，供常量、全量关联与展开使用。须冻结元素或成员结构，不默认可写入标量目标。十进制以规范字符串编码并运行期校验精度与小数位，见 C.4 |
+--- line 549
+549: 字段 wire 形状按[接口契约](接口契约.md) §9.3：name/business_name/type 必填，nullable 缺省 true，key/index 缺省 false 且均为布尔。default 为显式 `{present:false}` 或 `{present:true,value}`，省略表示无默认；空串与 NULL/missing 分开，value 严格按声明类型和 C.4 codec 校验，不把前端字符串隐式改型。当前保留声明不构成运行期填充/唯一性/索引能力；请求依赖尚不支持的能力时构建/试算明确拒绝。字段“编码”由固定类型 codec 及冻结包/资源版本确定，不引入自由 codec 字段或用它改变实际字节解释。
+--- line 555
+555: 模型按接口 §9.3 的 DELETE 做独立业务逻辑删除，使用 model.delete、草稿 revision 与幂等回执；不增加归档状态，不通过空间 force/cascade 或成员移除清理资产。普通共享引用不阻止墓碑，但未来解析失效；既有执行、历史证据及恢复/备份材料由冻结版本和 pins 继续保护。未完成/unknown 构建发布须先对账；逻辑删除成功不表示物理材料已经回收。具体 DTO、错误、锁与竞态见接口 §9.3，空间独立日志及清理门禁不变。
+--- line 559
+559: 下表是候选 DCG 集成的目标映射，不是当前自有 Python 构建器已经消费画布 key/index 的证明，也不能覆盖 §4.3.1 的保留属性边界。当前 lookup 的实际右键/索引须来自已支持且冻结验证的合同；不从勾选推断已建索引。`$lookup` 与 Table 索引在独立 DCG 的能力说明见《DCG Join 能力设计》（外部代码库，不随本文档分发），集成前不得以外部能力替代本项目执行证据：
+--- line 588
+588: - **引用数据源结构**：有权用户通过既有数据源结构读取能力选择表的字段声明，显式引入并保存为本输出的冻结 `fields`。这里只引用字段结构，不保存连接、凭据、取数 SQL 或写回目标；不得读取业务行来猜结构。保存、构建和发布按这份字段快照核对相连虚拟表的字段名、类型及可空性，缺列或不兼容拒绝，不自动新增、填值或隐式转换。源表后来变化不漂移已保存合同；再次引用新结构须显式修改模型并重新校验、构建和发布。
+589: - **直接输出相连虚拟表**：直接采用该虚拟表的字段结构与数据，不按画布顺序或全图最后一张表猜测来源。保存时 `fields` 须与实际相连虚拟表一致，不能提交不匹配的旧快照。
+--- line 591
+591: 两种方式都将模型结果按冻结出口合同送入既有总线；结束节点只是边界标记，不消费这些数据。结构选择是编辑器的配置操作，持久执行合同统一为输出 `fields`，不增加第二套数据源运行绑定。写回目标（目标表、列映射、写入模式）仍在 DAG 汇节点上（第 5 章 §5.3），引用某表的结构不代表写入该表。
+--- line 598
+598: 虚拟表是模型结构，不在客户库建表。作为 table 输入时，上游输出按 execution 隔离物化为可恢复完整快照，记录完成标记、内容身份及保留引用；下游仅在屏障完成后装载只读 mmap 与索引句柄。按块生成并避免无必要整表复制，不设资源缓存容量门禁；实际分配失败明确报错。仍有消费者或恢复 pin 时不得回收资料（§3.2、§5.4）。
+--- line 611
+611: | 用户算子（附录 E） | 冻结版本的模块、适配器与依赖 | 内容哈希；环境哈希核运行依赖 |
+--- line 615
+615: 模型输入输出合同见 §4.13；流程冻结结构见 §5.6 及[接口契约](接口契约.md) §9.3.2。调度面据此校验输入数量、角色、结构与 DAG 连线，发布前拒绝不匹配。
+--- line 664
+664: DCG 2.3.0 按查找形态区分：取单列未命中是 None，取整行未命中是 UNDEF，all 未命中是空数组。存在性判定为 `_ex(v): return v is not UNDEF`，因此 `$exists(None)` 及 `$exists([])` 为真，只有整行 UNDEF 为假；optional/default 只处理 UNDEF，不能把列值 NULL 当不存在（附录 C §C.2.4.3）。冻结制品须验证这些语义。
+--- line 694
+694: `aggregate` 仅处理当前块，不提供跨块归并。字段声明及画布均标注块内范围（§C.2.7）。持续源默认拒绝块内聚合；用户显式确认仅作用于当前块后方可发布，确认随发布冻结，变更需新版本。
+--- line 700
+700: DFC 的 schema 翻译集中在 `dfc/build/schema_gen.py`：把画布模型 JSON 翻译成原始 DCG schema，再由 packer 调用 `dcg.build()`。保存校验、打包身份、运行入口/资源适配和冻结运行环境核验分别属于下表的集成代码，不能误写成 DFC 只需一个文件。`validate()` 返回的内部规范化对象不得再喂给 build/generate；各公开入口直接接收原始 schema。
+--- line 702
+702: 结构、表达式、求值与产物须符合冻结 DCG 合同，逐项映射见 §C.1；配置编码见[接口契约](接口契约.md)§9.3.1。
+--- line 711
+711: router 各分支结构相同、来源表达式独立。逐行按冻结顺序首个条件命中，否则末尾兜底；仅调用命中产物，保持输入相对顺序。命中计数不参与调度。文件名集合须恰等于算子节点×分支集合。
+--- line 722
+722: | 运行期 import | `dfc/runtime/` | worker 加载冻结产物，统一调用 run(data,tables=prepared_tables)；无 lookup 可传 None，有 lookup 必须传该 step 预建的 Table 映射 |
+723: | 版本校验 | worker 加载包前 | 冻结 DCG 版本、生成器版本、运行辅助代码摘要及完整制品/依赖字节摘要（§4.13）；任一不符拒绝执行，不以 patch 兼容或 warn 放行 |
+--- line 725
+725: DCG集成候选为2.4.0，须按C.1.2清单及实际验证选择精确制品；当前DFC新构建使用自有Python内核。下文标明2.3.0的入口/行为仅为该外部制品的核对证据，不证明2.4.0等价或已部署。完整制品摘要覆盖运行辅助代码、查表实现、加载器及所选加速后端，不能只比版本字符串或局部摘要。旧包必须保留原冻结环境，否则拒绝执行。升级形成新包，重新自检、样例灰度及兼容/故障验证，全部候选就绪后才发布。基线投入运行前须具备 K-01 及 C-DCG-CANDIDATE 的实际安装、构建与执行证据。
+--- line 731
+731: 融合建模里定义三样东西：算子规则、清洗规则、目标数据结构；构建时由 DCG 编译成 Python 模块，运行期由冻结版本的 DCG runtime/helper 与 DFC 纯校验 helper 支持，DCG 2.3.0 生成入口固定为 `def run(_d, tables=None)`，不随 schema 是否包含 `$lookup` 变化。DFC worker 始终按 `run(data, tables=prepared_tables)` 调用：无 lookup 传 `None`，有 lookup 传该 step 已完成全部索引准备的 Table 映射；不按 schema 切换函数签名或调用方式。加载时核验冻结产物符合此合同，签名不符拒绝执行，不以适配器 manifest 放宽。不提供运行期解释器。
+--- line 741
+741: ├── gen/<name>.py       # DCG编译产物（依赖冻结runtime/helper）
+--- line 749
+749: 用户算子的冻结模块、适配器及依赖随包分发，清单覆盖全部文件。运行期只加载包内固定版本，不读取可变的算子管理目录。内联仅作为已实现并验证的优化，不作为包结构前提（附录 E.4）。
+--- line 764
+764: | 输入输出合同 | packer（从模型生成） | 模型侧输入输出结构：入口 = 第一张虚拟表的字段表；每个出口 = 对应输出节点冻结的 fields（引用数据源结构，或直接采用实际相连虚拟表结构，见 §4.5）。不含数据源连接、表名与写回目标；结构引用只带字段快照，运行读取/写回仍在 DAG 源/汇节点配置，发布时逐出口对账（第 5 章 §5.5） |
+--- line 775
+775: | 环境 hash | 冻结 OS 与架构、Python 完整版本、依赖锁与完整制品摘要、DCG 制品、实际后端及二进制、驱动原生库和镜像摘要；对该清单使用 RFC 8785 规范 JSON 的 UTF-8 编码后计算 SHA-256 | 环境门禁，变化须重验灰度 |
+--- line 791
+791: 这一步只生成加工逻辑，不含取数配置：包里没有数据源集合、表名或 SQL 语句——`schema_gen.py` 按第一张虚拟表生成入口适配，按各输出节点冻结 fields 及其实际相连虚拟表生成出口适配；引用的数据源结构在此只是字段快照，不在编译时外连重取。取数配置在 DAG 源节点上（第 5 章 §5.3），发布期将数据源身份、表名与用户编写的 SQL 原样冻结在发布物的读取规格中，运行期不再改写；编译期核对入口投影与包的入口字段，并逐出口验证结构兼容（第 3 章 §3.6.4、§4.5）。
+--- line 807
+807: ├── model.json              # packer 写：模型 JSON 快照
+--- line 827
+827: | 8 | 完整冻结右表核 one 唯一性，全部索引 prepare 成功前不接输入 |
+--- line 830
+830: | 11 | 持续源块内聚合取得冻结的显式确认（§4.8.8） |
+--- line 838
+838: C-DCG-CANDIDATE 在冻结环境将同一原始结构构建至两个独立目录，比较生成字节、结构/产物摘要、生成器版本及运行辅助摘要，再核完整包与环境摘要。未执行不得记通过。
+--- line 840
+840: 生成源码可复现还须冻结 DCG 完整制品、原始结构、注册函数/适配器及生成参数。同层按声明顺序决胜、字段最多求值一次、依赖无环及输出键按声明排序，不足以保证完整包或原生二进制字节可复现。DCG 上游允许加速件同源重建存在时间戳差异，不放宽 DFC 对选定交付字节 SHA-256 一致的校验；重建件不同须登记新制品并重验。
+--- line 858
+858: 构建输入冻结草稿修订号、依赖版本与编译选项，产物清单固定摘要。构建由持久化构建意图承接（§4.14），避免请求超时或 API 进程重启后丢失任务；服务端按租约领取和重试，完整产物校验及候选节点同步完成后才改变发布状态。请求返回方式不能改变该持久化边界。
+--- line 866
+866: 融合模型节点绑定明确的平台能力及其配置/语义版本；平台能力（如 direct、const、lookup、filter、expand、aggregate、router、clean）不是可调用函数资产，不计入算子目录。表达式中的 DCG 函数调用绑定稳定函数身份与精确不可变实现版本。构建与发布分别冻结节点能力配置和函数实现引用，新版本不改写旧模型/发布/执行。有对应空间 update/publish 动作的成员或 SUPER 替换 DCG 实现须创建新版本；旧调用继续指向原版本。Python 扩展函数另按 `dfc_operator` 代码、声明结构和参数生命周期管理。模型绑定和算子声明见[接口契约](接口契约.md) §9.3、§9.3.1。
+--- line 874
+874: DCG 与 Python 扩展共用 `dfc_operator` 资产头、真实空间与业务分类身份，分别由 typed DCG 版本表与 Python 版本表承载实现；engine 与来源 kind 不可通过修改请求偷换。创建、读取、修改、删除、试算、发布和下线均按账户空间模块动作逐项授权，不因 builtin 来源额外锁为 SUPER-only。DCG 实现替换同样新建不可变版本并验证 typed 签名/语义/环境，不强塞 Python value/apply/batch/expand 声明；Python 扩展冻结调用形态、行数效果、代码、IO 声明及发布测试。发布后内容不可改，复用生成新草稿且不继承测试成功。共享消费者仅见安全契约，不含源码、内部依赖或凭据。当前全量目录、注册表版本映射和目标初始化接线仍是实现差异，不将平台节点能力迁入函数表。接口见该契约 §9.3.1。
+--- line 876
+876: | 调用形态 | 冻结内容 | 试算与发布门槛 |
+--- line 892
+892: | 发布版本 | 发布事务生成 | 生成即冻结 | 发布标识、版本、运行标识 |
+--- line 922
+922: 节点配读写、不配加工：输入输出合同（§4.13）只声明出入口字段结构，数据源、表名、SQL 与写回目标在节点属性上，随发布物冻结（§5.6）；换节点、换库就能跑，指纹不变。
+--- line 924
+924: 三类节点共用调度、任务租约、心跳与失败合同，执行适配按角色区分。只有变换节点绑定不可变模型版本及其包；源节点冻结读取计划，汇节点冻结写入目标与策略。全量、增量切换须重新校验源能力与冻结计划。
+--- line 928
+928: 源节点属性提供“无数据预警”，默认关闭。用户按业务设置连续无数据阈值（默认 300 秒，60～604800 秒）、启动宽限期（默认 300 秒，0～604800 秒）及严重程度（严重、警告、信息，默认警告）。仅持续读取且适配器具备可信空轮询观测能力的源可启用，首发支持 Kafka；有限批源及不支持的适配器在保存、发布时拒绝启用。配置随流程发布版本与执行冻结，修改草稿不改变正在运行的执行；系统配置目录提供节点配置入口，不设覆盖所有业务的全局阈值。接口参数见《接口契约》的流程节点配置与告警合同。
+--- line 932
+932: | 链路健康但没有新记录 | 发布与执行冻结逻辑源节点到全部展开步骤、订阅分区的映射；控制端合并当前合法尝试观测。所有应读分区均已稳定分配，真实读取轮询成功，没有待读记录、下游背压、暂停或恢复对账时，才具备无数据判定条件；缺任一步骤或分区的新鲜观测即为未知。进入该条件先经过宽限期，再连续空轮询达到阈值，生成预警。按源节点整体判定，不为每个分区分别告警。 |
+--- line 938
+938: 可信 runtime/step 采集由可信适配器轮询，经 IPC 与任务上报接收账携带任务尝试、租约世代、递增序号和有效时间；services/scheduler 核验当前合法尝试并合并同一源逻辑节点所有展开步骤、分区的有效观测，再与去重、告警变更在同一 PG 事务提交后才确认上报；step 不直连 PG 写告警。rows_delta 只表示输出差量，不能替代源端真实读取轮询；重复、乱序与迟到报告不得改写或重开事件。轮询及报告有效窗由冻结适配器能力声明并有界核验，不用任务心跳代替；过期报告不能用于触发或恢复。满足健康和完整分配等判定条件的起点先经历一次 grace，再从宽限结束后连续累加 empty timeout；两段不重叠，计时使用单调时钟。任一新读取记录立即重置；暂停、背压或恢复对账停止计时并在重新满足条件时重启宽限；观测不新鲜即停止判定，不用工作节点墙钟差、总线积压、出站块速率或任
+--- line 951
+951: | `table` | 是，虚线：来源（客户表 / 资源快照 / 上游节点）指向使用节点 | 冻结完整右表版本，校验清单后按只读 mmap 句柄查；私有索引与反序列化对象仍占各进程工作集 | 资源快照在自检期装载；上游输出须等完整物化屏障就绪，不能边产边查 | 查表侧不消费 stream、不记流式消费位点；物化侧独立持久进度，版本默认在整个 run 内不变；§3.2.5 仅允许受控资源版本在调用边界更新 |
+--- line 957
+957: - **客户表 / 资源快照**：资源同步进程按刷新计划拉取快照、计算摘要并确定不可变版本，执行内按冻结版本从元数据库读取，与源库当前状态无关（§3.2.4）。定时扫描只服务这一条路。
+--- line 969
+969: 2. `table` 可以 0 条或多条，装载后整个 run 不变。资源快照由不可变版本指定内容，读元数据库而不读客户源库；上游输出须完成物化屏障后才能装载。同一对执行步骤只选流式或整表一种输入；两者都需要时拆分步骤，避免消费与屏障互等。
+--- line 975
+975: union 按冻结 schema 对齐逐块消费，不保证跨边顺序；每输入 DATA 可产生 0..N 非空 DATA。所有入边全部分区的独立 EOF 且在途输出确认后才发布下游 EOF；空源同样 EOF，不把 EOF 附在最后 DATA。
+--- line 985
+985: ### 5.6 发布物与冻结
+--- line 987
+987: 发布产出冻结完整流程图及稳定运行身份：发布归属与版本、每个步骤的稳定身份和角色、精确模型版本与不可变包、全部入边及输入角色、执行隔离的输出主题，以及源读取和目标写出配置。源、转换、汇三个步骤按有向边连接；转换只能消费已声明的上游输入，汇不再产生输出。
+--- line 989
+989: 例如订单流程先从指定数据源读取订单，经冻结模型转换后交付目标表。读取语句及绑定参数完整冻结；写出配置明确输入到目标列的映射、非空唯一匹配键和允许更新的列。目标不存在时插入，已存在时只更新指定非键列，未映射列保持原值。报文展开见《接口契约》§9.4，持久化快照见附录 A §A.1.3。
+--- line 991
+991: 读写配置只在发布物里出现：源节点读取配置与汇节点写出配置在发布时从指定草稿修订完整复制，数据源、表名、抽取语句、目标表、写入模式、列映射、匹配键与更新列清单原样冻结，发布时与输入输出合同对账一次（§5.5）。
+--- line 993
+993: 源携带读取规格，汇携带写出规格，变换不携带读写规格。SQL 可选，缺省全表抽取；其他源按类型冻结规格（[接口契约](接口契约.md)§9.4）。
+--- line 999
+999: 发布即冻结：release 生成后不再变；改模型要新 build 包、发新 release，历史发布物的运行身份与主题命名不变，历史血缘不断。
+--- line 1001
+1001: 灰度是发布前的一道门，仅记录为发布操作的灰度阶段，不改变模型、模型版本、包或流程发布物的状态。先构建冻结版本及包并灰度验证，再由人确认正式发布；包内容身份不重建，已分配版本号不再次递增。证据与候选环境未变时结论才有效。怎么跑、怎么判、何时重跑见第 4 章 §4.7；线上指针与原子发布见附录 A §A.1.12。
+--- line 1005
+1005: ### 5.7 release 快照
+--- line 1007
+1007: 发布快照完整保存发布物，语义见§5.6，数据库定义见附录 A §A.1.3。快照是血缘的唯一依据：老 release 的 step → package 映射写死在这里，改模型、删模型都不影响它。
+--- line 1009
+1009: 快照冻结可读模型引用、不可变包身份、相对包路径及内容 hash、环境 hash；源、结构和编译器等摘要仅保留诊断用途。启动步骤核对冻结内容与环境，不把可读别名重新解析为另一个包；身份缺失、内容或环境不符即拒绝，不能降级。
+--- line 1011
+1011: 包同步采用固定候选节点集合：发布期冻结候选节点及不可变 package 身份/指纹，逐节点同步至暂存目录、校验后原子就绪，并持久记录结果；仅就绪候选节点可获该 release 的租约。候选集之外或包缺失/指纹不符的节点不得临时承接，候选集变更须重新同步验证。失败不把未就绪节点算作发布可运行容量，不以一个节点已有文件推定全部节点可运行。
+--- line 1023
+1023: 版本记录包含稳定版本或发布身份、数字版本、创建者、创建时间、说明、源草稿修订、指纹与当前启用标记。指定版本读取必须返回该标识对应的完整冻结快照（图/布局/结构/参数/模型包/算子及字典精确版本/环境/有界执行参数），历史只读，不能用当前草稿重建或补全。模型版本同样从包清单与绑定快照完整还原。版本比较校验两侧权限，差异按稳定标识包含节点/边增删改、结构/参数/模型和资源版本及环境指纹变化，布局差异单列，禁止凭据明文进入差异结果。历史模型及流程版本冻结所属工作空间，移动资产不改变原历史可见性。
+--- line 1025
+1025: 恢复历史版本使用专用恢复请求，包含源版本或发布标识、草稿预期修订及原因，并校验当前与源版本权限；只把可编辑配置复制成当前资产的新草稿修订，并记录恢复来源。不得更新历史版本、覆写当前线上指针、复用已发布版本号或直接执行历史恢复副作用。依赖已下线/删除时保留历史快照并返回不可再发布原因；替换依赖必须显式指定新版本并重新校验、构建和测试。跨空间复制必须创建新资产与草稿身份并重绑授权依赖，绝不改旧发布版本。
+--- line 1030
+1030: | 试跑/灰度 | 指定冻结构建/发布物、样本/隔离目标和幂等键；沿既有指纹一致性与预算门禁 | 返回构建/测试/执行标识及阶段；灰度非生产提交授权，失败不自动放量 |
+--- line 1034
+1034: | 未知结果对账 | 要求 runtime_monitor 模块访问及执行冻结空间的 recovery 动作（或 SUPER）；依据原目标效果账、幂等键与外部证据，提交人工确认结果及原因 | 按原写入意图作条件更新，拒绝旧代次与重复动作；无可证明结果则保持阻断，不以重试跳过 |
+--- line 1046
+1046: 图 6-1 从触发去重与冻结快照开始，串联单实例调度、完整 stage 资源预留、step 分派、块流与 EOF 确认，以及有限输入的成功收尾和故障恢复。持续源空闲不结束 execution。实线表示执行推进，旁路展示持久确认与心跳/恢复约束；图中恢复分支不承诺 exactly-once，sink 结果未知时必须阻塞并人工核对。
+--- line 1052
+1052: | 配置面 | `services/flow`、`services/model`、`services/release` | 画布 DAG、融合建模规则、版本快照、打模型包 | 什么时候跑、跑在哪台机器 |
+--- line 1056
+1056: 调度面决定启动与持有者；执行面按冻结计划和每入边/分区的连续确认前缀选择下一块。worker 接收执行、步骤、尝试、持有者、租约代际及冻结制品/资源版本（§6.2.3），不自行改 DAG 或跳过恢复空洞。
+--- line 1062
+1062: - 同一 PG 事务核对日程修订及生效时间，写入创建或跳过回执、必要的执行快照，并推进下次触发时点。提交结果未知先按稳定触发身份查询，不盲重试；回执保留跳过原因。
+1063: - 修改日程采用修订号条件更新，冻结生效时间并只重算未来时点。冻结时区和时区数据库版本；夏令时不存在的时点跳过，重复时点只取较早 UTC 实例。升级时区数据库须产生新修订。
+--- line 1065
+1065: 补数建立独立新执行与源计划，只接受连接器明确声明且可验证的能力。冻结业务时间字段、时区及起止边界，统一左闭右开且起点早于终点。SQL 使用参数谓词，FILE 使用已声明的业务时间字段；Kafka 须证明时间到位点转换能力并冻结各分区准确范围。无法证明则返回不支持补数，不猜测字段、不静默全量回跑，也不推进正常业务水位。存储与接口编码见附录 A.1.5、[接口契约](接口契约.md) §9.3。
+1066: 2. 校验展开 DAG、stream 边与 table 完成依赖，冻结 stage、制品版本及布局约束。release 保存切分规则；实际源身份/边界在 execution 建立 ReadPlan 时冻结，发布采样不是运行期全集证明。
+--- line 1080
+1080: | source | 按冻结读取计划取数→父进程提交已准备块与恢复资料并确认→发布相同身份、相同字节的块并取得 PubAck→父进程提交连续发布检查点并确认。之后才推进源确认位置；恢复窗口见切分专题。 |
+1081: | transform | 校验入边、分区及身份、输入摘要→父进程提交该输入与完整资源集的准备绑定并返回持久确认→按原绑定计算并重切为 0..N 个输出片→原子冻结完整输出清单与内容→全部输出取得 PubAck 且 PG 发布账提交→确认该输入。重放复用原绑定；输出身份由冻结步骤、稳定输入身份及输出片序号派生，重试不变，多入边不能仅用块序号去重。 |
+--- line 1139
+1139: | 客户 table 输入 | 属于有界快照依赖；冻结身份与版本、完成完整性校验及可恢复物化后才允许依赖 step 运行。不无条件复制整表到每个子进程，不设资源缓存容量门禁；实际分配失败明确报错。 |
+1140: | 上游虚拟 table | 上游完成且完整物化快照可用后才满足依赖，单个 EOF 通知不足以证明完整。发布器合并流式启动与整表完成约束检查环/死锁；无终结快照的持续源不能作为此类整表上游。 |
+1141: | 资源节点 | 冻结资源版本必须存在；父进程取得已验证的宿主只读 mmap 快照，子进程按版本映射。私有索引纳入监控与人工规划，不设缓存容量门禁；资源完整性与就绪仍是启动条件，不声称反序列化对象跨进程共享。 |
+--- line 1170
+1170: 本节冻结首发策略 `stage_fifo_fit_v1`。以下是目标设计，不是当前调度器已实现或通过验收的声明。首发不提供用户 priority、抢占、按 CPU/内存打分、自动扩容或运行中重分片。公平对象是已就绪 stage，不宣称跨空间按份额公平；触发器的 overlap=skip、固定发布图和恢复门禁保持不变。
+--- line 1174
+1174: - 一个 step 占一个整数槽，stage 的全部驻留 step 必须一次放下。每 step 的候选集合取发布冻结候选与能力/制品约束的交集；运行期只能缩小，不能临时加入未发布节点。候选节点以稳定 node ID 排序，step 以稳定 step ID 排序，不以主机名、响应先后或随机数打破平局。
+1175: - stage 就绪只要求阶段外部 table 屏障、冻结材料/总线及恢复门禁；不得要求阶段内部 stream 下游先收到首 DATA/EOF 才预留，否则源尚不能启动会自锁。原子预留全 stage 后，内部各 step 仍按 §6.2 的首 DATA/EOF 条件逐个启动，预留不表示同时计算。
+1176: - `admission_seq` 是首次满足上述阶段外部屏障且进入调度队列时，在 PG 中分配的唯一递增整数；在同一事务持久 `ready_at`、stage 身份与策略快照。sequence 允许空洞，不代表提交时刻；一次扫描只处理已提交行，不等待未提交小序号。重新采样、无容量、scheduler 重启不重排；暂停撤出、之后经授权恢复重新排队并分配新序号；故障恢复仍须先完成旧 writer 隔离及原恢复门禁，不能用旧排位自动恢复。
+--- line 1183
+1183: 2. 分开计算三种容量：`structural` 使用冻结候选的当前有效配额，不扣运行预留；`eligible` 再排除 offline/not-ready/draining/deleting、身份/材料/代理/恢复证据不满足的节点；`available` 再扣全部未释放预留（含 unknown）及其它保护。缺失/过期配额或准备事实不当作 0 配额的结构性证明。只有完整且有效的 structural 满流失败才标 `capacity_infeasible`；它不是 execution 终态，配额/候选证据变化后重算，不自动 failed。eligible 不足为 `candidate_not_ready`，available 不足为 `slots_busy`。所有余量均取 max(0,quota−占用)，按唯一 reservation 身份去重；同一条 unknown/continuous
+--- line 1185
+1185: 4. 整装节点先取放置后剩余槽最少的可行节点（best fit），再按 node ID 平局；不把瞬时 CPU/内存率折算槽。拆分从确定性满流方案开始，优化目标为字典序 `(cut_weight, used_nodes, assignment_vector)`：冻结每条 stage 内跨 step 边的非负整数估计字节作为 weight，无可信估计时用固定代理权重 1，并标明这是相对代价而不是实际字节；并行边权重相加，table 屏障不纳入本 stage。assignment_vector 按 step ID 列 node ID，确保平局确定。冻结权重只用于偏好，不决定可行性，不声称全局最优或 broker 网络最优。
+--- line 1191
+1191: - 可积累容量为当前 eligible 节点配额减去未知结果、未隔离旧 writer、所有未释放 continuous stage 预留（包括 reserved/preparing 尚未启动的阶段）及其它不能确认会归还的占用；普通已运行有限任务的槽可计入未来容量，但这不等于承诺它会在某时刻完成。各类阻塞预留按唯一身份取并集，仅减一次，余量钳为 max(0,quota−阻塞槽和)。对该容量做同一最大流，得到固定每 step 目标及每节点 `target_slots`。不满足时仅记录 `long_lived_occupied` 或已有更具体门禁原因，不保护部分布局；其它可行任务仍可绕行。continuous 的分类按冻结执行语义，不能按闲置/低 CPU 猜测。
+--- line 1198
+1198: - 最大流在 scheduler 的单个计算 worker 中执行，主 tick 不同步运行大图求解。每 10000 次残量边检查或每 10ms（先到者）让出 CPU 执行片；最多一个活动求解、一个待处理 stage 引用，不复制无界图队列。单图内存随已支持发布规模增长，不能称为固定内存上限。图从冻结发布物读取，不在持槽事务内计算。每轮针对有限不可变输入快照，完整做完所需可行性计算及最多4096次移动检查后再校验；available 预留账变化不打断该轮而无限重启。快照失效的结果只作废、不准入，记 `search_deferred`，随后持久推进 keyset 到后继；一轮 barrier 集合未扫描完不得立即重算原 stage，保护 owner 也不得独占计算 worker 反复抢先求解。停止/撤销可提前取消，仍须推进游标。重启保留游标，失效活动图可重算但不重置扫描到队头。结构/elig
+1199: - 所有读取/修改保护的路径统一为 policy_control→本次所需的 execution/control/队列身份锁（按稳定 ID）→按 ID 的 node→冻结 step→reservation；单例 policy_control 行是有意接受吞吐代价的全局短事务串行点，不是额外 scheduler leader。普通准入、保护建立/切换/撤销，以及须同步撤保护的配额/drain/删除、execution 暂停/停止/恢复对账，从事务入口先取该行，再按固定顺序锁相关旧/新目标节点；不得在已持 node/step/execution 控制范围锁时补取它，不能 node 锁内调用反向取锁的 invalidate。纯心跳、释放等不访问保护的路径保持原 node 起序，不补取该行；其变化由下一次持 policy_control 的准入核验 owner 全部目标及修订后撤销失效保护，不能只
+--- line 1203
+1203: - 持久模型必须具有每 stage 唯一 admission 身份、seq/ready_at/deadline、冻结策略与图权重摘要、最近 reason/revision、输入指纹及完整选中布局，以及全平台至多一个保护 owner/修订/目标；这些为目标 schema 合同，具体对象随目标 manifest 实施，不修改现有库或引入在线历史迁移。队列退出与 reservation/控制动作同事务，重复入队、暂停、重启对账均幂等。reason 仅在事实变化时更新，不持久每 tick 的重复历史。
+--- line 1205
+1205: 计算同机只减少计算端点之间的路径；实际代理服务器仍须按冻结的总线落点记录核验。调度不能把 R1 副本数当作服务器亲和约束。汇分片合同见 §6.2.6；运行时只调整放置和合法恢复尝试，不改发布图。
+--- line 1223
+1223: DAG 以一个逻辑汇节点及声明分片数表达分片；发布物冻结展开后的 N 个步骤与各自入边。展开只在发布时做一次，运行期不再改结构（§5.6）。
+--- line 1252
+1252: - 对象命名须绑定冻结执行、步骤、分区、稳定输入身份及必要输出片序号（§3.7），不能仅用步骤与块序号。条件创建与同名摘要核验防止跨执行覆盖或重试时更换内容。
+--- line 1254
+1254: - **分片随发布物冻结。** 逻辑汇节点按声明分片数展开为多个汇步骤，身份编码见发布合同，各自输入记录所属源组。N 的公式值是容量估算下界；任何调整都须重新检查逐组容量、非空分组、键互斥、连接与完整驻留阶段的槽位需求，满足才可发布。下调可能超单片能力，上调受实际可分组入边和目标容量限制；发布后冻结。
+--- line 1261
+1261: | 源节点 | 发布时冻结的并行数 | 展开为多个源步骤，各读独立范围 | 关系库须固定执行全集并证明首尾覆盖、无重叠、无遗漏，采样边界本身不是证明；Kafka 按冻结分区集合切分；FILE 按格式记录边界及不可变内容切分。不具备完整覆盖能力的连接器拒绝并行；OBJECT 首发不提供 |
+--- line 1264
+1264: 源展开后的每个步骤有独立输出主题，下游合并消费相应块流入边；主题数等于产出步骤数，每条入边有独立消费组与位点，满足 I8 和 I1。源并行数与汇分片数都在发布期计算并经容量、区间验证后冻结（§5.6），两者采用相同展开机制。
+--- line 1269
+1269: - **源节点所在机器**：并发按 §6.2.5.2 的槽位合同限制；带宽按冻结计算落点与实际代理放置，逐段估算源→代理→各消费者的峰值。同组计算步骤也可能经过远端代理，不能免计网络；本机路径仍计入复制、序列化及磁盘 IO。
+--- line 1275
+1275: 落点与过网路径取自冻结拓扑及现有执行账；拓扑读取不触发采集。实时资源与 bus 指标按采样合同更新，只保留内存短窗并显示采样时间与 unknown 状态，不写历史指标：
+--- line 1279
+1279: | 部署视图 | 按机器展示步骤、并发配额、占用槽位、CPU 和内存 | 冻结步骤落点、有效预留及节点实时采样 |
+1280: | 数据交互视图 | 分别展示生产者→实际 broker、broker→消费者两段宿主路径，标注块率与字节量 | 冻结总线布局、已核验的 broker 宿主和实例身份；流量取权威发布确认账，块摘要仅用于展示 |
+--- line 1295
+1295: 默认投递为 at-least-once，受 §8.8.5 的 PG 恢复账、冻结输入/资料可用及旧写者隔离前提约束。源准备、PubAck/PG 确认、外部目标提交与输入 ACK 均有独立故障窗口，不承诺“每次最多重复一块”。同内容重算须固定输入、资源版本及确定性算子；任意 Python、时间/随机值及外部副作用另需约束。
+--- line 1301
+1301: 源恢复位点与跨调度业务水位分层：所有源（含全量）持久保存冻结计划、已准备恢复资料和连续确认进度；变换与汇的输入投递进度由各执行隔离的消费者跟踪。当前业务水位仅作摘要，不能替代源恢复账，也不读取或转换旧 task_state。新的全量执行从新计划开始，不等于运行中不记恢复资料。
+--- line 1309
+1309: 新建流程省略链长上限时，读取创建事务中的当前全局设置并持久化为流程值；新安装全局初值为 50。发布与执行冻结该流程值，后续全局设置不回写已有显式值。
+--- line 1313
+1313: 唯一新写合同冻结为 `dfc-msgpack-rows-v1`：JetStream 仍负责传输、持久化与重投，不引入 gRPC、Flight、Arrow、Protobuf 或 Avro 数据通道。MessagePack 是内部数据载荷编码，不改变 HTTP JSON、控制消息或算子 `list[dict]` 接口。现有 pickle/JSON 路径属于待替换实现，不作为并行可选协议；本节是设计目标，不表示代码已接线。
+--- line 1315
+1315: **线格式。** 一个 payload 是且仅是一个 MessagePack 数组 `["dfc-msgpack-rows-v1", schema_hash, rows]`；`schema_hash` 为冻结规范 schema 合同 SHA-256 的 32 字节 bin，与该绑定已有 `schema_sha256` 表示同一摘要（十六进制文本解码后的原始 32 字节），不另造第二套结构摘要；`rows` 为按既有业务行序排列的行数组，每行恰有 N 个单元，N 及各列次序由该 schema 决定，不重复携带字段名。完整 schema 必须在冻结计划/不可变资源版本中可得且摘要匹配；其字段身份、顺序、类型、精度、时间语义、nullable、missing 规则及值 codec 均参与摘要。不从样本推断 schema，不按名称排序替代冻结列序，不动态取最新 schema。块身份、范围、epoc
+--- line 1317
+1317: **唯一 schema 摘要合同 `dfc-row-schema-v1`。** 上述 schema_hash/schema_sha256 统一为 `SHA-256(JCS(S) 的 UTF-8 字节)`，JCS 指 RFC 8785；不是 JSONB 存储文本、普通 sort_keys JSON、UI schema 或某库对象 repr 的摘要。S 为封闭对象，精确根键 `{schema_version:1,fields:[F,...],unique_key:[field_id,...],row_order:"frozen_ordinal",extra_fields:"reject"}`。所有键均必填；fields 按冻结运行列序、不排序，unique_key 按冻结联合键顺序，无键为 []。row_order 表示遵守版本/计划已有的不可变业务行 ordinal，不允许编码器重新排序；资
+--- line 1319
+1319: F 精确为 `{field_id,name,nullable,missing,type}`：field_id 为发布前分配并持久冻结的非空字段身份，name 为非空运行键名（不是业务显示名），nullable/missing 为严格布尔；同一结构内 field_id/name 分别唯一，不做 Unicode 归一化。既有 nullable 缺省 true 在冻结时展开；没有已登记 missing 执行语义的声明一律冻结 missing=false，nullable/default 不推导 missing=true。新建/导入字典仍按既有 default 校验消除 missing，再发布材料；不新增 UI 的自由 missing 开关。内部临时字段也必须有冻结身份，不能在 GET/解码时按位置临时生成。字段业务名、desc、样例、控件、默认值和显示布局不进入 S；它们仍按原模型/资源合同参与
+--- line 1321
+1321: type 为以下封闭判别联合，所列键精确必填，非该分支的键拒绝：`{kind:"int64"}`、`{kind:"float64",allow_nonfinite:boolean}`、`{kind:"decimal",precision:p,scale:s,value_codec:"dfc-decimal-v1"}`、`{kind:"string",max_length:n|null}`、`{kind:"bool"}`、`{kind:"binary"}`、`{kind:"date",value_codec:"dfc-temporal-v1"}`、`{kind:"datetime",semantics:"wall"|"instant",precision:6,value_codec:"dfc-temporal-v1"}`、`{kind:"list",element:{nullable:boo
+--- line 1323
+1323: 原始声明先校验，再展开规定缺省、构造 S 并冻结 JCS 字节及摘要；源/变换包/资源均使用此同一算法与已绑定 S，资源的键也纳入 S。已有 schema_contract 可保留索引/来源等独立合同，但 schema_sha256 只取 S 的摘要，其他合同以自己的既定摘要冻结并随 manifest 绑定，不把完整 JSONB 直接散列。读取端从冻结 S 重算再比较，任何字段/类型/顺序/NULL/missing/值 codec/键变化必须产生新摘要；不得改写已有版本摘要。黄金向量须保存原声明、展开后的 S、JCS 原字节、schema_hash、完整 payload bytes/hash；覆盖对象键排列不改变摘要、字段/键序改变摘要、缺省与显式等价、嵌套/非法缺失/Unicode 与不安全整数拒绝。向量待实现时生成并由独立语言核对，本轮不编造实测摘要。
+--- line 1327
+1327: | 行与字段 | 顶层及行均为有序 array；禁止 map。解码后按 schema 顺序还原 `list[dict]`，不将行数组直接传给既有算子；资源快照沿用其已冻结的规范行序 |
+--- line 1333
+1333: | list / object | 仅允许完整声明结构；list 按元素顺序编码 array，元素不允许 missing；object 按其冻结成员序编码固定长度 array，成员 NULL/missing 规则同上。不编码自由 map、任意键类型、类实例、函数或引用图；禁止循环结构，业务值与对应 schema 的 list/object 容器嵌套深度最多 64：标量为 0，每经过一层 list/object 加 1，固定 envelope、rows 与行数组不计入该业务深度；解析器另按固定三层包装加业务深度检查线格式，禁止用包装差异放宽上限 |
+--- line 1336
+1336: **封块与恢复。** 新源 DATA、变换输出和新资源快照使用同一版本；资源版本沿原规模/物化预算，不把 transport 的 8 MiB 上限误施加到完整快照。普通数据块按完整上述 payload（含版本、schema_hash 和行数组头）的实际字节计 8 MiB；NATS headers/外层身份信封另计，仍须满足实际消息上限。封块、sha256、size、持久 PREPARE、首次发送及重投使用同一份最终 bytes，不能各自重编码；空资源快照用 `rows=[]`，不因此产生零行 DATA，EOF 仍是独立控制消息。规范编码有助跨实现一致，但不能代替原字节持久化或证明算子重算确定性。
+--- line 1338
+1338: 编码版本写入冻结计划、块元数据及对应持久账，资源版本 `codec_version` 同样标识本载荷版本，并由 schema 绑定逐类型值 codec。线上数据仅接受本节 MessagePack 协议；不提供 pickle 编解码、格式嗅探、反序列化执行或 JSON 载荷回落。原字节持久化与恢复合同仅面向本协议有效材料；不能将不支持的材料改标成新版本或复用其 hash。未知或不支持的版本返回 `409 execution.chunk_encoding_unsupported` 并阻止错误推进，不试解多种格式、不回退解码，也不误报 `404 execution.chunk_expired`；该错误不附带不支持格式的保留或恢复承诺。无可靠版本不得填造版本。资源读取遇不支持版本也明确拒绝，不能假成功或取最新资源替代。拒绝旧格式与禁止反序列化执行的安全测试必须保留。本段不授权删除现场数据或解除现有
+--- line 1340
+1340: **严格解码与安全。** 先核验受信生产者、执行/step/租约或资源绑定、编码版本、实际字节数与摘要，再按已绑定 schema 有界解析；hash 不是身份认证。仅接受单个完整规范对象，拒绝截断、尾随内容、非法 UTF-8、map/未知 ext、非规范数字/长度头、行列数或类型不符、NULL/missing 越权以及伪造 schema。解析器须在分配前检查长度头、剩余字节、行列数、深度及累计元素/解码内存预算，不依赖“先完整 unpack 再校验”；单块行数≤100000、payload≤8388608 字节；快照按 §3.2.1 流式核完整材料并限制转换工作集，不设资源总字节/行数或累计缓存门禁，也不先整表还原为 Python 对象。解码、按批/按行 Python 还原及下游队列均须受背压和进程工作集预算约束；预算缺失/无效不得进入对应读取任务，不能将紧凑线字节当作 Python 内存
+--- line 1363
+1363: | 读出失败（源库断连） | 连接或超时异常 | 按冻结源计划及持久源恢复账中的连续确认边界重试；超限则 `FAILED`，不推进业务水位摘要 |
+--- line 1368
+1368: | EOF/进展异常 | 有限源已达冻结终点但确认不完整 | 查询持久 EOF 及发布账并有界恢复；连续源空闲不等于缺少 EOF，不据空闲宣告失败 |
+--- line 1370
+1370: 发布及启动前检查十项；按各项所需的冻结计划、候选节点和执行阶段分别完成，不能把一次本机 `selfcheck` 当作全部证明。必需项未检查、未知、证据过期或失败时，拒绝相应发布、授租或执行；不得写成通过。权限检查只使用非业务写入的能力验证，不以试写业务数据探测。
+--- line 1379
+1379: 8. 整表来源可装载。客户表或资源快照须有对应版本及匹配摘要；上游步骤输出须有完整、可恢复、容量已预留的物化清单及有效引用。1 h 消息保留不能覆盖任意长运行；装载期间及恢复前核验版本、摘要与可读性，失效明确失败。
+--- line 1381
+1381: 10. 源分区完整覆盖。发布时校验并行读取能力；执行开始前冻结本次读取全集、源版本及分区计划。各分区必须两两不交叠、无间隙，且首尾覆盖全集；采样边界严格递增只证明边界有序，不能证明完整覆盖。关系库须在同一一致性口径下冻结读取范围，以半开区间及明确的首尾规则覆盖；Kafka 须完整分配冻结的分区集合与起止位点；FILE 须按冻结内容身份和格式感知记录范围覆盖。无法证明覆盖或无法维持声明一致性的连接器拒绝并行读取，不能用采样代替证明。
+--- line 1390
+1390: 4. 已发布数据与恢复资料按保留及引用合同管理，不因失败立即清空。恢复前核验冻结输入、持久账、实际消息与目标结果；满足条件才从原执行位点续做，缺失且不可等价重建时明确失败。重新运行创建新执行，不承诺复用旧位点或免于重算。
+--- line 1398
+1398: - 灰度页展示各块输入、输出行数及 20 行抽样；差异比较须按相同冻结样例、计划范围与稳定输入身份对齐，不能仅凭块序号跨计划、分区或版本比较。
+--- line 1400
+1400: - 灰度通过后人工确认发布，promote 原子切换到已冻结的候选 `release`；不再次分配版本号，此后正式运行身份使用该发布物。
+--- line 1404
+1404: 字段级血缘按冻结模型及发布图静态解析。
+--- line 1432
+1432: | I7 | 新块字节 = `dfc-msgpack-rows-v1`，冻结 schema 顺序行数组；摘要、发送与重投复用同一最终 bytes | 不规范编码或重编码替换原 bytes 会破坏 sha256、血缘及恢复身份；规范字节不代替持久恢复账 |
+--- line 1447
+1447: 执行详情按汇步骤显示冻结的目标类型、数据源、目标位置及适用的分区、键范围、对象版本，同时展示写入模式、UPSERT 键、结构指纹、提交范围与时间、写入确认状态和安全回执引用；结构见[接口契约](接口契约.md)的执行结果接口。位置按授权范围脱敏，不返回连接串、口令或长期访问链接。定位取自冻结目标与确认账，不随当前数据源改名变化；外部跳转仅允许受信站点。
+--- line 1451
+1451: 有限预览只取现有获权样例或调试产物，最多 200 行并受字节和字段脱敏预算；标明样例性质、截断情况、观测时间和数据结构。无样例显示“未采集”。不反向扫描外部全表，不承诺全量、排序或一致性快照，不增加结果保留面。汇结果未知时，执行显示失败并阻断自动恢复，提供证据和受限对账入口（§5.9）；不得混为发布结果未知或显示交付成功。
+--- line 1477
+1477: 2. 节点列表支持分页，在线数与总数由一条聚合查询给出。100台为规模目标而非硬上限；具体合同见[接口契约](接口契约.md) §9.6：id ASC、page/size默认1/10且size上限200夹取，status/include_deleted授权过滤后分页前聚合，online_count只计未删除online。页及计数读取同一一致性视图，保持精确item DTO不增字段。HTTP与nodes订阅绑定相同过滤/页/权限版本/barrier；snapshot_id固定60秒、每会话最多2页，失效重取，不把多页拼成单快照。
+--- line 1482
+1482: 1. 每个 NODE 固定部署 nats-server 与 dfc-worker；R1 只规定单副本，不决定流位于哪个代理。计算落点与流的代理落点分别冻结；显式放置约束及创建后的实际代理核验通过后才就绪（§8.4.7、§8.8）。
+--- line 1511
+1511: worker 按发布/执行快照的冻结版本与摘要取得受控内容，暂存校验后原子就绪；摘要、兼容性或完整性不满足时不得启动依赖任务。资源来源刷新由服务主机的资源服务负责，worker 只同步冻结结果。新版本独立就绪，不热替换在途任务绑定的包、资源、环境或 NATS 配置；旧版本及恢复材料继续受租约、未知结果与引用保护。
+--- line 1524
+1524: `dfc-node` 重启后读取持久身份、报告游标与修订，旧接收轮次不得覆盖新状态；PG 不可用时普通指标报告有界丢弃并标缺口，不回填伪样本。维护进度按 §7.3.1 记录，未确认的副作用不盲目重做。独立 report 默认每 60 秒串行采集一次完整受管进程快照，范围含 report 自身、worker、其 NATS 与 DFC step 子进程；注册、排空只能触发同一串行采样器，不重叠采集、不新增诊断执行端点。每节点最多 256 项，超限整份进程样本 unknown，不截断。只保留最新完整快照；合法 `[]` 才表示本轮受管范围为空。省略、无效、旧 boot 或样本龄超过 180 秒均标 unknown，不刷新 process_sampled_at，不推断为空。接收方在节点锁下核当前 boot/seq，原子替换完整快照行及 process_sampled_at/process_qual
+--- line 1543
+1543: | report/worker/NATS | 各组件状态、最新心跳/健康/受管进程完整快照；未知明确展示 |
+--- line 1563
+1563: 服务主机固定部署 PostgreSQL、dfc-api、dfc-sched、dfc-resource、dfc-node 与 dfc-monitor。每个 NODE 固定提供 nats-server、dfc-worker、dfc-report。OS 固定入口分别单实例启动和监管 NATS、worker、report；worker 仅执行任务并同步冻结资源与版本，report 独立采集和上报，不监管或重启 worker、NATS。
+--- line 1573
+1573: report 的采集、TLS/Bearer 通信和节点报告独立于 worker/NATS 存活及健康；worker 或 NATS 故障时，只要 report 仍活着，就继续上报真实故障。代理未就绪时 worker 停止接新任务，在途任务按第 6、8、10 章的恢复、背压及超时合同收敛。report 不可达时标有界缺口，不伪造在线或成功。NATS 重启不改变冻结流配置、实际放置及租约，不清除数据或恢复引用。
+--- line 1577
+1577: 制品格式与受控取得渠道、操作系统服务注册和进程树退出方式、NODE 报告与采样能力的制品映射、安装目录和权限、监控退避次数与日志保留参数，由部署登记冻结；未确定的参数不编造命令、下载地址或恢复时限。服务主机监控日志有界记录服务退出与重启结果；NODE 维护只记录本节所需进度。
+--- line 1581
+1581: 配额是并发执行步骤槽位上限，以未释放的阶段节点预留账为权威，不以展示快照为准。完整阶段在各节点占用该节点全部驻留步骤数，单机 A→B→C 占 3 槽。一次 PG 事务按固定节点身份顺序锁定全部目标节点，核验控制修订、步骤状态与执行代次、节点身份与状态，并确认既有未释放预留加候选阶段槽位不超过各自配额，再按执行、阶段、节点、布局修订和预留代次创建唯一预留。待注册或首次初始化未完成时拒绝；跨节点全部成功或全部回滚。
+--- line 1583
+1583: 执行步骤租约引用阶段预留，领取步骤不再次扣减槽位，单步骤完成也不释放整个阶段。运行中、失联或外部结果未知时仍保留占位，直到原阶段终结、受控撤销及恢复释放协议确认后，以比较后更新只释放一次。准备全失败批不是一律保留：须按 node→全部冻结 step→reservation 的既有锁序，核全批 terminal/受控撤销、无 lease、无 child、无 unknown 且无 pin/恢复保护引用，以 generation CAS 释放；任一未知或保护条件未清保持预留，不能仅凭无指针释放。旧执行者、重复终态与迟到事件不得释放新一代预留。
+--- line 1585
+1585: 每 60 秒对账按同一节点顺序加锁后，在新的已提交读语句快照内汇总未释放预留槽位并更新派生值；不得先读取旧计数再覆盖并发新增账。活跃步骤另行统计，不能代替驻留预留槽位。
+--- line 1602
+1602: 自然失联是节点健康事实，不是维护操作：平台 `node.offline` 告警使用 `state_domain=node_health`，必含 node_id，operation_id 为 null，不为失联伪造维护 ID。node_health 的 state 仅 lost|online，condition_state 为 active|resolved；按本在线周期冻结的阈值（默认 180 秒）及当前可信身份/boot/seq 心跳规则判断。节点锁下以事务维护唯一 active `(node_id,type)`，同持续段复用 incident；ACK 不恢复。只有当前可信、新鲜心跳及身份/健康门满足才以 `resolution_reason=heartbeat_recovered` resolve，维护成功或迟到旧心跳不恢复；resolved 后再次 lost 新建 incident。
+--- line 1611
+1611: 4. report 独立采集、通信和报告，不重启 worker/NATS；它仍存活时继续报告两者故障。身份、代理及冻结制品等门禁全部满足，并按原滚动重启意图确认维护已结束，才显式 resume、接收新任务。手工维护或卸载排空不因注册、心跳自动解除。
+--- line 1626
+1626: | 组件日志与维护查询 | 组件运行日志仅核 service_log 模块，不叠 SUPER/node；维护查询按 node 模块安全只读政策。执行日志另按 execution_log 与冻结空间授权，AUDITOR 仅 audit |
+--- line 1655
+1655: | WebSocket | 元数据与日志（状态变化、块计数、日志行、告警） | 服务端到浏览器 | 推送当前快照及在线增量，不承诺未经实测的延迟或容量 |
+--- line 1672
+1672: 块由业务载荷与内部控制信封组成。业务载荷是按冻结结构排列的行字典列表；控制信封包含数据或结束标记类型、执行与步骤身份、可空源计划身份、分区和稳定块身份、可空数据块序位、尝试次数与租约代际、结构指纹与编码版本、准确记录范围、载荷 SHA-256、编码字节数、实际行数及封口原因。封口原因仅分行数、字节、时长和源结束。数据块非空；结束标记没有业务载荷及数据块序位，使用独立稳定身份。编码及跨模块合同见附录 D.3 与[数据源块切分设计](数据源块切分设计.md)，不能把控制信封当业务列或数据库设计。
+--- line 1694
+1694: | 下游是否 1:1 | 否，输出 0..N 片；源封口与下游基数/重切合同分别冻结 |
+--- line 1699
+1699: 1. 源恢复账按源能力记录 SQL 快照或键范围、消息分区位点、文件记录索引等，不能混用；后续对象源另用冻结对象清单。NATS 消费进度仅表示传输进度，业务水位仅汇总已完成范围，见 §8.6.2。
+--- line 1711
+1711: 消息流隔离到单次执行，主题另含产出步骤身份，持久消费者区分执行及上下游步骤。发布时冻结命名模板，执行创建时填入身份；原始身份与安全编码映射随执行保存。编码限于 ASCII 字母、数字、下划线和连字符，须可逆或检测碰撞；不得直接插入用户名称、通配符、空白或路径分隔符。主题分隔点仅由模板提供，消费者名称不得含点，并符合锁定版本的 JetStream 命名限制。
+--- line 1715
+1715: | 冻结发布 | 保留血缘与发布主线，不作为跨执行共用传输空间的依据 |
+--- line 1717
+1717: | 新触发、人工重试或补数 | 创建新执行，不读取旧消息流；显式重放须冻结来源与范围，并使用独立目标执行，不继承旧消费者 |
+--- line 1726
+1726: | `source` 源节点 | 无流式入边；冻结数据源、表或只读查询、分区与读取位点 | 按分区发布数据块及独立结束标记 | 全量和增量均保存源计划、PREPARED 边界与连续确认；业务水位仅摘要已批准完成范围（§8.6.2） |
+1727: | `transform` 变换节点 | 1..N 条流式入边按边及分区合并；整表依赖为独立完整快照 | 每个输入数据块产生 0..N 个非空输出块，终结时发布独立结束标记 | 块内计算不保存跨块业务状态，但必须持久化输入处理账及完整输出清单，冻结后再发布；重试复用原身份和内容，不承诺汇端去重（§6.3.1、附录 A.1.5） |
+1728: | `sink` 汇节点 | 1..N 条流式入边；可另声明整表依赖。冻结目标表、写入模式及列映射 | 写客户预建目标表；关系库按匹配键 UPSERT，不建表、不改结构 | 同键按映射覆盖；重复副作用、部分成功和未知结果按 §3.7 处理 |
+--- line 1730
+1730: 三类节点共用调度、租约及心跳机制；只有变换节点绑定模型包，源和汇分别使用冻结的读写适配器。恢复循环按各自的源计划、变换处理账或汇写入账执行，不假定三者包结构和读写逻辑相同。
+--- line 1739
+1739: 后续执行的读取范围由冻结的数据源配置及源计划决定。
+--- line 1743
+1743: 每个源分区到达冻结终点或已持久化的停止边界，且数据块均已确认后，发布独立结束标记；空源同样发布。结束标记具有唯一的执行、步骤、计划和分区身份，不占数据块序位。
+--- line 1768
+1768: - 数据载荷：唯一采用 `dfc-msgpack-rows-v1` MessagePack 冻结 schema 顺序行数组（§6.3.3），保留 JetStream 及独立带版本身份信封；身份、schema、编码版本、摘要和范围须与 PG 边账一致。完整编码 payload 与传输总字节分别计量，前者含行载荷 envelope 且≤8 MiB，后者含消息头等开销并受实际单条消息上限约束；EOF 等控制消息不伪装为数据行。
+--- line 1825
+1825: 消息主题只是命名与路由字符串，没有独立创建或删除动作。每次执行建立一个消息流，每条流入边建立一个持久消费者；由服务主机上单实例 `dfc-sched` 中的协调器，通过受限管理身份管理。协调器按单 OS 实例部署并持本机全寿命独占锁；保留既有 scheduler 角色租约及 owner/epoch fence，按持久控制修订、总线代次及阶段作条件更新，短暂并活由锁/CAS/fence 阻断重复推进。这不是新增 HA 或备用选举 API；monitor 不承担选主。只读 API 和 worker 不得临时自建。总线内部阶段依次为已规划、创建中、已就绪、待清理、删除中和已删除，不增加公共执行状态。持久清单冻结拓扑、安全编码、配置指纹、总线代次、日志实例身份、实际代理放置及其修订、逐项进度、最近错误和阶段时刻。每条流入边只有一个持久消费者，覆盖该主题全部逻辑分区，不能逐分区另建。代理观察独立区分
+--- line 1827
+1827: 1. 创建执行时先在 PostgreSQL 提交拓扑、实际放置计划及创建意图，再发远程调用；调用必须在事务外进行，返回后核对当前协调器实例、控制修订及总线代次，再条件提交逐项进度，不跨调用持锁。按原名幂等创建或查询核验消息流，再建立全部逐边持久消费者；冻结主题过滤范围、从头投递、显式确认和不活跃自动删除策略。采用容量保留策略，无消费者时也保留消息；先建齐是启动与预算不变量。运行组件只绑定既有消费者，缺失时报告协调器，不隐式补建或仅从新消息开始。已有资源须核对执行归属、代次、配置指纹及实际代理；冲突时阻断，不覆盖或清空。全部核验成功后条件提交就绪，才可发步骤租约并启动生产和拉取。
+--- line 1837
+1837: - 业务载荷不超过 8 MiB；另冻结消息封套与头部的有界预算，完整线消息上限不得小于两者之和。版本发布仅静态校验冻结预算，不连接 NATS。实际 broker/stream 限制按 A.1.5.3 在执行连接、消息流创建/复用、重连、切换及配置变化后核验，未通过不得准入或发送；最大载荷与头部组合须另行测试。
+--- line 1856
+1856: DAG 发布时按流程持久化并冻结的 `max_chain` 校验最长链；新安装默认值为 50，不能将 50 当作所有流程的固定上限。消息保留同时受 1 小时上限和容量上限约束，先到先裁；限链长不消除中间结果累计，容量裁剪也不保证保留满 1 小时。
+--- line 1866
+1866: 每个消费循环使用 `fetch(batch=1)` 限制预取；算子展开和资源索引仍可能超过输入块大小。用户依据 CPU、内存与 IO 观测手动调整并发配额，调度只按槽位合同授租；必要时在创建新 execution 时显式冻结更小的块参数，不能把行数下降直接等同于内存同比下降。
+--- line 1874
+1874: 本机 NATS 由固定 OS 入口按已批准制品及冻结配置单实例启动和监管。配置须在启用前通过摘要、兼容性及就绪核验；运行任务中不热替换。OS 进程监管权限不等于 JetStream 流/消费者管理权限；流预配仍由受限协调器负责。只有确认进程异常退出且旧进程树已结束，才按 §7.3.1.1 有界退避重启；健康未明或 PG 断连只阻止新任务并走诊断、恢复与背压合同，不启动第二 NATS。
+--- line 1892
+1892: | 消息上限 | 配置为 16 MB，并验证冻结块合同的传输总字节不超限 |
+--- line 1901
+1901: 以下为受限协调器按冻结总线清单预配的示意配置；worker 仅绑定既有资源，不自动创建。具体枚举与配置项须按锁定客户端及服务端版本验证。
+--- line 1903
+1903: | 对象 | 冻结语义与示例值 |
+--- line 1906
+1906: | 流存储与保留 | 文件存储，按冻结版本的代理配置和保留预算确定；30 GiB、1 小时仅为待验证示例，不构成产品硬上限或恢复保证 |
+--- line 1908
+1908: | 副本与落点 | 单副本；显式注入冻结落点约束，创建后查询并核对实际代理，副本数不证明位置 |
+--- line 1911
+1911: | 确认方式及等待 | 显式确认；300 秒为待冻结版本验证的示例，不构成产品硬上限；须覆盖单块最坏处理时间 |
+1912: | 重投及在途 | 最多投递次数与在途数由冻结版本配置确定；5 次/每 worker 单块在途为待验证示例。代理通知或停止投递不自动改变 PG，协调器须查账并条件收敛 |
+--- line 1918
+1918: | 源端落地区与中间输出 | 最大驻留 1 小时，同时受冻结字节上限约束，先到先裁；不保证驻留满 1 小时或可恢复 |
+--- line 1922
+1922: 保留参数随执行冻结，运行中不得缩短；容量按实际峰值字节率、最慢消费与恢复窗口及存储开销核算。封块最长等待不代表发布速率上限，链长也不能推出固定容量。
+--- line 1938
+1938: 每个 NODE 固定部署一个 nats-server、dfc-worker 与独立 dfc-report；OS 固定入口分别单实例监管三者，report 独立采集上报，worker 不管理 NATS 生命周期。容量、网络与故障域逐节点规划，单节点可只设一个代理成员。计算与代理落点分别冻结；R1 只规定单副本，局部性须由锁定版本的放置约束及实际代理核验保证，不满足则就绪失败。
+--- line 1958
+1958: 计算布局与代理放置是有关联的独立事实，发布/执行创建时分别冻结并核验：
+--- line 1965
+1965: 分别冻结计算落点与总线落点、修订和代理身份；就绪后才派发
+--- line 1987
+1987: R1 不等于无损。恢复依赖 §A.1.5.1 的准确准备账、不可变载荷或可证明同快照重建资料，块序号与展示摘要不足以恢复。1 小时保留与单副本不构成恢复保证；未消费资料不可重建时明确失败，保留原因、缺失范围及审计，交人工处置。源保留范围耗尽时不得跳到最新位置；重新触发遵循逐源一致性配置，可能重复已写结果，也不能撤销追加写入。
+--- line 1991
+1991: 全文 at-least-once 受上述边界约束：PG 执行/源恢复账、必要载荷或等价重建资料、冻结输入及资源版本仍可用，旧写者已隔离且目标结果可判定时才可恢复，重复无统一上界。R1 丢盘、恢复账永久丢失或源保留耗尽且不能等价重建时，明确失败并审计；PG 暂不可用时暂停受影响恢复。历史备份 RPO 不等于零丢失，不跳块、不把失败改为成功。
+--- line 1997
+1997: - 种子列表仅用于发现集群，不证明流的实际宿主。按冻结落点约束创建后核验实际代理，分别判断生产者到代理、代理到消费者两段路径；不能由计算共址推断本机通信，无法核验时标为未知。
+--- line 2020
+2020: - 消费组按执行、步骤及分区所有者隔离，或显式分配分区并定位；不得按流程发布物共享消费进度。冻结集群、主题、分区及起止位点，关闭自动提交。
+--- line 2022
+2022: - 外部起点仅在准备新计划时解析；原执行恢复不得改写冻结范围。所需位点早于保留起点时明确失败，不跳到最新位置。
+2023: - 有限批按冻结的右开结束边界与事务可见性判定 EOF，位点差不等于行数。持续订阅按执行、源步骤与分区保存起点、已读取位置、准备范围、发布确认、连续检查点、所有者及租约代次和控制意图；不预设最终结束边界，不因暂时无记录发送 EOF。
+--- line 2025
+2025: - 优雅停止首次持久化时冻结各分区的右开停止边界，阻止新派发与无限轮询；当前有效租约继续完成边界内读取、准备、发布及连续检查点。各分区完成后发送终态 EOF，再有界排空下游；确认最终刷新与子进程退出后释放或隔离租约，报告已停止。
+--- line 2072
+2072: 查询与推送均不得推进业务状态；状态转换由调度侧提交。WebSocket 采用快照加在线增量，断线或缺口重取快照，不依赖历史状态事件。
+--- line 2142
+2142: | 已订阅 | 每次订阅请求后 | 每个主题的初始快照与起始序号 |
+--- line 2145
+2145: | 重同步 | 序号缺口或队列溢出 | 告诉客户端丢掉本地状态并重新取得快照 |
+--- line 2174
+2174: 采用固定五类主题，不提供字段级订阅。执行主题标识与 HTTP 路径一致。首次订阅、重连和重同步均获取新快照后接收在线增量，不补发历史状态。具体消息结构见[接口契约](接口契约.md) §7.6。
+--- line 2178
+2178: 客户端可以一次订阅多个主题。每次首次订阅、重连或重同步均取得新快照，再接收在线增量；不提交旧状态序号要求历史补发。具体消息封套及认证、参数和错误处理以[接口契约](接口契约.md) §7.6 为准。
+--- line 2184
+2184: 服务端逐主题返回完整快照及基准序号。前端整体替换本地状态，再依次应用本次订阅的在线增量；发现序号不连续即丢弃待应用增量并请求新快照。
+--- line 2186
+2186: 订阅建立原子快照与增量屏障：在同一主题锁下注册有界临时队列并固定快照标识与基准序号，读取一致性读模型，发送全部快照，再发送屏障之后暂存的在线增量并切换实时推送。编码帧不超过 64 KiB；较大快照分片，客户端收齐并校验同一快照、分片顺序与基准后一次替换；超过快照预算则使用授权 HTTP 快照，禁止部分应用。快照期间队列溢出则整体重取快照。数据形状与对应 HTTP 同构；实时推送按序号和实体修订去重。
+--- line 2194
+2194: | 执行 | execution_log/runtime_monitor 模块、成员及对应空间动作按执行冻结空间判定；SUPER 全局管理，AUDITOR 无业务执行读取 |
+2195: | 执行列表 | 与 HTTP 列表相同，分页及计数前先按冻结空间过滤 |
+--- line 2197
+2197: | 告警 | 与 HTTP 告警权限一致：平台安全摘要须 alert 模块，平台确认/处置仅 SUPER，AUDITOR 仅 audit；业务告警须 runtime_monitor.read 与冻结空间 active 成员，确认另验 runtime_monitor.control，不额外要求 alert 模块；聚合与推送前按授权集合过滤 |
+--- line 2200
+2200: 所有主题复用 HTTP 的固定动作和数据范围。成员、角色、账号或空间变更提交后，立即撤销旧订阅；新权限下重取快照再继续增量。会话轮询仅为撤权补充兜底，不构成宽限期。
+--- line 2222
+2222: | 告警 | 新建 | 完整告警及其身份、修订、范围和归属，当前过滤集计数及快照屏障 | 按身份和修订插入或更新，同屏障替换计数，不盲目加 1 |
+2223: | 告警 | 已确认 | 已确认的完整告警、当前过滤集计数及快照屏障 | 去重更新并替换相同过滤集计数；断线或乱序重取快照 |
+2224: | 节点 | 节点更新 | 页绑定snapshot_id、前后revision及完整节点DTO；页成员/过滤计数变化为新snapshot | 同页指标按稳定身份/revision更新；状态、删除、新增或移页重取整页与total/online_count；64KiB HTTP兜底取同一冻结页，不能混合不同屏障 |
+--- line 2232
+2232: | 状态事件 | 执行摘要、步骤、块、告警与节点更新 | 静默缺失会误导运维 | 仅在线有界队列；序号缺口、重连或溢出后取新快照恢复正确状态 |
+--- line 2239
+2239: 执行结束后，前端更新终态；该订阅保留 5 分钟后自动退订并释放在线队列。晚到连接直接读取终态快照。
+--- line 2246
+2246: - 序号不持久化，只用于本次在线订阅的缺口检测；每次重连均请求新快照。
+2247: - 为识别接口进程重启，就绪帧携带启动时生成的随机进程身份；身份变化时客户端丢弃本地事件序号，全部按完整快照重新订阅。
+--- line 2253
+2253: 只保存快照屏障期间和当前连接发送所需的临时增量，同时限制事件数、实际编码字节数、主题数量及进程总预算。已发送状态事件不保留为重放历史，不写历史监控库；队列溢出立即要求新快照。
+--- line 2255
+2255: #### 8.16.3 快照恢复
+--- line 2257
+2257: 首次连接、断线重连、状态序号缺口、接口进程身份变化或队列溢出，均丢弃旧状态并获取新快照，再续在线增量。日志分页仍使用独立日志游标，与状态快照恢复分开。
+--- line 2296
+2296: 2. 日志全丢完仍溢出 → `close(1013, "consumer too slow")`。前端重连后拿全量快照即可恢复正确状态。
+--- line 2325
+2325: 块数门 N 与字节门 B 按峰值块率、大小分布、最慢消费/恢复延迟及代理容量留裕量冻结；1 秒封块不能推导通用 N 上界。N=60 仅为工程初值，仍须同时满足字节门及资源预算。
+--- line 2347
+2347: 每 500 ms 在一致性读快照中读取活跃执行、当前订阅执行及其步骤的有界完整读模型，按实体类别与稳定身份逐一比较修订。影响读模型的修改须在同一事务递增该实体修订；不同实体的修订不可比较，禁止用全局最大修订或单一递增游标筛选变更。存储规则见附录 A，推送编码见[接口契约](接口契约.md) §7.6。
+--- line 2349
+2349: 首次启动/重启/缓存缺失发完整快照；每轮先保留上轮监视集合，再读取它们当前轮次的终态与新增活跃执行，确保执行离开活跃集合时仍发终态。实体删除用前后主键集差生成删除事件；无持久缓存时以订阅快照恢复。列表/分页/过滤变化整体重发对应 snapshot，不能仅按当前页逐行增量猜成员关系。
+--- line 2383
+2383: 3. 订阅成功消息中的完整快照直接替换现有状态，不与订阅前的本地状态合并，避免已删除对象残留。
+--- line 2385
+2385: 5. 降级轮询由 WS 状态驱动（§8.16.4）；重连及快照恢复成功后停止兜底定时器，避免重复查询与订阅泄漏。
+--- line 2392
+2392: 连接断开或订阅恢复失败时，客户端以有界间隔轮询相同资源，并在重连后接收完整快照；快照替换本地状态，随后按订阅序号应用增量。轮询与推送可短暂重叠，按实体身份与版本去重，权限校验、过滤和终态语义保持一致。
+--- line 2396
+2396: 授权查询 `GET /bus/overview` 返回当前范围内的节点、实际 broker 及活动执行边；`GET /nodes/{id}/bus` 返回指定节点的活动执行、步骤、尝试、可访问的只读执行图及当前租约。图依据执行冻结发布图、步骤恢复账及实际总线落点清单。每条逻辑边分为生产节点到实际 broker、实际 broker 到消费节点两腿，按执行、步骤、尝试、租约代际、边、分区及传输腿区分；同机仍显示实际路径。落点未知显示未知，不推定为本机。响应契约见《接口契约》对应总线接口。
+--- line 2408
+2408: 仅保留有界内存最新快照及计算实时速率所需短窗口，不落库、不保存历史、不提供历史查询、聚合或清理任务，不新增时序框架。最新图预算为不超过 100 个节点、5000 个步骤及 20000 个活动边与分区组合；超限明确覆盖范围、截断及钻取分页，不无界收集。采样、短窗口及发送队列均设容量与超时；溢出、降频或丢弃须标缺口。这些是设计预算，未宣称压测达标。
+--- line 2410
+2410: WS 推送稳定身份及修订；断线后重新取得当前 HTTP 有界快照，不补历史。权限变更先失效旧视图，再重新采当前授权快照。PG 或采样失败不阻塞执行完成账，不以旧观测驱动恢复位点或授租；总线观测不刷新 §7.3 的节点及任务心跳。任务恢复账、输入输出发布消费账、审计、备份及各自保留规则不变。
+--- line 2414
+2414: 一、块只走 NATS，元数据才走 WebSocket：块明细采用有界、鉴权的 HTTP 按需读取；状态与日志通过 WebSocket 提供快照和在线增量。
+--- line 2418
+2418: 三、消息流按执行实例建立，主题按步骤建立，持久消费者按边建立，命名见 §8.2.2；发布身份随发布冻结，执行身份隔离防止混入旧数据与 EOF，扇出不复制载荷。
+--- line 2420
+2420: 四、消费进度须与持久恢复账配合。变换先冻结完整输出清单，全部输出取得发布确认并提交 PG 发布账后才确认输入，不等待下游业务消费；零输出也须持久记录完成。汇先确认目标提交并提交消费恢复账，再确认输入；结果未知保留占位、停止自动重放。消息确认不替代 PG 回执，恢复按 §8.4.5、§8.8.5 核对。
+--- line 2556
+2556: | 用户角色变更 | 不删会话；递增授权修订，HTTP 按当前权限处理，关闭旧授权 WS 并重建快照 | 不沿用旧权限 |
+--- line 2645
+2645: 角色只配置 17 个功能模块的布尔访问，不存业务操作级别或动作。8 个业务模块为 `datasource/model/operator/lineage/resource/flow/execution_log/runtime_monitor`；9 个平台模块为 `overview/bus/node/alert/workspace/identity/audit/settings/service_log`。模块 ID 稳定，标签仅展示；未配置一律 false，未知 ID 拒绝。SUPER 固定全模块和全局管理，AUDITOR 固定仅 audit；identity 保留 SUPER，normal/自定义角色由 SUPER 配置模块访问，包括可显式开启的 service_log（展示名“系统状态”）。角色复制可复制 service_log 的当前布尔快照；新建未配置项默认 false，不因初始化或目
+--- line 2661
+2661: SUPER 在业务空间向具体账户逐模块授予动作集合；不是角色动作，不按成员自动赋全权。read/create/update/delete/test/publish/offline/use 等动作互不隐含，实际支持集由接口契约限定；空集合不允许读取数据。执行日志和运行监控是独立业务模块动作，按 execution 冻结空间判断。分类共享切换是 active membership 的明确能力例外；它不授资产 CRUD、源码或发布权。源码读取必须有显式源代码动作或接口契约指定的 update 动作，metadata read 不推导源码权。
+--- line 2667
+2667: 移除 general/classify API 和动作；旧机器 ID 退役而不复用。内置 DCG 与 Python 扩展均通过所属空间动作授权，可向成员委派创建、修改、删除、试算、发布等能力。DCG 实现替换须产生新不可变版本，不覆盖被冻结调用的版本。平台写政策不得通过成员动作配置绕过；角色模块访问也不得作为资产 read 的替代。
+--- line 2673
+2673: 鉴权服务统一执行：先认证并验证已知模块/动作，再判 SUPER 全局或 AUDITOR audit-only，普通账户先查角色 module_access，再查对象冻结空间、active membership、对应动作及业务状态。共享准入只按 §2.6 的限定入口替代源成员读，不替代目标授权。平台模块使用固定路由读写政策。禁止把未知动作的 SUPER 快捷返回、truthy 字符串或缺省 allow 当成授权。
+--- line 2685
+2685: | 血缘/执行日志/运行监控 | 全局管理 | 无业务读取 | 各自模块 + execution 冻结空间动作；不反推当前资产归属 |
+--- line 2694
+2694: 活动执行保留冻结空间、责任人、任务租约与引用保护，由空间服务身份有界继续。安全撤销要求停机时，由超级管理员提交持久停止意图，按正常停止、强制停止及结果未知合同处理，不删除记录或宣称回滚。归档禁止新写与新触发，允许授权读取历史，不迁移活动执行。
+--- line 2700
+2700: - 可复制普通/自定义角色的模块布尔快照；复制审计模板只复制可配置模块快照，不复制固定内置身份；拒绝复制 SUPER。
+2701: - 复制保存独立权限快照，只记录创建时来源，不建立派生或继承关系；后续互不通知、同步。
+--- line 2709
+2709: | 角色 | 自定义角色名称、描述、颜色、备注及 17 模块布尔访问 | 不变角色键、内置标记、账号数、创建/修改信息、复制来源快照 |
+--- line 2725
+2725: | L3 数据范围 | 服务层作用域策略 | 有效空间成员与对象归属；历史使用冻结空间，内置角色例外见 §9.6.5 | 不存在或不可见返回 404；可见但动作不足返回 403 |
+--- line 2768
+2768: | 调度面 | 服务端 TLS + 独立组件令牌 | 按空间服务授权执行，保留冻结空间与流程归属；禁用、移交和归档遵循 §9.6.5 |
+2769: | WebSocket | 建连 5 秒内首帧提交用户令牌，禁止 URL 携带令牌 | 授权修订变化立即停推，以新权限重取快照；最长 60 秒的会话轮询仅为兜底 |
+--- line 2786
+2786: - 审计至少保留 90 天。普通 API 与 worker 数据库角色无权删除审计记录；仅在归档完整性验证后由独立维护主体清理并记录。混租整机/运行日志统一由service_log模块授权，不叠SUPER/node；管理员可向normal/自定义角色显式授予该模块，授权即允许读取批准的跨空间运行日志，仍须白名单脱敏、不包含业务执行日志明细；AUDITOR 仍仅访问审计记录。业务日志还须 execution_log 模块与执行冻结空间 read 动作，先过滤后计数并脱敏。
+--- line 2791
+2791: 告警是待确认事件，日志是不可变事件流，均不替代恢复权威账。平台安全摘要仅 SUPER 或具有相应平台模块访问且满足固定只读策略的账户可读；AUDITOR 仅审计，平台告警仅 SUPER 可确认。业务事件记录冻结空间及流程；执行建立后关联执行，步骤事件补充步骤、尝试、租约代际与节点。归属来自持久调度意图、冻结执行及受信资源关系，不从说明文字猜测，也不随责任人移交改变。执行建立前的阻塞或错过触发仍归属对应空间与流程。
+--- line 2797
+2797: | 执行日志 | 按步骤和级别分页，保留组件、角色、租约代际及追踪关联；不拼接整机日志 | execution_log 模块及冻结空间 read 动作（或 SUPER）；不可见返回 404，可见但动作不足返回 403；撤权立即停止旧订阅 |
+2798: | 结构化运维事件 | PG 中的调度/维护等白名单事件，业务关联按冻结归属过滤；不是进程文件日志 | 只核service_log模块，不叠SUPER/node；AUDITOR仅audit；不返回秘密、原始SQL或异常堆栈 |
+2799: | 系统状态 | 独立WEB入口，稳定模块ID仍为service_log，仍为17模块；状态为主，默认五控制服务，按节点编号查询worker/report/nats三组件，每组件可查看匹配日志 | 管理员可为normal/自定义角色开启service_log；页面与专属只读状态API仅核service_log，不叠SUPER/overview/node；复制可复制布尔快照，未配置默认false，初始化不自动授予；AUDITOR仅audit |
+--- line 2804
+2804: 业务日志、结构化平台事件及执行建立前调度事件按附录 A §A.1.5 持久化并显式区分范围；既有事件 HTTP 与 WS 使用相同授权修订和快照屏障。实际运行日志不写该PG事件表：控制端仅读固定registry的批准JSONL，NODE独立report经TLS主动推送批准worker/report日志至API有界独立spool；不可读/断报显示unavailable/stale，不以SSH/WinRM/exec或目录扫描补齐。运行日志仅HTTP有界轮询、generation/sequence游标、显式gap/partial，无日志WS、任意路径、下载或全文搜索。精确DTO/路由/预算与ACK语义唯一见[接口契约](接口契约.md) §9.17；不是审计、恢复证据或监控历史。
+--- line 2822
+2822: 块展示摘要可裁剪；源计划、分区及块恢复账须保存冻结计划、准确范围、连续确认进度及待发载荷或已验证重建依据，不能按最近 100 块裁剪，也不能由块号重算替代。容量、WAL、清理及备份成本须按实际吞吐验证。
+--- line 2846
+2846: | `dfc-resource` / `dfc-node` | 独立小池 | 各 2（初值待压测） | 快照版本/节点探测结果 |
+--- line 2888
+2888: | | `dfc_flow_release` | 发布的 release 快照 | 百~千 |
+--- line 2890
+2890: | | `dfc_resource` | 资源快照的身份与来源 | 十~百 |
+2891: | | `dfc_resource_version` | 资源快照的版本与序列化内容 | 百~千（需清理） |
+--- line 2899
+2899: | | `dfc_node_process` | 节点上的进程快照 | 百 |
+--- line 2922
+2922: stage 分派依 §7.4：一次 PG 事务按节点标识的固定顺序锁住全部涉及节点，再校验控制修订、步骤状态、步骤代际及当前有效预留总量，写入唯一的阶段与节点组合槽位预留账并授予步骤租约；任何节点容量不足则整体回滚。多行账、派生计数与回执必须同事务，不能用事务外计数快照或单节点更新替代。
+--- line 2949
+2949: - 控制面短事务默认 READ COMMITTED，配合显式行锁、CAS 及唯一身份。源读取计划独立冻结源端快照、一致性许可与重建依据，不能由控制面隔离级别推导源快照保证。
+--- line 2974
+2974: 资源版本按份数保留，同时保护构建、发布、执行和备份引用。回退还要求冻结版本及全部依赖完整可用，保留份数本身不构成可恢复保证。
+--- line 2989
+2989: 备份恢复窗口不是系统设置表的业务设置项，沿用备份策略与备份操作登记；历史可恢复窗口至少 30 天，保持冻结策略、依赖及引用保护，不由在线保留清理任务删除。
+--- line 3006
+3006: - 分批删：默认每批最多 5000 行、批间暂停 50 毫秒；本轮冻结系统配置及修订，按配置上限分批处理，不绕过锁、引用保护或审计归档条件。
+--- line 3016
+3016: PG、NATS 与外部 sink 不存在跨系统原子快照。恢复时先隔离旧写者并废止旧代际，再核对持久源计划、PREPARED 资料、broker 保留区间及 sink 提交结果；对账完成前不重新授予执行租约。已丢失且不可重读的源范围明确失败，sink 结果未知时人工对账。
+--- line 3026
+3026: | 在线全局 | 数据块、JetStream 保留、心跳、流程默认、PG 保留六项及下表八项，共 25 项 | 本页修改；按消费方下一周期或新建对象冻结修订，不回写已有发布/执行快照 |
+--- line 3038
+3038: | 清理批次行数 | 5000 | 整数 1—5000 | 下一轮冻结；不扩大现有删除资格 |
+3039: | 清理批间暂停 | 50 毫秒 | 整数 0—10000 毫秒 | 下一轮冻结；失败不当作立即重试许可 |
+--- line 3042
+3042: 采样、清理轮次各自冻结配置修订、有界超时且不重叠；成功样本、心跳、身份与授租仍分别核验。24 小时基准验收固定使用 60 秒采样、180 秒有效期、10 秒总线采样并记录修订，不以调宽参数代替通过。资源版本不新增按天过期或缓存容量上限。
+--- line 3072
+3072: - 精确数值比较用NUMERIC/Decimal或冻结p/s的规范表示；TEXT十进制字面量不能直接当数值比较（1.0与1.00）。
+--- line 3076
+3076: 每次启动校验冻结的目标 schema manifest（受管对象、列型、约束、索引、视图及版本/摘要）。单初始化者先以固定 schema、受保护 owner 与可信 manifest 校验归属，再取得 schema 级 PG advisory 排他锁；锁不依赖尚未存在的 role_lease/schema_version 行。其他角色等待并只读复核；全结构一致才允许 ready。缺失 DFC 表仅在专用 DFC schema 归属、全部依赖及现存结构校验通过后事务创建；结构不一致时 production（含未明确环境）fail closed，不删除。仅明确 dev/test 可事务重建整个专用受管 DFC schema，并明确丢弃其数据；不得只凭 dfc_ 前缀判归属，不得触碰同库其他应用，不得 CASCADE 越界。出现非 DFC 对象、外部依赖、权限或归属不明即拒绝；失败回滚且所有角色
+--- line 3080
+3080: 静态范围为仓库 0001—0094 的 94 个 SQL 文件：98 次 CREATE TABLE、97 个唯一历史名称；加框架 `dfc_schema_version` 和目标新增五表（含本轮候选准备授权及其 outbox），共 103 个名称逐表裁定。该范围不是现库探测，不把历史文件当初始化执行序列。下表“取消”表示全新目标不创建，不是授权清理现有数据库；“合并”只改变目标唯一事实源，不设计旧数据搬迁。默认分区 `dfc_bus_metric_sample_default` 单列是为穷尽源码对象，不把物理分区冒充业务实体。103 名裁定含 88 保留、5 新增、2 合并、8 取消，目标为 93 表及 1 个只读 VIEW；这不是完整初始化 DDL 或已实现的冻结 manifest。正文仅给出 79 表 CREATE 与 1 VIEW 示例，其余保留表须依据本表键、状态和安全合同补齐目标
+--- line 3082
+3082: 所有保留表按下列通用约束执行：业务资产头有 workspace/category 同空间复合 FK；冻结版本与操作保存不可变内容/hash及 revision/CAS；时刻 TIMESTAMPTZ、对象 JSONB、计数非负。下表列出每表专属键、依赖及为何不能合并。逻辑删除是 tombstone，不受普通业务引用阻挡；物理 GC 才检查 accepted execution、unknown、恢复、备份和审计保护，不能用 ON DELETE CASCADE 绕过 pin。D-05 空间永久删除及独立 journal 门禁另行保留。
+--- line 3107
+3107: | `dfc_model_edge` | 保留，PK(model,edge)，两端同model复合FK | 节点/边保存单事务，发布完整冻结 |
+--- line 3109
+3109: | `dfc_flow` | 保留，草稿/线上release指针；取消重复cron列 | cron唯一事实归schedule，不影响冻结release |
+--- line 3111
+3111: | `dfc_flow_edge` | 保留，单一连边事实、双端复合FK、入边角色约束 | 代替step_input重复写，冻结后用于调度 |
+--- line 3113
+3113: | `dfc_flow_release` | 保留，PK(flow,release)、完整冻结图与参数 | 无diff回放依赖；执行冻结指定release |
+--- line 3121
+3121: | `dfc_execution` | 保留，冻结workspace/release/package/attempt/epoch | 执行归属权威，不从当前flow重新推断 |
+--- line 3126
+3126: | `dfc_exec_step` | 保留，PK(execution,step)、owner/lease/epoch/attempt | worker fencing与冻结材料版本关联 |
+--- line 3129
+3129: | `task_state` | 取消，旧游标表不进入目标 | checkpoint/source_plan为恢复事实，不双读 |
+3130: | `dfc_source_plan` | 保留，不可变source切分计划及hash | execution/step/attempt绑定，重启不重切计划 |
+--- line 3142
+3142: | `dfc_lineage_field` | 保留，冻结字段来源与source_kind事实 | 不被人工注记覆盖，不以当前资产重构历史 |
+3143: | `dfc_lineage_unknown` | 保留，未知来源reason与独立人工note/修订 | reason冻结，note授权修改留审计；不硬并field |
+--- line 3154
+3154: | `dfc_execution_resource_set` | 保留，execution内不可变版本集 | hash/版本映射冻结，不逐资源临时选最新版 |
+--- line 3178
+3178: | `dfc_node_installation` | 保留，安装关联与注册install_dir权威 | 操作冻结路径；node镜像不是第二可改来源 |
+--- line 3190
+3190: 初始化依赖顺序：先 manifest/角色/账户/节点及工作空间头，再模块/成员/分类/资产头，再草稿节点边与不可变 typed版本/快照，再发布/调度/执行，再各粒度恢复账、物料pin、操作回执和独立审计/恢复目录关联。循环指针先定义表后添加可延迟约束，初始化事务结束前校验；版本的空间、asset身份、engine及snapshot/package关联通过复合键/约束触发器及同事务服务校验保持，不能靠应用层展示字段冒充FK。snapshot/version/release/execution 必须绑定同一 workspace、asset、exact version 与 content_hash；多态引用用可延迟约束触发器核类型及身份，不允许只连 snapshot_id。publication approval 必须同时绑定 operation_id、reviewed_state_revi
+--- line 3194
+3194: 以下 14 表与上表同属目标设计，补齐必要字段、唯一身份、状态及依赖合同；不是可直接执行的 DDL。实现方须将这些合同与其余 77 个 CREATE 示例一起编制并验证完整初始化定义、索引、约束触发器和冻结 manifest，不能将本表或源码旧迁移直接作为完整初始化脚本。
+--- line 3200
+3200: | `dfc_sink_delivery` | delivery_id 主键，execution_id、workspace_id、step/目标身份、attempt、epoch、state_revision；trace/外部位置及各独立 nullable 行数 | 复合校验 workspace 来自冻结 execution、step/目标来自该次冻结材料；attempt/epoch/revision 和已知计数非负。交付状态与副作用账分离，unknown 不推成失败/成功；状态转移带 revision CAS；执行、效果或审核历史不得由交付头删除级联销毁 |
+--- line 3205
+3205: | `dfc_delivery_reconciliation` | proposal_id 主键，delivery/execution/workspace、冻结 attempt/epoch、proposal/evidence/效果集合 hash、proposer/reviewer、state_revision | proposed/approved/rejected/superseded；同 delivery 至多一个开放提案，reviewer 与 proposer 不同；审批绑定同 proposal/hash/受审修订及完整未知集合。复合关联 delivery 和 execution，旧审批不能用于新 attempt/epoch；approved 不等于已补偿成功 |
+3206: | `dfc_delivery_reconciliation_effect` | PK(proposal_id,execution_id,step_id,partition_id,chunk_index)，冻结 effect_hash/目标身份 | 每行复合指向同 proposal 的 execution/workspace 及真实 sink effect；成员关联是唯一冻结效果集合，摘要/数量由其派生，不与 effects_json 双写事实。缺少或多出效果均拒绝审批/执行；删除无历史级联 |
+3207: | `dfc_delivery_capability` | capability_id + immutable version 唯一，注册目标类型、参数 schema/界限、实现标识/hash、启停修订 | 仅平台注册的固定补偿能力；计划冻结版本/hash/参数摘要，禁止调用者提供脚本、任意 URL 或扩大目标。停用阻新准入，不原地改旧版本；执行仍核审批、fencing、幂等副作用 intent |
+3208: | `dfc_task_event` | PK(node_id,event_id)，task/execution/step、auth_kind；runtime 分支 attempt/owner/lease/epoch，resource_preparation 分支 preparation_id/generation/principal/worker_boot；canonical_payload_sha256、首个202响应及时间 | 两分支字段互斥且条件必填。普通事件仍核当前 runtime fencing；仅 resource_update.prepared 核当前候选准备授权及完整冻结 binding/material/index。有效节点身份同ID同体返首回执但不恢复旧授权收据，异体冲突；准备事件不能续运行租约。与 HTTP 幂等/IPC receipt 分域 |
+3209: | `dfc_workspace_deletion_outbox` | event_id 主键，operation_id/workspace_id/control_revision/request_hash、state、lease、journal_sequence/hash、回读确认时间 | pending/leased/appended/confirmed/quarantine；与 tombstone/冻结/审计同事务记录意图，无 workspace FK 以免 purge 丢证。journal 签名追加并独立回读确认才允许 202，未知返回保护性结果；PG outbox 不是独立 journal 本体，不允许级联合并 |
+--- line 3303
+3303: 各 DDL 是全新初始化目标，不按展示顺序执行。普通空间只准八方向（datasource/model/operator/lineage/resource/flow/execution_log/runtime_monitor），common 只准真实内置算子空间；不创建 general、待整理或 ws_default。每资产须非空 workspace_id/category_id 且恰一分类，复合 FK 保证同空间；不伪造其他/根分类。不设计旧库转换，未知归属不推断、不作为目标资产读取。execution 按受理时冻结 workspace_id；资产不原地跨空间移动。成员 module_actions 使用严格白名单及规范数组，空集合不授权，变更与 revision 同事务。分类共享只需 active membership，CAS 修订并审计，不需独立 share 动作。源资产逻辑删除不被业
+--- line 3323
+3323: wire与存储统一schema={fields:[{field_id,name,type,nullable,default:{present,value?},desc?}],unique_key:[field_id,...]}；cells_json为field_id→JSON值，显式null只在nullable字段表示typed NULL，省略键表示missing，空串/0不转换。rename仅改name保留field_id/行引用；删除/改型必须预演并整行校验，不隐式转换。创建/整行replace/import缺字段仅default.present=true补值，否则拒绝；PATCH省略表示不改原值。decimal/date等类型按API冻结codec，不经浮点损精度。无键草稿允许unique_key=[]和全部unique_key_hash=NULL，可多行编辑但不可发布；配置/改变键
+--- line 3447
+3447: 版本历史保存完整快照，不以 diff 作为还原依据。`dfc_model_node` / `dfc_model_edge` 仅保存当前草稿；成功 build 将完整模型写入 `dfc_package.manifest_json`，按冻结的 `package_ref` 还原。快照大小、构建与读取成本按实际模型测量。
+--- line 3475
+3475: read_json TEXT,                   -- 只有 extract 有：{ds_id, table, sql?, cursor, no_data_alert?}；no_data_alert 与节点 spec 同一对象，保存时规范化，随 release/execution 冻结（§5.3.1）
+--- line 3498
+3498: `dfc_flow_edge` 是草稿连边唯一事实，端点复合 FK 保证同流程。调度读取 `dfc_flow_step_input` 只读视图，不维护第二张表或双写；索引建立在 edge 的 `(flow_id,to_step)`。发布将该事实冻结为 release 输入绑定。调度表达式唯一保存在 `dfc_schedule`，不在 `dfc_flow` 再存 cron；调度启停及下一触发点通过 schedule 修订串行。
+--- line 3514
+3514: `snapshot_json` 是 release 冻结的依据，生成即不可变（§5.6、§5.7）；老 release 的 step → package 映射写死在这里。候选行 `promoted_at IS NULL`，即使存在 release 或 status=running 也不能被触发；须同时验证当前 flow.release、promoted_at 和同身份 completed publication operation。
+--- line 3555
+3555: FILE通过接口契约§9.2.1受控上传，服务端生成input_id；客户端不指定服务器路径。read冻结input_id、全文件SHA-256/size、format/compression、parse_options、schema及parser_version。首发CSV/JSONL/XLSX/Parquet，gzip仅CSV/JSONL，FILE只读；OBJECT连接器不首发。上传/解析有界，存储为私有不可变版本；所有固定候选worker完成完整校验回执才发布成功，执行前复核同版本可用。
+--- line 3590
+3590: 上述关系依赖datasource与node，相关外键目标必须存在；章节仅按主题展示关系。引用默认NO ACTION，不随数据源/节点/模型删除级联清空。草稿保存、发布/执行创建、备份冻结在同一PG事务内按input_id固定次序锁输入行、验证ready且非deleting、写入对应pin及引用；删除也锁同一行、核全部pin/活跃上传解析分发，CAS进入deleting，禁止新引用。holder采用服务端登记的实体身份，不能信客户端字符串；持有者清理与解除pin同事务，周期对账缺失引用只告警/保守补pin，不因账不全直接GC。
+--- line 3682
+3682: heartbeat_policy JSONB, -- 每次授租冻结；无租约时NULL，不随全局配置追溯改变
+--- line 3691
+3691: `rev` 供 WebSocket 逐实体比较（第 8 章 §8.19），仅同一行单调递增；每个影响读模型的 UPDATE 同事务 `rev = rev + 1`。接口面读取活跃/订阅执行及关联 step 的完整有界快照，比较 `(主键, rev)`，绝不查询 `MAX(rev)` 或把行 revision 当全局游标。索引按活跃集合与 execution 外键查询设计：
+--- line 3761
+3761: 写入事务核验execution→flow→workspace和step/attempt/epoch关系，冻结归属，不能接受worker自报的任意空间。dfc_ops_event承接平台事件及execution创建前的调度事件，后者必须绑定空间和flow；消息不能作为归属依据。日志每行带trace_id；无HTTP入口的调度intent生成trace，重试保留原trace并加attempt，rerun新execution记录parent_trace_id。两表均只保存有界安全文案，按retention_exec_log_days同口径清理；事件不替代审计/恢复账，删除受活动、unknown与引用保护。导入执行日志须按可信execution外键核验workspace/flow；无法唯一确认的记录不进入普通业务查询，保留在受限运维归档供审阅，不猜测作用域。
+--- line 3768
+3768: scope_hash TEXT NOT NULL,          -- 冻结源/业务范围及水位策略的规范哈希
+--- line 3776
+3776: `dfc_task_watermark`保存业务水位。scope_hash按源身份、稳定业务范围和水位策略作类型规范化，不使用每次execution区间哈希造成次次新键。写入须由可信已完成正常业务范围证明workspace/flow/step/scope；不得把execution/page/file恢复游标当作业务水位，无法证明的输入隔离待核。更新事务核成功execution所属空间/流程/step及冻结scope一致，以旧cursor规范边界作CAS谓词单调推进；失败、部分输出、补数或未知均不推进。源恢复仍只认dfc_source_*及消费/副作用账。
+--- line 3781
+3781: CREATE TABLE dfc_source_plan (
+--- line 3787
+3787: source_version JSONB NOT NULL,  -- 快照/强版本/一致性凭据
+3788: manifest JSONB,                -- OBJECT完整冻结清单；含对象强版本
+--- line 3797
+3797: plan_id TEXT NOT NULL REFERENCES dfc_source_plan(plan_id),
+--- line 3828
+3828: rebuild_spec JSONB,            -- 仅能力已验证的同快照等价重建可替代payload
+--- line 3850
+3850: 源计划不可原地修改；所有PREPARED/发布/checkpoint/stop/EOF写同事务核验step lease未到期、owner、epoch与partition generation。首次stop_offset/control_revision冻结；EOF本账唯一权威，最终边界/hash不可变。父进程校验payload长度/摘要与范围并提交PREPARED，重复同ID同摘要回放确认、不同摘要拒绝。PubAck确认事务锁定分片，幂等更新PUBLISHED并向前扫描连续ordinal后一次推进checkpoint；后到块不得越过空洞。子进程无PG连接，持久确认IPC见§3.6.3。PG已提交/NATS未发与NATS已发/PG未确认两个窗口均重发相同payload，允许重复，不能跳过。不得在所有边消费完成、恢复与审计保留条件满足前回收重建资料；恢复先核验实际未完成范围的准确持久 payl
+--- line 3891
+3891: 首次调用前，父进程先校验稳定输入身份、父块集合及规范输入摘要，按 §A.1.11.1 锁步骤资源控制行，已有输入仅返回原绑定，新输入原子插入 PREPARING、精确 resource_set_id、input_sha256 和 bound_at；提交并返回持久 IPC 确认后才允许计算。空资源也绑定该步骤的不可变空集；EOF 终结调用同样绑定，不能绕过。当前 owner/lease/epoch 只决定谁可推进账，不改变历史输入及版本集。PREPARING 的空输出清单、计数 0 和相应摘要只是未完成占位，不代表零输出完成；输入身份、父块集合、输入摘要或绑定集不一致均拒绝。PG 提交未知先查同主键及摘要，禁止先算后补。父进程随后校验输出 payload/schema/大小/hash 及 parent identities，再以 owner/lease/epoch 事务插入 PREPARED
+--- line 3933
+3933: 源/变换输出到edge须在同一PG事务持久化准确envelope/hash、PREPARED及按message/wire_bytes预算的reservation，再提交后publish并等broker PubAck。envelope绑定source/transform权威payload身份、parent_chunk_ids及冻结schema/codec；同chunk身份的内容不可变，跨epoch接管只CAS更新owner/lease/epoch/attempt/revision，不重新分配chunk_id。所有更新核当前执行/step owner+epoch+未到期lease及revision；PG COMMIT未知按身份查询，消息结果未知保留原envelope重发并依稳定身份去重。消息大小是wire上限，不是业务payload上限：冻结`max_payload_bytes=8388608
+--- line 3961
+3961: 每个execution持久`trace_id`；HTTP/API触发用入口trace，schedule/重放等非HTTP触发由调度intent生成，source/transform/edge/sink子工作继承同一trace。同一execution内step attempt重试沿用execution trace并另记attempt；API retry/rerun创建新execution时生成新trace并记录parent_trace_id。trigger receipt/build intent/execution/块账均冻结trace及来源，日志trace不得作为唯一恢复事实。权限变更锁保留setting行并递增permission_revision，与角色/权限/空间成员/账号状态变更同事务；WS订阅快照绑定revision，变更立即使旧订阅失效停推并重认证，≤60秒轮询只作漏通知兜底
+--- line 3963
+3963: WS 自定义 channels 与 HTTP 使用同一模块门禁和冻结 workspace_id 授权谓词：SUPER 全局管理，AUDITOR 仅 audit；其他账户必须有业务模块、当前成员及空间动作，平台 channel 仅固定安全只读且业务钻取重新授权。flow_owner 仅历史追责，不是可见性条件。归档空间可读历史及安全stop，但不允许新写/新触发。先授权过滤再计数/聚合/推送，撤权通过permission_revision使订阅失效，不得因topic绕过。topic消息只含稳定身份/计数和游标，不泄漏凭据/未授权内容。每个chunk状态消息使用完整稳定identity `(execution_id,edge_id,partition_id,chunk_id,attempt,epoch)`、revision与state，按identity+revision upsert；同re
+--- line 3977
+3977: credentials_revision BIGINT NOT NULL DEFAULT 0 CHECK(credentials_revision >= 0), -- 单调轮换修订号；操作冻结并复核
+--- line 3993
+3993: heartbeat_policy JSONB, -- 当前在线周期冻结的配置；尚未建立周期时NULL
+--- line 4004
+4004: process_sampled_at TIMESTAMPTZ, -- 仅合法当前boot/seq完整快照成功替换时推进
+--- line 4012
+4012: -- 每节点唯一的安装归属；由迁移 0043 引入。操作表另冻结 install_dir 快照以保证维护目标不漂移。
+--- line 4038
+4038: 最近有效心跳保存绝对时间，展示时计算距今时长，不持久化需要定时改写的相对时间。node 与 exec_step 的 heartbeat_policy 使用同一闭合结构 `{revision,node_period_seconds,task_period_seconds,missing_times,node_timeout_seconds,task_timeout_seconds}`；建立在线周期及授租时分别原子写入完整快照，均为可存储正整数，timeout=period×missing_times，任务周期小于节点周期。无快照不能上线或授租；已有周期及租约续心跳不替换快照，变更仅供新周期/新租约使用。
+--- line 4088
+4088: 当前 install/stop/uninstall 必须在同一受理事务冻结当前节点 `credentials_revision` 到操作行，目标 DDL 对这三类操作要求非空；drain/resume 不使用远程凭据，允许基线为 NULL。执行器连接目标前若该基线缺失或与当前修订不符，服务层 fail closed 并拒绝执行，不得把 NULL 当作跳过复核或零基线。实际历史证据不改写、不导入当前目标、不归一或补 0，不为旧无基线操作保留目标结构例外；需要新操作时按当前合同重新受理，不修改旧操作事实。
+--- line 4094
+4094: credential_revision BIGINT CHECK(credential_revision IS NULL OR credential_revision >= 0), -- install/stop/uninstall受理时冻结；drain/resume允许NULL
+--- line 4103
+4103: install_dir TEXT, -- install 时由 dfc_node 登记归属解析出的目标目录快照；不是维护操作请求字段；stop/uninstall 使用首次安装归属
+--- line 4105
+4105: install_policy_sha256 TEXT, -- install 冻结目录策略摘要，执行前复核
+--- line 4198
+4198: copy_from TEXT, -- 创建时的来源键快照；不是外键或权限继承
+--- line 4279
+4279: snapshot_json JSONB NOT NULL,          -- 请求接受时冻结的完整草稿及依赖引用
+--- line 4335
+4335: 审计表只追加，不给 UPDATE/DELETE 权限（配合 §A.7 的按天归档）；`result` 落库是码，中文在展示层映射。操作者名称与角色保留当时快照；目标类别、身份、空间、请求追踪及变更前后修订用于查询与关联，不依赖当前对象仍存在。通常变更摘要仅记录登记的非秘密差异，联系方式按字段脱敏；密码、令牌、密文、DSN、原始请求与任意配置正文不得写入。交互终端是明确例外：UI 事先警告输入可能包含秘密；每个原始输入帧完整写入追加审计并持久确认后才转发，不截断、脱敏或合并，且不写常规日志。终端输出和上传文件内容不得持久化；上传审计仅记操作者、节点、相对路径、字节数、SHA-256、结果及 upload_id。失败事件只保留安全原因与请求追踪，不伪造成功修订。
+--- line 4403
+4403: -- source.no_data 的 resource_id 是冻结画布逻辑源节点 ID；step_id 可关联实际展开步骤，node_id 是执行宿主，均不代替资源聚合身份。
+--- line 4412
+4412: 首发业务payload硬上限8MiB，block_bytes_mb不得超过8；服务层另核冻结wire上限与实际NATS server/stream限制，不能以默认max_payload推断含headers消息可用。permission_revision是系统保留键，不计入25个可配置业务键。六个PG保留键中任一键缺失或非法时，GET /settings返回409 setting.config_not_ready及trace_id，不以默认投影冒充有效200配置，也不静默写回默认值；设置初始化按 §10.6.2 与 §10.8 的完整 25 键登记表补齐缺失键，包括八个新增运行参数，不覆盖已存在的合法值；类型、范围或交叉约束非法须受控修正后恢复。清理器遇任一对应键缺失、非法或未验证时保持对应清理禁用并告警，不把None/0当立即删除期限。
+--- line 4429
+4429: refresh_schedule JSONB NOT NULL DEFAULT '{"enabled":false}'::jsonb, -- 启用时冻结cron/Asia-Shanghai/coalesce_latest/skip
+--- line 4448
+4448: codec_version TEXT NOT NULL,      -- 精确编码版本；索引规格冻结在模型包
+4449: source_snapshot JSONB NOT NULL,   -- 发布/刷新冻结的源修订、结构/键/codec及FILE引用；manual为人工草稿来源
+--- line 4462
+4462: source_snapshot JSONB NOT NULL, -- 完整冻结来源/数据源配置修订/结构/键/codec/权限及凭据引用，不存秘密
+--- line 4484
+4484: 刷新与配置修改均锁资源记录；受理时冻结完整来源并保护 FILE 引用，活动刷新期间拒绝改源或计划。当前源修订的计划游标只在受控写事务推进：处理游标之后的到期时点，停机遗漏合并为最新一次；将该时点唯一 pending 回执或活动冲突时的终态 skipped 回执，与已处理上界原子提交。skipped 不认领、不读取、不生成版本，重启不补跑它或已合并的更早时点。新源/计划修订以提交时刻初始化游标，不追补生效前时点；GET 不推进，提交未知按稳定触发身份查账。手动幂等与计划唯一触发均先落回执；同资源仅一个活动刷新。认领按回执修订和尝试条件更新，完成按资源→刷新记录锁序校验归属与源修订，再原子提交版本、当前指向、检查时间及成功回执。内容、结构与编码均未变时复用当前版本，只更新检查时间和成功回执；失败保留旧版本与引用。中断须先确认旧尝试停止或隔离才能重领，不能超时后并发重读或重复发布。回执、版本来源
+--- line 4524
+4524: 目标初始化结构要求 Python 扩展每个版本同事务显式持久化输入声明、输出声明及规范摘要；三者均必填，不设置 schema DEFAULT。已有不可变版本三者不可覆盖。显式且通过结构校验的 `{"fields":[]}` 是合法空字段声明，不等于未声明；缺失或不匹配的 IO 摘要不得绑定试算、发布、构建或新执行，不能用当前模型、报告或最新版本猜补。参数表单与 IO 声明分别校验，成功试算只引用该版本声明摘要。io_schema_sha256 的唯一输入对象为 `{"schema_version":1,"input_spec":I,"output_spec":O}`，I/O 是按当前 API 校验及已声明缺省规范化后的完整字段声明，保留字段/选项数组顺序及缺省与显式 null 的区别；含 control/options 等有效声明，不含代码、试算结果或数据库列名。按 RFC8785 JCS
+--- line 4537
+4537: build冻结依赖即同事务建pin，发布原子转移release pin，execution/backup同样建pin。GC锁version后复核current、最近N、所有pin；无引用才删。build节点回执必须同attempt/candidate/manifest齐全才发布。源恢复FK默认NO ACTION，不级联删除。
+--- line 4562
+4562: 统一资产头保存归属、分类、来源和目录修订，不再另建 DCG 目录头/版本别名头。typed 版本表保存精确实现及签名；源注册表快照摘要、实现摘要和环境摘要进入构建包，不运行时按最新名称解析。登记或替换在资产头锁内检查 engine、同版本唯一、已发布内容不可变及发布测试一致性。一个 registry 快照中 canonical callable 只映射一个精确版本；自定义替换创建新的 registry 快照和版本，不能覆写旧映射。源删除仅逻辑 tombstone，不级联版本和报告；受理构建/执行的材料在 pin 安全释放前保留。
+--- line 4566
+4566: 1. 数据库代码为权威；排查副本仅落服务端不透明身份目录，禁止按用户算子名称拼路径。运行期不读管理目录，固定版本模块、适配函数及依赖已冻结进包（附录 E.4）。
+--- line 4574
+4574: 2. 发布 manifest 引用精确的 `resource_id → version_id`，指纹纳入各版本的 `sha256`；发布原件及初始集始终冻结。运行默认使用原集，只有 §3.2.5 的显式执行级覆盖可改变后续新输入绑定，不改发布原件或历史输入。
+--- line 4622
+4622: -- 请求受理时冻结的完整候选 node_id 清单，不从已收到的回执反推；节点身份唯一
+--- line 4664
+4664: -- command_payload 仅保存冻结指令/内部材料身份，不保存临时 bearer、凭据或本机路径。
+--- line 4675
+4675: - `members` 按绑定位置排序并规范编码；服务层同事务核其完整性、位置唯一、资源与版本对应及目标授权（跨空间精确资源引用直接绑定 execution 冻结 flow workspace；既有引用不重验当前源成员/共享）、结构与键合同及模型包索引规格。空数组只用于无资源步骤。版本集内容及摘要不可 UPDATE；控制行的初始集不可改，当前集仅经下述事务推进。所有步骤在首次授租前创建初始控制行，不用运行时“当前版本”补齐。
+4676: - `dfc_resource_version.schema_contract` 冻结字段身份、运行列名、列序、类型精度、空值规则、键及规范行序；`schema_sha256` 唯一按 §6.3.3 的 dfc-row-schema-v1 对象 S 经 JCS UTF-8 散列，非整个 schema_contract JSONB 文本；字段/键顺序等运行结构纳入 S，来源及索引等独立合同另按既定摘要绑定，`codec_version` 固定编码。索引完整规格由对应不可变模型包冻结，并纳入 resource-set 清单摘要；只有当前目标节点准备完实际使用索引才可记录 ready。完整快照（含键、顺序）必须先完成全量验证，再创建可引用版本；结构变化只能通过模型/发布新版本，不属于热更新。
+--- line 4678
+4678: - 请求创建后为 accepted；后台准备开始后置 preparing。候选与全部实际索引准备完成后，控制事务按相同 execution→scope 固定锁序，复核执行仍运行、步骤仍允许更新、全部冻结候选的当前回执及所有 expected_scope_revision，再一次提交全部 active_resource_set_id、scope revision 与请求/逐步 ready 状态。缺回执或任一冲突都不推进，任一候选失败则请求 failed、所有步骤记录失败，不改任何旧 active。COMMIT 未知只按请求查询，不再次创建或猜测回退。准备回执沿用现有 task-event 持久 IPC，但使用候选独立准备授权而非运行 task lease：后台在短事务创建 preparation/outbox，提交后经既有受认证定向控制通道重投完整冻结指令，worker 按 preparat
+4679: - 准备回执补充合同：内部路径 `{task}` 规范为 step_id，body.execution_id 与 step_id 必填且匹配冻结任务；旧 execution_id 路径即使无歧义也拒绝，不归一、猜测或回退，不能放宽主体或准备授权；本事件的授权分支以[接口契约](接口契约.md) §9.10.3 为准，不要求独占运行租约。verified=true 是 worker 对安装后只读材料及冻结实际索引的自校验证明，控制面核完整绑定与规范摘要，不声称远程逐字节独立复核。material.size 按冻结绑定成员逐项累加 version.size_bytes（重复资源按重复成员计），不包括 headers/index/mmap 物理长度；物理结构另验。材料摘要纳入复合索引摘要，沿用原 202 幂等响应，不新增 material_sha256 回显。async 调用同步 urllib 
+--- line 4681
+4681: - 阶段预留释放必须锁 node→冻结 stage 全部 step→reservation，核 generation；仅所有冻结成员已终态或受控撤销、无有效 owner/lease、运行子进程、unknown 效果及保护占用时 CAS 释放整 stage。空 pointers、全部 prepare 返回失败、批次 limit、竞争或缺成员行都不是释放证据；失败须先持久终态，再由下轮完整对账释放，不先释放后补状态。资源 SQL refresh 由服务主机独立 read→pack→publish，不属于 execution stage，不占 dfc_stage_node_reservation；普通执行 SQL source 仍占 stage。每资源每刷新使用一种受支持的一致快照，不承诺跨资源同快照；失败保留旧 ready 版本与失败回执，不改已有 stage 占用。
+--- line 4685
+4685: #### A.1.12 资产作用域、历史快照与发布门禁
+--- line 4747
+4747: `snapshot_json.schema_version=1`必须等于行schema_version=1；未知版本拒绝读取/恢复，禁止按当前草稿补字段。schema是以asset_kind判别的联合：公共必填键为`{schema_version:1,workspace_id:string,asset_kind:'model'|'flow',asset_id:string,version:string,source_draft_revision:integer,header:{name:string,desc:string},settings_snapshot:object,layout:object,nodes:array,edges:array,dependencies:array,fingerprints:object}`；header.name为冻结时非空资产名称，header.d
+--- line 4751
+4751: Flow 分支：nodes 为 `[{step_id:string,name:string,kind:'extract'|'transform'|'load',model:{id:string,version:string,snapshot_id:string,content_hash:string,package_id:string,package_ref:string,manifest_sha256:string}|null,inputs:array,sink:object|null}]`；transform 必须绑定 model，其他 kind 的 model 为 null；load 必须绑定下述 sink，其他 kind 的 sink 为 null。画布 edges 可表达 stream/table 连线，但执行发布物的流式 edges 只收录 stream，并与 inputs 中
+--- line 4753
+4753: Execution创建必须复制并持久引用已验证release/snapshot_id/content_hash及全部输入/step/sink解析后的冻结值和凭据版本引用；重试/恢复只读该execution副本，不回源当前draft、current datasource或current credential。snapshot及执行副本均禁止保存解密凭据。
+--- line 4755
+4755: `dfc_asset_snapshot`是指定版本读取、比较与恢复的权威完整快照，含布局、nodes/edges、schema、参数、精确依赖及指纹，不含解密凭据。ID由服务端首次冻结时生成并在幂等回执内稳定；模型成功build事务写kind=build_snapshot完整冻结快照，flow/model发布候选冻结时写kind=published快照并绑定版本；两者都不是每次draft save的历史。wire history.kind即build_snapshot|published，与存储枚举一致；可编辑草稿仍由draft_revision表达。manifest仍是可执行包权威并携同内容哈希，不能用当前草稿重建历史版本；两者校验不一致阻断而非任选一份。snapshot/model_version/release/execution冻结workspace必须相等，服务层事务锁资产核验多
+--- line 4759
+4759: publication以既有请求幂等表固定请求正文、operation及回执，不新增execution公共状态。每步WHERE id+state_revision+phase CAS并递增revision，外部构建/灰度RPC在事务外；成功路径building→awaiting_grayscale→grayscale→awaiting_confirmation（require_manual_confirm=true）→ready→completed，否则grayscale→ready。拒绝明确failed并safe_error_code=approval_rejected；结果未知置unknown，冻结推进，恢复者以既有build/worker/测试/evidence hash查证后才回原安全阶段，不自动重建/重测或绕过人工批准。approval必须匹配当前快照、测试、候选环境、setti
+--- line 4855
+4855: - 按产品及版本验证快照、稳定排序、源位置、事务与恢复能力；原始 SQL 和显式 keyset 模式见 §3.6.4。审计展示不替代持久恢复账（§A.1.5.1）。
+--- line 4862
+4862: | 切块 | 按具体产品的分片、稳定顺序或游标能力冻结范围，不假定所有 NoSQL 产品无全序或无跨行事务 |
+--- line 4872
+4872: - 执行计划冻结分区集合、起止位点及起点重置策略。读取游标、预取位置、动态块范围与连续确认进度分别持久化；父进程取得 PREPARED 持久确认后才能发布。Kafka 消费组位点不替代 DFC 检查点。
+--- line 4875
+4875: - 有限批与持续订阅共用冻结计划及持久恢复账。暂停、恢复、重平衡、正常停止、强制停止与 EOF 遵循 §8.8.8；不引入事件时间窗口或迟到处理语义。不可重读恢复见[数据源块切分设计](数据源块切分设计.md)。
+--- line 4879
+4879: OBJECT 连接器后续提供，独立备份对象存储不受此首发范围限制。执行前完整生成并持久化对象清单，再按冻结对象集合与强版本分片；列举令牌不是可恢复快照。对象变化、版本不可读及条件请求失败按源一致性等级处理。
+--- line 4887
+4887: 首发 FILE 为受控上传的只读 CSV、JSONL、XLSX、Parquet；gzip 仅支持 CSV、JSONL，不支持旧 XLS。客户端不能指定服务器路径；服务端生成唯一输入身份、完整 SHA-256 和私有不可变版本。全部冻结候选 worker 完整复制并通过摘要校验后才可使用。上传协议见[接口契约](接口契约.md) §9.2.1；租约、引用保护与删除互斥见 §A.1.4.1。
+--- line 4891
+4891: | 记录边界 | 冻结文件清单、完整身份、格式索引及准确逻辑记录范围；动态块进入 PREPARED 恢复账。CSV 引用换行、XLSX 行、Parquet 行组及压缩流不能统一使用裸字节区间 |
+--- line 4894
+4894: | 抽取条件 | 文件清单与过滤配置冻结进发布读取计划；文件源不接受 SQL |
+--- line 4896
+4896: 读取时固定编码、分隔符或工作表、列序与类型。文件选集在执行计划中冻结；内容变化按[数据源块切分设计](数据源块切分设计.md)的失败合同处理。分发与读取仍受权限、网络及独立上传、解压和块预算约束，不引入资源缓存容量限制。
+--- line 4898
+4898: 读取库固定为 CSV 标准库 `csv`、JSONL 标准库 `json`、XLSX `openpyxl`、Parquet `pyarrow`，冻结依赖及解析器版本。XLSX 只读取缓存值，不执行宏或公式，必需缓存缺失时失败。四种格式依赖与 gzip 解压预算均纳入交付清单。
+--- line 4904
+4904: 本节给出 SQL 映射基线。首发 MongoDB / Redis 须提供版本化 BSON / Redis 投影映射及完整字段、元素结构，不在运行时猜型；其他类型按产品和驱动版本声明，未支持类型标记未知并拒绝所选字段。对象与文件由冻结读取器解码为行，原始字节不能冒充 `list[dict]`；类型映射及缓存绑定源版本与结构摘要（§B.1.4–5）。
+--- line 4908
+4908: 平台类型为 `int`、`float`、`decimal(p,s)`、`string(n)`、`bool`、`date`、`datetime`（§4.3.1）。保留源库原始类型串，如 `varchar(32)`、`NUMBER(18)`；展示可按当前规则计算。执行读计划与包须冻结映射规则、驱动、编解码器版本和字段结构，不随新规则改变旧执行的语义。
+--- line 4914
+4914: | 源类型 | 平台类型 | 预期驱动值，须按冻结版本实测 |
+--- line 4916
+4916: | `tinyint` / `smallint` / `mediumint` / `int` / signed `bigint` / `year` | `int`（校验 int64 范围） | 驱动整数，边界按冻结版本验证 |
+--- line 4936
+4936: 类型映射须在冻结的 MySQL 服务端、驱动及编码版本上用边界值和 NULL 逐项验证，不能仅凭类型名称推定驱动值。
+--- line 4938
+4938: `timestamp` 按 UTC 存储并受会话时区影响；`datetime` 保留墙上时间语义。连接建立后将会话时区固定为 UTC，仅前者按已知瞬时值适配；后者不得附加 UTC 或按用户时区平移。数据结构、会话时区、驱动与编解码器版本随读取计划及包冻结，按附录 C.4.3.1 编码并反适配目标类型；业务值不使用平台元数据的展示时区。
+--- line 4952
+4952: | `timestamp with time zone` / `timestamptz` | `datetime`（先归一 UTC 瞬时值，冻结编码与时区） |
+--- line 4955
+4955: timestamptz 由驱动保留瞬时值并归一 UTC，再按冻结结构与编码处理；不得按服务端本地时区直接去除时区。无时区 timestamp 保持声明的墙上时间语义；会话时区及原偏移保留策略进入读取计划，展示与元数据时区不改变数据值。
+--- line 4969
+4969: | `datetimeoffset` | `datetime`（先归一 UTC 瞬时值；偏移保留策略冻结） |
+--- line 5034
+5034: 清单冻结行数效果：字段级为 one_to_one，filter 为 filter，expand 为 one_to_many，aggregate 为 many_to_one；用户算子按附录 E 声明。DATA 输出统一按 0..N 重切，不以输入输出块数相等断言正确；无输入 DATA 时仅传播独立 EOF，不凭 EOF 制造空聚合 DATA。
+--- line 5051
+5051: 以下 64 项来自源码白名单：55 项 A 类行内函数、6 项 B 类高阶函数、4 项 C 类非确定函数，`$sort` 在 A/B 中重叠一次。裸名别名不另计。下表语义证据来自2.3.0/2.3.1外部制品源码核对；2.4.0为待验证集成候选，policy/runtime摘要相同不足以证明生成器、五份产物及全部运行行为等价。须按冻结制品逐项验证后登记新目录版本，不能批量改写表中历史行为证据或将候选标成已集成。
+--- line 5053
+5053: **目录与环境摘要合同**：新登记使用 `dfc-dcg-manifest-v1`，`H(x)=SHA256(RFC8785(x)的UTF-8字节)`，输出小写64位十六进制；拒绝重复JSON键、非有限数及不完整清单，不自行规范化源码行尾/Unicode或使用repr。清单随不可变目录版本存档并可独立复算，不仅存摘要常量。清单生产由 DCG 制品导出流程负责：从该冻结制品的真实注册表/别名表、规范声明及代码文件生成 functions/aliases，DFC 接入构建器补入实际 environment/compiler 并验证后归档；不得从名称/版本常量猜测签名或语义，不得以当前宿主环境替代实际构建环境。导出端缺少机器可读声明时，应先补齐制品导出数据及逐项映射验证，不能以手填摘要或默认合同放行；这属于接入实施前置条件，不另设旧目录兼容来源。
+--- line 5056
+5056: - `environment_sha256=H({schema_version:1,registry_sha256,environment,compiler})`。environment直接使用正文环境hash的完整冻结清单，含精确DCG制品原字节摘要、完整Python/依赖锁/OS架构及实际后端；compiler为 `{generator_version,codegen_files,mode,inline_all,options}`，codegen_files同上述路径/原字节摘要规则，包含实际生成器及传递辅助代码；mode是实际release/debug形态，inline_all为实际布尔值，options是该生成器版本完整登记且已展开缺省的其余有效选项（无则空对象），拒绝未知选项。不得把未观测环境填成unknown再当可发布指纹；release与inline_all独立记录，不凭其中
+5057: - 新候选缺省目标为release、inline_all=false，但必须由实际生成器确认支持并冻结；改为true须重建/测试/灰度，不改旧包。registry摘要是目录来源/兼容核验，不增加第三个发布hash门禁；发布仍仅内容hash及完整环境hash，目录清单作为冻结依赖纳入内容清单。不能把播种目录上的environment_sha256当实际执行环境证明。
+5058: - 旧字面量不追认符合v1，不回填重算历史行、不以新版本号覆盖旧身份；旧包按原冻结证据解释。缺可复算清单的目录版本不能用于新的候选集成发布；生成新不可变版本并保留旧执行pins。当前DFC自有Python编译链与DCG目录播种不等于DCG完整调用链集成；摘要重算及2.4.0兼容验证仍待实施，不以文档合同代替运行证据。
+--- line 5254
+5254: DFC 首发高阶函数语法固定为 `function($v){expr}` 或 `function($v,$i){expr}`，参数仅从 `$v/$i/$a/$b` 中选取 1–2 个不重复名称，词法绑定仅在回调内有效；最多嵌套 8 层，不接受声明语句、递归、动态调用目标或调用结果字段访问。表达式相等只用 `==`，不接受单 `=`。`$map/$sort` 接受字符串时按 Unicode 字符序列处理，不按 UTF-8 字节；`$each/$sift` 第二参数为成员键（由形参位置绑定，名称 `$i` 不意味着总为整数）；`$map/$filter/$sort` 的既有容器转换为对象取键、字符串取字符、其他 iterable 取项、非 iterable 标量单元素提升；`$each` 仅对象/list/tuple，`$sift` 仅对象，键始终由第二形参位置绑定。`$reduce` 非数组
+--- line 5266
+5266: | 怎么追溯 | 每段内联代码计算 SHA-256 并随产物清单冻结（§4.6）；接口编码见[接口契约](接口契约.md) §9.3.1 |
+--- line 5275
+5275: 配置需声明关联形态、目标列、左行键表达式、右表绑定、已建索引的右键、取值策略及结果类型。左键必须为路径或已声明列；右表必须解析为包内精确冻结 resource 版本，或声明为虚拟表的中间结构（§4.5），不得运行时直读可变数据源表。可指定所取右列，省略则编译为取整行：单行策略返回内部对象，全匹配策略返回列表；对外端口仍须显式展平为平台标量结构。
+--- line 5288
+5288: | `first` | 按冻结稳定全序取首行 | 取列 None，取整行 UNDEF | 列值或整行浅拷贝 | 首行；multi_hit 为 DFC 补充指标，不假定 DCG 自动计数 |
+--- line 5291
+5291: `one` 是默认策略，要求冻结右表的关联键唯一；`first` 必须另有稳定全序，不能替代唯一性校验。
+--- line 5293
+5293: `one` 的重复键检查扫描完整右表索引（DCG 2.3.0 `Index._build`），不能由编译结构或左行命中检查替代。DFC 先验证、加载冻结资源，prepare 全部索引成功后才允许首个输入；构建及执行前均检查同版本完整右表，样例灰度不能替代。0 命中合法；要求必命中时另设纯校验规则。冻结制品须验证重复键拒绝行为。
+--- line 5295
+5295: `first` 必须冻结右表稳定全序（含唯一排序兜底键）、快照版本及索引遍历规则；无此顺序拒绝发布。恢复使用同一完整版本与顺序，多行命中计入 multi_hit。
+--- line 5301
+5301: | 右表不存在 | 自检报错；必须在冻结资源绑定或已声明虚拟结构中精确解析，不回退数据源当前表 |
+--- line 5308
+5308: DCG 2.3.0 的 run 会逐次将原始表包装为新 Table，不保证跨块复用。DFC 在每个 step 子进程内按冻结资源版本为每表构造一个 Table，将该映射与模型全部 specs 一次交给 prepare；同表多规格共用实例，避免 `prepare(specs,raw_tables)` 反复包装并覆盖同名绑定。每块 run 传入这些 Table；bind 只检查已有 Table 和索引。换版本、子进程退出或恢复时重建，不跨版本共享可变索引，不宣称跨进程共享 Python Table 或没有额外私有内存。
+--- line 5314
+5314: DCG 2.3.0 按查找形态区分未命中；以下语义须纳入冻结制品的运行验证。
+--- line 5319
+5319: | 取整行 one/first（上游扩展形态） | UNDEF | 语义上可用整行存在标志；DFC 当前表达式不开放第4—6参数，画布仅在冻结执行器确实支持该形态时编译，否则拒绝 build |
+--- line 5325
+5325: 表达式自检先严格要求 `$lookup` 恰为3参；第4—6参一律拒绝，不因为此处列出上游语义就放行。画布策略是独立配置能力，须按冻结执行器能力矩阵编译 one/first/all、取整行及命中标志；缺少可用能力则明确拒绝 build，不退化为可空列 !=null 或 exists(all)。只有冻结合同明确给出整行 one/first 的 UNDEF 结果时才允许其 exists；不能泛化为任意列值 exists。另须校验整行 object/list 内部结构；上游可能对右表缺列返回 None，因此 DFC 装载冻结资源时须校验所有行的字段、类型及 nullable，缺列明确拒绝，不混作未命中。
+--- line 5340
+5340: | 普通 where 写 `$r.xxx` | build 期拒绝：此处只有左行作用域；DCG 第 7 参关联谓词另有右行作用域，但 DFC 首发全部入口拒绝该能力。先准备冻结右表或在后续层过滤 |
+--- line 5370
+5370: | 展开后行数爆炸 | 分配完整结果前按冻结放大上限与内存预算拒绝；可由有界适配器分批产生，再按 §8.2.1 重切。仅事后按 8 MiB 重切不能防止 OOM |
+--- line 5372
+5372: expand 的放大上限、适配器策略及输入输出工作集须受冻结运行期边界限制，不折算节点并发配额；不能证明有界时拒绝配置，不先物化 500 万行再补救。
+--- line 5380
+5380: DCG 内部聚合输出为对象；DFC 出口适配器将结果字典包装为单行列表，按冻结出口结构校验。运输层始终使用行字典列表，不把列式字典冒充行载荷。
+--- line 5400
+5400: 例如订单编号直接映射时，清洗顺序为：去除首尾空白 → 校验非空 → 显式转为字符串；最后一步若转换失败则整步失败。链上的顺序与失败策略必须随模型冻结。
+--- line 5416
+5416: 3. `clean` 不构成依赖：清洗链是字段私有、顺序冻结的目标语义，不产生额外字段、不进依赖图、不能被别的字段引用中间结果。字段 clean 的持久化与编译执行尚属实现缺口；在实现闭合前不得声称已内联执行。这是它“不是算子”的技术判据。
+--- line 5424
+5424: 编译器在字段求值外层调用冻结的纯校验函数`require()`，传入当前值及用于报错的中文业务名称；不在正文展开配置属性或行字典键。值为空时`run()`抛出`ValueError`，错误说明指出非空校验失败的业务列。
+--- line 5428
+5428: `py{}` 仅允许 `let NAME = EXPR;` 与 `return EXPR`，不接受 `if ...: raise`。DCG 公开 Registry 扩展要求构建、生成与表达式编译使用同一注册表，函数须为模块级可导入函数并启用严格限定名称；不接受 lambda、闭包或局部函数，也不自动内联用户源码。DFC 冻结纯校验函数及其环境，用户算子封装按附录 E 执行。
+--- line 5446
+5446: 例如按来源依次匹配订单库、客户库，分别取各自的金额和客户编号，最后兜底分支将这两列显式置空。分支顺序及映射随模型冻结；具体配置编码见[接口契约](接口契约.md)§9.3.1。
+--- line 5450
+5450: 按 §4.9 每分支生成独立产物并冻结分派计划；逐行按声明顺序首命中，最后分支兜底。先选择分支再计算该分支映射，命中行数仅作事后统计：
+--- line 5493
+5493: 算子入出参声明复用本表的 canonical 类型，不接受语言私有类型名或将DCG底层端口类型当API别名；有完整元素/成员结构的list/object仅作受控内部结构，约束和固定codec须随版本冻结。Python/Rust能表达不代表DFC已支持，更不新增Rust执行引擎。新建算子入出参初始0行，请求显式fields:[]；空声明允许保存，test/publish/build依form、签名和调用校验，不预填示例或一律拒空。画布入参 control=input/select/iselect，省略按冻结规范化规则为input；input允许上游param_bindings或固定param_values二选一，select/iselect只允许固定值，select必须属于冻结静态options，iselect允许类型合法的自填值。输出不含控件，结构类型不做下拉。选项预算、规范值去重、类型/
+--- line 5507
+5507: DCG 的 `TYPES` 里没有 decimal。平台不把它降成 `float64`，而是映射成 `str`；唯一值 codec 为 `dfc-decimal-v1`，源驱动值经十进制精确解析，不经二进制浮点、当前 Decimal context 的舍入或精度截断。p/s 必须先冻结，p>0、0≤s≤p。用精确整数系数 q 表示 `value=q×10^(-s)`；不能得到整数 q（非零小数超出 scale）、或 `abs(q)≥10^p` 时拒绝，不推进检查点。源值多余的小数尾零可精确去掉，不将其当成需舍入的脏值；NaN/Infinity 拒绝。
+--- line 5517
+5517: | 搬运、数值等值比较、lookup 键 | 冻结 p/s 并统一规范字符串后比较，或显式 Decimal 比较；原始 `1.0` 与 `1.00` 字符串不同却数值相等，不能混用 |
+--- line 5523
+5523: 冻结结构及读取计划携带编码版本 `dfc-temporal-v1` 与逐列时间语义，纳入结构及计划摘要。日期使用合法公历 `YYYY-MM-DD`；日期时间固定 6 位微秒：无时区墙时为 `YYYY-MM-DDTHH:mm:ss.ffffff`，不转换时区；瞬时值为 UTC `YYYY-MM-DDTHH:mm:ss.ffffffZ`。驱动带时区值仅进入瞬时语义，无时区值仅进入墙时语义，不按服务器时区猜补。原始偏移须由独立业务列及来源声明保留，不声称 UTC 字符串保留原偏移。
+--- line 5525
+5525: Connector 严格解析、校验及规范化后才将数据送入 MessagePack 块编码 / DCG str 端口（§6.3.3）；direct/lookup/const/UDF 输出与重放校验相同编码。写回前按冻结目标列类型反适配为驱动 date、naive datetime 或 aware UTC datetime；目标不支持范围、时区或微秒精度时拒绝，不截断。date→datetime 须显式声明 naive 午夜，或指定时区及 DST 歧义处理，不能由兼容矩阵暗补时区。空值按 nullable 处理；坏日期、闰秒、非法 offset 失败且不推进位点，预览 ISO 文本使用相同编码。验收覆盖微秒、负 offset、UTC 换日、naive 夏令时墙时、null 与目标精度不足，留存源→规范值→目标反适配闭环证据。
+--- line 5539
+5539: 矩阵仅表示显式转换后可校验的兼容目标。direct 仅允许同表示类型及约束兼容；表示改变（包括 int→float/string、date→datetime）须显式使用 to_type/expr。可能丢精度的转换另须冻结精度及截断策略，运行超界失败，不由绿色格触发隐式转换。
+--- line 5589
+5589: | `write_chunks` | SQL 按冻结模式、映射、匹配键与更新列执行 UPSERT；其他类别按 §3.7 声明能力，不改客户结构。返回已确认成功的输入记录数、失败或未知状态及耗时，驱动受影响行数单列 |
+--- line 5600
+5600: 业务载荷为行字典列表，按冻结结构的列顺序校验和编码。块及源计划身份、分区、逻辑序位、尝试和租约代际、准确范围、结构与编码版本、摘要与长度、数据或结束标记属于内部信封及持久账，不混入业务行。完整合同见 §3.6.3 和[数据源块切分设计](数据源块切分设计.md)。
+--- line 5610
+5610: | 恢复 | 冻结计划、准确记录范围和 PREPARED 资料共同确定逻辑块；不得从任意块号猜边界或更换内容后复用身份 |
+--- line 5614
+5614: SQL 固定快照与键语义，NoSQL 声明游标及一致性，MQ 固定分区与位点，OBJECT 冻结清单和对象版本，FILE 使用格式索引与完整内容身份。各类均参与恢复对账；不能等价重建时使用持久恢复载荷，资料失效则明确失败。头尾采样摘要不能单独证明文件未改变。
+--- line 5620
+5620: 3. 描述并冻结结构；不可映射的类型显式拒绝，不静默转字符串。
+--- line 5622
+5622: 5. 按冻结计划读取，取得 PREPARED 持久确认后才能发布；重发保持逻辑块内容与摘要，核对连续位点和 DATA/EOF。恢复资料失效按声明的一致性等级失败。
+--- line 5637
+5637: 业务分类是空间内自建、单层、不可按同名跨空间合并的实体，category_id 是唯一关联身份；每资产恰一分类，删除非空分类须同事务显式迁移全部资产至本空间已有分类，否则拒绝，不造根/其他桶。分类名称、移动与共享不产生实现版本，不改变既有 asset+exact version+target workspace 引用。JSON 解析器按扩展函数创建。实现、结构或语义变更必须新不可变版本，已发布内容及冻结调用不被改写；Python input_spec/output_spec 随版本冻结，DCG 使用 typed 签名与语义规格。
+--- line 5676
+5676: 2. **块大小契约照旧。** 输出满足 I2：`≤ 100000` 行、`≤ 8 MiB`。batch 超限时按原顺序连续重切，行数效果须允许；expand 由用户分块，平台逐输出复验。自检通过不保证任意运行输入，运行超限按 fail_step 处理；返回前工作集遵守冻结运行期边界，不折算节点并发配额。
+--- line 5698
+5698: | 2 | 样例试算 | 请求必须明确算子版本、非空有界样例行、输入与输出结构及参数；`value` 另须预期标量结构和目标列。按冻结结构跑样例，不从不存在的模型层猜列；输出列和类型严格符合声明的标量或内部列表、对象结构；`batch`、`expand` 每个输出块满足 I2（≤ 100000 行、≤ 8 MiB）。模型真实上下文仍须独立编译自检和运行边界验证 |
+--- line 5701
+5701: 每次算子试算由服务端生成测试身份，向对应版本追加不可变报告，保存算子身份与版本、代码摘要、参数与函数形态及行数效果摘要、输入与输出及预期标量结构、目标列、规范样例摘要、预算与环境指纹、三关结果、创建者和时间。并发追加时锁版本行，防止覆盖；后续试算不能覆写历史报告。被发布或构建引用的报告与版本同寿命并受引用保护。发布必须明确版本、测试身份及幂等键；锁版本后验证报告属于同一算子同一版本、三关成功，且当前代码、参数、函数形态、行数效果、结构、样例摘要和环境全部一致，否则返回 409 及测试已过期或不可发布错误。成功时同事务冻结发布所用报告、代码摘要及状态，未知提交按幂等键查询。样例成功不替代模型上下文编译与运行验证。请求及响应编码见[接口契约](接口契约.md)§9.3.1。
+--- line 5703
+5703: API 不 import 用户模块。试算、编译注册与执行使用低权限隔离子进程：环境白名单、关闭继承 FD、独立临时目录、只读代码、无网络及 CPU、内存、进程数限额。交互试算硬超时 5 秒；编译与运行分别冻结有界预算和截止时间。子进程不继承控制密钥或 PG 凭据；隔离不可用时禁用操作，不降级为 API 内执行。
+--- line 5709
+5709: `value` 通过字段表达式桥接；`apply` 使用返回 dict 或 None 的行适配器；`batch`、`expand` 由冻结块循环调用。若采用内联转换，须由 DFC 实现并验证，不能假定 DCG 自动完成。模块、函数映射、适配代码和依赖全部纳入包内容哈希及清单，完成候选节点分发后才能使用。运行期不读取可变的 `data/operators` 目录；用户代码及适配模块不得从包外加载，依赖须匹配冻结环境。
+--- line 5711
+5711: 发布核对注册代码与包内冻结代码摘要（§4.13）；不一致即拒绝，不静默重编。
+--- line 5717
+5717: | 运行时实现 | 冻结平台版本中的 `dfc/runtime/operators/`；属于建模执行能力，不计入函数目录 | 冻结包内模块与适配函数（§E.4） |
+5718: | 编译落点 | 附录 C | 逐行表达式或冻结块循环调用 |
+5719: | 参数结构 | 随节点配置冻结，不是函数注册 | 同版本的 `operator.json`，作为参数与校验的共同来源 |
+--- line 5727
+5727: 平台节点能力随冻结平台版本管理，不是函数资产。DCG 与 Python 算子的替换均由有对应空间动作的成员或 SUPER 创建新不可变版本；停用不替换已有包及冻结调用。下线禁止新增该版本引用，已建立引用仍解析原精确版本，不因分类共享关闭或移动而撤销。
+--- line 5729
+5729: 源资产逻辑删除允许已有业务引用存在，显示影响提示但不能以引用数阻挡；删除后新 build/publish/execute 解析既有引用须明确报告源资产已删除/引用失效，不能替换版本或临时按最新函数名解析。已经受理的冻结执行继续使用固定材料，独立执行/恢复/备份 pin、安全隔离与 D-05 门禁在物理清理前复核，不因逻辑删除级联版本、报告或材料。分类共享不是后续操作的重复准入条件。
+--- line 5744
+5744: 同版本注册信息统一参数结构、输入输出、服务端校验、编译映射与行数契约。发布冻结代码、结构、上游字段绑定和包内适配实现；说明文档与版本同步。模型构建及发布校验不能修改已发布算子或绕过运行边界。
+===== docs/design\未决项.md (18 hits)
+--- line 3
+3: > **唯一当前合同**：本设计仅定义当前全新格式；旧 API、字段、枚举和结构不注册、不归一、不补默认、不兼容读取或双读。旧输入按当前路由/字段合同拒绝，不提供弃用窗口或迁移命令；正常业务默认仅在当前合同明确允许时生效。不可变历史版本、发布冻结、执行恢复、审计、资源版本及 OS/驱动适配仍受各自安全合同保护，不授权重建数据库、转换或删除历史数据。
+--- line 18
+18: | D-01 | 弱一致/整次重跑逐源显式批准并冻 ReadPlan、披露重复遗漏；无跨源全局快照/自动降级；测试 §4 |
+19: | D-02 | 条件 at-least-once 依赖冻结输入/可校验重建、PG 账及明确 sink 能力。SQL 预建非 NULL 唯一 match_keys UPSERT、插入缺键、仅改指定非键，missing≠NULL；无自动 DDL/REPLACE/统一 exactly-once；K-06 |
+--- line 27
+27: | D-10 | 先核实际未完成范围及准确持久 payload；仅必要范围无 payload 且原版本/等价快照不可重建，或权威身份账不足时失败。新 execution 重跑须批准并记变化/重复风险；K-04/K-05 |
+--- line 36
+36: 新 source/transform/edge 不生产 ZERO 块，新 source/edge 写入拒绝 ZERO；ZERO 仅指稳定输入在 PG 的 COMPLETE 空 manifest/count=0/规范摘要及冻结 resource_set 绑定，不 publish、不占 DATA/output_index 或输出预算。EOF 有独立控制身份，真实 edge ordinal/message/wire 仍计预算。历史原始记录与证据保持原状，不转换、归一回写、回填或双读旧账；不符合当前结构者隔离，身份、清单、fence 或效果证据不足时阻恢复、不重编号、不伪 ACK、不释放占用。详见分块设计 §2.1 与架构 A.1.5；生产接线与验收 UNRUN。
+--- line 42
+42: | 业务空间/业务分类/引用 | 空间 direction 为八业务方向（datasource/model/operator/lineage/resource/flow/execution_log/runtime_monitor），其中 lineage/execution_log/runtime_monitor 仅派生视图入口，不新增资产归属；module_type=business/common，common为真实ws_operator_builtin，初始仅SUPER成员，可添加账户成员及动作，无永久builtin锁或默认公开。取消general/待整理/default fallback；历史未知归属仅隔离保全，不推断归属或删除。业务分类为每空间自定义单层category_id/categories，每资产恰一类，不保留folder双模型或全球固定六分类。成员可改分类共享，无额外批准/
+--- line 46
+46: | 算子/图 | DFC 当前实际编译为自有 Python 实现；DCG 2.4.0 为待验证集成候选，2.3.x 源码核对仅作外部参考证据，不作为当前实现门禁。图能力配置、DCG 函数身份/实现版本与用户 Python 扩展分开冻结；能力不进入算子目录计数。DCG64个源函数纳入common空间builtin并映射有意义业务分类，裸别名和图能力不混入计数。builtin与用户扩展均按模块/空间账户动作校验，SUPER全局管理；实现替换须新不可变版本、旧调用不改写。显式 IO 声明及 hash 是新写门禁，历史缺失不能用默认空结构伪补；下游校验可达上游字段/类型/结构，发布冻结。四形态/基数、隔离试算绑定报告、单 SELECT 保留，无通用 Python/Shell DAG | C-DCG-CANDIDATE（后续候选验证）、C-DCG-PACK、C-OP-TEST、W-OP-VERSIO
+--- line 48
+48: | 水位/初始化 | 业务水位非源恢复账；EXACT25=现17+8，设置行保合法/补缺失/非法整组拒绝。目标每次启动核冻结manifest、缺DFC表受控补建；结构不符仅显式dev/test专属schema且归属/无外部依赖/未知对象全证明才重建，生产及未声明环境拒绝不删。单PG初始化锁、其他角色等待只读复核；无历史结构/数据迁移、回填、双读或页面清库API。现有base/delta SQL、manifest checksum登记、PG初始化锁及安装入口为局部实现；实际对象结构/归属核验、受控补缺、安全重建与生产门禁仍待实现，不宣称完整目标初始化器已交付 | C-WATERMARK-SUMMARY、C-SETTINGS-INITIALIZATION、W-SETTINGS-CATALOG |
+49: | 外部交付 | 冻结目标，输入/affected rows/unknown 分计，授权有界预览，无通用结果库/任意 SQL 导出 | W-DELIVERY |
+--- line 52
+52: | 观测/告警 | 仅实时流量/积压/耗时/质量/采样时间，断线取新快照并接收在线增量，不重放历史状态；unknown 不补 0、权限过滤；冻结拓扑/实际 broker 两腿不双计、平台业务 scope 一致，无监控历史。状态默认采集60s、stale>180s，latest-only；alive≠ready≠online/可调度，缺报/stale=unknown，可信OS supervisor观察到进程退出才可exited，report自报不能证明退出。日志 cursor 独立 | W-BUS、W-ALERT-SCOPE、K-10 |
+53: | 设置/运维 | EXACT25=17+8，GET /settings/catalog仅具settings模块访问的授权账户读取非敏感安全状态，写入仅SUPER；AUDITOR仅audit，GET/PUT /settings保持平面25键强ETag/CAS。八键为node_sample_interval_sec60(10..3600)、node_sample_stale_sec180(30..10800且≥3interval)、bus_sample_interval_sec10(1..60)、log_level INFO(DEBUG/INFO/WARNING/ERROR)、gc_interval_sec3600(60..86400)、gc_batch_rows5000(1..5000)、gc_batch_pause_ms50(0..10000)、resource_min_versions
+--- line 56
+56: | 角色/权限/成员/审计 | 角色仅17模块布尔访问：业务datasource/model/operator/lineage/resource/flow/execution_log/runtime_monitor，平台overview/bus/node/alert/workspace/identity/audit/settings/service_log；service_log展示为系统状态，normal及自定义角色可显式授予或复制独立布尔快照，未配置默认false且不自动扩权，AUDITOR仍仅audit；运行期安全分源日志与专属状态接口只核service_log、不叠加SUPER/node；业务动作属于账户+空间+模块动作集合，不在角色存业务动作或none/read/full。SUPER全局管理；AUDITOR仅audit；自定义账户须模块+active成员+动作，成员无动作无数据。
+57: | source无数据预警 | source spec.no_data_alert默认enabled=false、timeout_sec300(60..604800秒)、startup_grace_sec300(0..604800秒)、severity warning(critical/warning/info)，仅continuous+可信idle capability首发Kafka，随release/execution冻结非全局键；目录导航source。冻结画布source→全部并行展开step/partition映射，按逻辑source聚合；所有应读片稳定分配/健康poll/无缓存背压暂停恢复且fresh empty才eligible，缺一观测unknown、零分区/rebalance非empty；任一记录过滤/攒块前重置，不按单partition。lag=0/出站0非证据；重新el
+--- line 59
+59: D-071：设置/版本发布仅静态校验冻结 wire 预算，不探测 NATS；执行在连接、stream 创建/复用及重连/切换/配置变化后核有效上限，未知或不足不发送、不回滚已发布版本。逐条发送仍核实际字节；静态发布接线和运行门禁均须另补实现证据。
+--- line 73
+73: D-118：独立 dfc-report 每 60s 采集自身、worker、NATS 及 DFC step 子进程的完整最新快照，每节点最多 256 条；超限整样本拒绝并标 unknown，missing、stale>180s、invalid 均 unknown。GET 只读最新授权快照，不扫描主机、执行命令或读取命令行、env、secrets，不存历史进程快照；禁止 SSH/WinRM 命令 fallback 或新增采样 GET。采集端与快照质量合同仍待实现，W-NODE-SNAPSHOT 为 UNRUN。
+--- line 91
+91: | 部署 | 服务主机/两 NODE、broker placement/routes/store/共享故障边界、持久 enabled/drain/quota/网络、备份地址容量/具名责任人；control 五服务注册名固定为 api/scheduler/resource/node/monitor，NODE 固定 worker/report/NATS。进程 alive≠ready≠online/可调度；缺报/stale=unknown，可信OS supervisor观察到进程退出才exited，report自报不能证明退出。状态默认采集60s、stale>180s、latest-only；禁止新GET采样、SSH/WinRM命令fallback，不新增监控历史。日志链为固定JSONL registry、非审计/恢复链：上传≤200行且整请求≤256KiB、单条≤8KiB；读取默认100、最大
+--- line 95
+95: | 账号/配置/无数据预警增量 | 上述为已定设计合同，尚无本次实现/运行证据：须补安全资料可见性/permission CAS、17模块布尔快照、账户空间动作与授权revision、masked审计、25键目录/生效修订/资源保留确认，以及可信idle报告/去重/独立ACK与resolve闭环。测试§13/§14全部UNRUN，不以本文推定实现，不能新增指标历史或自动恢复 |
+96: | 长稳/交付 | 测试 §10 冻结负载阈值/连续 24h 外部验收采证、跨 worker/broker；标准采样固定60/180/10。L0—L5/全 C/K/W 命令/输入 hash/预期实际/退出码/日志/失败未执行，用户验收 |
+===== docs/design\测试与验收.md (66 hits)
+--- line 3
+3: > **唯一当前合同**：本设计仅定义当前全新格式；旧 API、字段、枚举和结构不注册、不归一、不补默认、不兼容读取或双读。旧输入按当前路由/字段合同拒绝，不提供弃用窗口或迁移命令；正常业务默认仅在当前合同明确允许时生效。不可变历史版本、发布冻结、执行恢复、审计、资源版本及 OS/驱动适配仍受各自安全合同保护，不授权重建数据库、转换或删除历史数据。
+--- line 55
+55: | 授权 | 角色只授予17模块布尔访问；业务接口按模块访问∩有效空间成员∩该账户在该空间该模块的动作集合，成员无动作无数据。SUPER全局管理，AUDITOR仅audit；owner不授予权限，历史execution按冻结workspace鉴权。模块/成员/动作/禁用变更同事务递增授权revision，HTTP刷新及WS撤权≤60秒兜底，未知模块或动作拒绝 |
+56: | 自定义角色 | 仅17个模块布尔值，未授予为false，最多20、key唯一、使用中删除409；复制为独立模块快照，不复制空间成员或动作，不建立继承。SUPER管理角色与账户；AUDITOR仅audit。旧角色动作不自动转换为任意空间动作；未知模块、非法布尔值整批拒绝 |
+--- line 61
+61: | 诊断/采样 | datasource 失败为业务结果，sample≤200；无稳定快照不承诺连续预览相同。health/ready 分离、503 有界，只读缓存 GET 不连接/扫描 |
+--- line 64
+64: WS 提供快照及在线增量；断线期间缺帧、实例变换或队列溢出均以新快照恢复当前状态，不重放历史状态。验证权限过滤、快照一致性、增量更新、重连及溢出后收敛；日志 cursor 独立。WS 队列仍须有界；逐帧为完整 JSON，超过 64 KiB 的状态使用授权 HTTP 快照/分页。连接后 5 秒首 auth，拒 query token 及认证前业务帧，ping 不续期。历史运行记录、详细轮询副作用或性能倍数不得作为本轮实测结论。
+--- line 74
+74: | C-CODEC | UNRUN：唯一新写协议 dfc-msgpack-rows-v1，JetStream 不变；按架构 §6.3.3 固定 envelope/schema_hash/行数组/列序，源与变换块、资源快照及 list[dict] 算子边界严格往返。按架构 dfc-row-schema-v1 冻结原声明、展开的封闭 S、RFC 8785 JCS UTF-8 原字节、schema_hash 及 payload bytes/hash；验证键排列无影响、列/联合键顺序有影响、缺省与显式等价、字段身份/时间精度/NULL/missing 改变摘要、未知字段/未登记类型/不安全整数/非法 Unicode 拒绝，独立语言核对。按 dfc-decimal-v1 验证固定 p/s 下 1.0/1.00 等价、-0 归一、scale=0/补零、指数仅入口精确解析、尾零可消除、非零超 scale
+--- line 80
+80: | C-SCHEDULE | UNRUN：Asia/Shanghai、coalesce_latest、overlap=skip；停机多点仅最近点，活动/unknown/未 finalized 持久 skipped；revision/UTC 点收据/next_run 同事务，重复进程拒绝及 COMMIT 丢响应不多起，变更不追补旧点。stage_fifo_fit_v1 同输入固定seq/keyset/ID平局；暂停重排、重启不丢游标/年龄。头部大任务不阻止可行小任务绕行，60s老任务保护阻止后续抢走目标空槽；第55s首次出现结构整装时不得第60s绕过尚未到期deadline。保护owner可采用原target以外当前完整布局；全平台仅一owner，失效/丢提交响应幂等。continuous含preparing及unknown阻塞不抢占、不承诺ETA/无条件公平。一般账变化不中途重启求解，快照
+81: | C-BACKFILL | 无冻结能力 409；严格 [from,to)、类型/时区/精度、白名单绑定；FILE 时间列/Kafka 时间→offset 各自证明，不假定 event-time 完整。unknown 拒绝；新 execution/plan/bus/parent lineage，不推正常水位 |
+--- line 91
+91: | C-SNAPSHOT-TARGET | model/flow 完整 snapshot/schema_version，冻结 header={name,desc} 纳 hash；历史改名不变、diff 定位、restore-newdraft 用旧 header，篡改/未知 schema 拒绝，不读现草稿补洞。flow target/DS 版本冻结，external_location 仅冻结配置+确认账，不写 model/伪造成功历史 |
+--- line 103
+103: | D020 | UNRUN | 源/变换/展示块的 encoding_version、冻结计划及新资源版本 codec_version 绑定 dfc-msgpack-rows-v1，schema 摘要及值 codec 一致；资源快照用完整 MessagePack 载荷，不误套 8 MiB transport 限制。冻结计划及恢复路径保留原始 bytes、hash、size、版本与身份，不得以重编码改变原 hash；旧 pickle 协议及其保留/恢复/迁移安排删除，不保留旧格式成功读写或嗅探回落；拒绝旧格式的安全测试仍须覆盖。核 PREPARE 前后、首次发送、丢 PubAck 重投及恢复的原始字节与登记 hash/size 一致 |
+--- line 107
+107: | D070 | UNRUN | 全局 `max_chain` 规范值为 50；新建 flow 未提供该值时读取创建时当前设置，将取值持久化/冻结；已有 flow 的显式值不被回写或追溯调整，后续设置变化不改已冻结值 |
+--- line 109
+109: | D071 | UNRUN | 设置/版本发布只核冻结 payload/envelope/headers/wire 静态预算，NATS 不可达不触发实时探测或回滚发布，PG 事务无外部 IO；执行连接、stream 创建/复用、自动重连、broker 切换及 stream 配置变化均读实际有效上限，未知/不可达/不足时无 producer 发送；新 stream 不只信请求值/缓存。逐条发送核实际字节；初次启动及部署证据不替代运行门禁 |
+--- line 118
+118: | SQL | 原始 SELECT 无唯一键/ORDER BY 仍原样单次扫描，不注入谓词；显式 keyset 才验证单/复合全序键、NULL、重复、空洞与边界。快照内并发增删改；快照过期先用准确 payload，仅仍需读取且不能等价重建的范围失败，不以 ordinal/OFFSET/新快照冒充续跑；整次重跑须逐源批准 |
+119: | 文档/键值 | Mongo BSON/复合排序/游标，Redis 类型/SCAN 重复/非快照，后续 HBase 按版本能力；过期/变化/分片，驱动批拆块首 PubAck 后 kill 不跳批尾，SCAN 空数组 cursor 非 0 不 EOF |
+120: | Kafka | 有限批冻结半开 [start,end)；持续模式冻 cluster/topic ID/初始 partitions/start，无预定 end/高水位 EOF。首个持久 stop 固 exclusive 向量，当前 owner 仅读边界内，PREPARED/PubAck/连续 checkpoint→分区 EOF→下游排空/flush/退出→释放。pause 无 EOF；强停/超时/失主先 fence，留安全账/unknown 非成功。测 rebalance/revocation、新分区不自动加入、空洞/延迟、提交/ACK 断窗/重启，不 reset latest |
+--- line 151
+151: | 包/构建 | staging 中断/hash 错/rename 失败/离线候选不露半成品；同冻结模型/依赖/seed 双构建字节/hash 一致，坐标不改语义，代码/IO/schema/资源/入口变化改身份，缺 helper/runtime 启动前拒绝 |
+--- line 153
+153: | 槽/采样 | C-NODE-QUOTA/C-STAGE-SLOTS；默认 60/30 心跳、180/90+0—10 扫描；节点指标默认 60/age>180unknown、bus 默认 10/stale>30，由八新增键的对应值配置，非固定常量。每轮修订冻结、不重叠、修改不续 last-good/heartbeat，见 §13；身份/boot/seq/时间/撤销重发，迟到不续、CPU 不自动改 quota；无 collector leader/角色 epoch |
+--- line 164
+164: 追加同 release 双 execution、慢下游、冻结资源/人工灰度输入、两 worker 换机、完整 stage 多 node 原子槽、双 broker routes/实际 placement/断网恢复、本机重启/计划停/重复拒绝/PG 不风暴、独立备份及最终 24h。整装 compute 相同不推出跨机块为 0，须测 broker 路径。无本轮新测的性能倍数或 polling 副作用推断；WS 仍按 §3.2 验当前快照和在线增量，不作历史状态重放。
+--- line 199
+199: - Kafka 持续源 2 partitions、总 100 条/秒、每条约 1KiB，含 NULL、decimal/时间边界/确定性 filter。source→类型/保行→SQL 按 key UPSERT+可减速校验下游，另确定性 0 输出；冻结 edge/partition/schema/codec/全候选，完整 stage 原子槽满足才起。
+--- line 217
+217: ### 10.3 冻结阈值及结束判据
+--- line 238
+238: | W-FOLDER | 业务分类统一使用category_id/categories，每空间自定义单层、每资产恰一分类；拒绝folder_id/folders双模型及parent/嵌套、跨空间分类、无分类和旧 revision，分类非空删除不得制造孤儿。成员可直接更改分类共享开关，无额外动作或批准；资产创建/修改/删除/测试/发布仍分别检查空间动作。空间 transfer 仅 SUPER 受控复制新 ID/草稿，不原地搬 workspace；原快照/归属不改、失败无半套/秘密 |
+239: | W-OFFBOARD | 移交再禁 owner，保计划/发布/历史/审计/pins；无承接阻断/隔离不级联删。归档禁新建编辑发布触发、保历史读/安全停；计划显式停用、活动执行冻结身份，原子交接无无人负责启用计划 |
+--- line 242
+242: | W-FAILURE-BOUNDARY | UNRUN：读超时仅按稳定位置/冻结内容重试；已知无效果或已验证幂等写才限次重试。模拟 PG COMMIT 丢响应、sink timeout/reset/Broken pipe、NATS PubAck 丢失，按各权威账对账，未知不盲重放/前移 checkpoint/ACK。模拟 ENOMEM/ENOSPC/索引构建失败及子进程 OOM，不把 staging 标 ready、不替换旧版本/释放 pins 或未知占用，不形成无限重启；不恢复缓存容量配额 |
+243: | W-OPS-BOUNDARY | 新增节点恢复矩阵全部UNRUN，唯一策略见《部署与运维》§2.1.1。追踪断言：人工install/recover、OS开机、故障重启及监管恢复均能从被拉起主体启动日志反查发起者、执行者、原操作/生命周期事件、恢复代次/尝试和实际新实例；自动来源不冒充最后启用用户，NATS由受信launcher代记并注明记录者，verified_noop不伪造新启动。拒绝伪造actor/普通环境上下文；覆盖启动前归因记账失败、持久空间不足、记账后断电、启动后即崩溃、控制面断网、日志镜像/采集失败、丢ACK和重复操作；核先记账后效果、unknown保留、原事件对账不改发起者、不多启动、不因镜像失败杀进程或停心跳。查询遵守原日志/审计权限、无秘密泄漏、无未声明上传DTO扩展或无限归档；运行验证仍UNRUN。分别注入worker/NATS/report单独KILL和三者同时
+--- line 245
+245: | W-NODE-SNAPSHOT | UNRUN：仅覆盖 DFC-managed dfc-report 自身、worker、NATS 和 step 子进程；默认 60 秒采样，仅保留每节点 latest snapshot，最多 256 条进程记录，超过上限整份样本拒绝并标 unknown（不得截断为部分成功）。missing、stale>180s、结构/身份/序列/time invalid 均为 unknown，不续 sampled_at/last-good/独立心跳/任务 lease。GET 只读服务端快照，不扫描主机、不通过 SSH/WinRM 读取指标、不执行命令、不读取命令行/env/secrets、不查询过程历史。明确验证 successful empty snapshot 与 report/read failure 不等价：前者是有效空读事实，后者及缺少有效观测均为 unkn
+246: | W-DICT-EDIT | 显示命名合同UNRUN：模块/导航/权限展示为“数据字典”，对象/版本为“字典/字典版本”；manual/upload/query均纳入，不改resource/API/权限键/服务/存储标识，不影响画布资源节点及节点/配额等运行资源名称。业务空间/category_id业务分类/schema/稳定 field_id/改名/唯一业务键/row_id/增删改/分页；default present/value、missing/NULL 分测。旧 rev/重复键/无键发布/删列不兼容/行字节超限拒绝；草稿不改发布，cursor 绑 revision/权限。新增排序合同UNRUN：name/created_at与asc/desc组合、默认created_at desc、同值id asc/空末尾、固定名称字节序；q字面名称子串/id前缀（含%/_转义）、非法参数400，
+--- line 251
+251: | W-HISTORY | 完整详情/diff/restore-newdraft 的 CAS/幂等/审计；算子 base_version 新未发布版本、资源冻结/pins。缺失越权不读最新补洞、旧字节不改，不承诺每次草稿存历史；现存引用按源资产 ID+精确不可变版本+目标空间解析；分类改名/移动/关闭共享不撤销既有引用。源业务删除允许且提示影响，后续解析明确失效不自动替换；已受理执行保留冻结材料和 pins |
+--- line 253
+253: | W-DELIVERY | 冻结目标/脱敏位置/输入/已知成功失败/unknown/对账；affected rows 非输入/结果数。有限预览守行字节/时限/保留/权限，过期未知明确，不承诺整表查询导出/撤销已写 sink |
+254: | W-BUS | overview/node沿§9.14使用cursor+limit，默认50、最大200，非数字或小于1返回common.bad_param，超过200返回bus.invalid_limit且不夹取；cursor绑定snapshot/授权/过滤，失效409 bus.snapshot_stale；execution为单对象不分页。series_limit默认100、范围1..200，越界bus.invalid_limit；历史from/to/resolution等拒绝。授权流向/node/execution/step/attempt/edge、冻结拓扑；payload/网卡/速率/累计/两腿/排队处理/最老年龄不混。实时流量/积压/耗时/质量/采样时间，过滤后聚合/WS/计数；短窗速率及有界内存最新样本，不持久化历史监控/时序表/分区/历史查询。断线新快照、缺样/过期/u
+255: | W-ALERT-SCOPE | node_component扩展UNRUN：worker/report/nats逐节点组件独立身份/代次/证据游标与时效，role/epoch为空，不以三者MAX时间/节点心跳/自报证明某进程退出；可信非预期退出critical、缺样unknown warning，与维护匹配/自然node_health分开，2次新鲜就绪才恢复。持久协调生产者每轮≤200目标keyset续扫，未扫不算正常；数据库唯一active/修订fence/重启并发不重复累计，本地dict不作权威。数据库边界补充UNRUN：六元身份必填、active部分唯一约束拒绝旁路/并发重复，role不加入去重键；受限生产入口拒绝业务域读取、ACK/删除/越权目标规则和任意字段，monitor无整表权限，应用锁/测试writer不代替数据库证据。exit 0/SIGTERM/shutdown但无
+--- line 258
+258: | W-AUTH-ALIGN | UNRUN：角色仅保存 EXACT17 稳定模块 ID 的布尔访问，不保存业务动作级别；动作归账户+空间+业务模块，展示 label 不作权限键。角色/成员/空间动作修订即时影响 HTTP，关闭旧 WS 并重建授权快照；模块撤销后已存空间动作不生效，恢复模块后仍复核当前成员与动作，不能继续推旧数据 |
+259: | W-RESOURCE-REFRESH | UNRUN：FILE 必须 ready、不可变且归父数据源空间，可被不同 resource 方向空间显式绑定；创建/改源/受理与实际读取均核源空间 datasource.read/读取能力与目标 resource 动作，不经分类共享；SQL 单 SELECT/只读一致快照，配置/授权漂移拒绝。源修订 CAS、活动刷新拒改源/计划；同幂等键/计划触发唯一，一个资源一个活动尝试。活动期间跳过的时点以 skipped 回执与已处理游标原子保存，重启及活动结束后不补跑；停机仅合并游标后的最新时点，计划新修订不追补生效前时点，提交未知按原触发查账。中断先隔离旧尝试；版本、current、检查时间、回执原子提交，内容/结构/codec 未变复用 vid；丢响应不再建版本，失败保持旧 current/pins。源/版本/回执与 FILE 引用备份及清理闭合，
+--- line 278
+278: | W-RU-SQL | SQL 发布读取同一完整一致快照；并发源更新和多页数据不能拼跨时快照。验证多库资源不被表述为同一源时间原子快照；冻结目标版本而非执行时再查 current | UNRUN |
+279: | W-RU-PREPARE | A 持唯一 runtime lease 时，B 冻结候选仍可经独立 preparation_id/generation/principal/worker_boot 准备并报收据；授权+outbox 原子、发送前崩溃/发送后丢确认/重复投递/boot更换/身份撤销均按原代际对账，不借运行 claim。全部候选/资源/索引完整收据才 ready；仅准备事件走独立授权，普通事件仍核 runtime fencing。伪造候选、错摘要/大小/codec/顺序/索引、漏绑定、事件异体、旧授权、漏worker、索引损坏/失联均不推进；旧同体事件返原回执不恢复计数。重派撤旧增代际；不替换冻结node。准备授权不能运行计算/续运行租约/写输出。失败全 scope 保旧，旧版继续 | UNRUN |
+--- line 283
+283: | W-RU-PIN-RECOVERY | 数据源/resource 逻辑删除不被普通业务引用或材料pins误阻挡，活动/unknown源刷新须先停用/隔离对账；墓碑不删历史配置/材料、不换版本，未来解析 invalid，已受理冻结执行及恢复材料保留，物理GC另核全部pins。初始/候选/历史各集和材料持续 pin；旧输入跨更新恢复仍用旧 set，不被 GC。已绑定材料缺失/损坏只阻塞并修同摘要同字节，不降旧/追新。备份/PITR 包含完整集、scope/control/逐步状态/准备收据/输入绑定，恢复逐账核对而非读 current；缓存无容量 caps | UNRUN |
+284: | W-RU-API-UI | POST/GET 路由、I 同体原回执/异体冲突、request revision 初值 1；请求 DTO 的状态、准备收据、ready/首采用/结束事实发生持久变化时同事务增一次，多项变化也只增一次；GET、幂等重放及无变化回执不增，与 execution 控制及 scope revision 独立。GET 纯读返回完整目标集/逐 step ready/first_input/失败及审计。资源输入变更检查 resource 模块及目标空间对应修改动作，执行状态检查 runtime_monitor 模块及冻结 workspace_id 的查看动作；新建资源引用需源 active 成员+resource.read 与目标 model/flow.update；显式运行更新的引用必须直接绑定 execution 冻结 flow workspace，模型内引用不得转
+--- line 294
+294: | W-ROLE-METADATA | remark1000、创建/更新来源、copy_from 独立权限快照来源；复制后改原角色不传播。内置限制及自定义最多20不变。权限说明列明17模块布尔访问、8业务/9平台归属和固定平台操作策略，不再使用角色 none/read/full 动作矩阵；复制只复制模块布尔值，不复制成员或空间动作，metadata 不授予业务数据权限，不绕全局 permission CAS | UNRUN |
+--- line 299
+299: | W-SETTINGS-EFFECT | 采样/GC 每轮读取冻结修订且single-flight不重叠，周期变更不追溯重跑；bus stale=3interval，无额外在线键。修改采样设置不刷新last-good/heartbeat/lease；独立心跳60/30×3合同不变。日志各进程观察修订后生效，不要求瞬间全局一致，DEBUG不泄密 | UNRUN |
+--- line 302
+302: | W-WORKSPACE-DIRECTION | UNRUN：普通空间 module_type=business 且创建必须选 datasource/model/operator/lineage/resource/flow/execution_log/runtime_monitor 八个 direction 之一；DDL CHECK 与 API 闭集逐值一致并拒绝第九值。模块列表按方向与授权过滤，lineage 为 view shell，execution_log/runtime_monitor 均为纯视图入口，无独立资产，按 execution 冻结 workspace 授权。真实 ws_operator_builtin 为 module_type=common、direction=operator；初始仅 SUPER 成员，可添加账户与动作。不存在 general/待整理、默认空间或
+303: | W-CROSS-DIRECTION-REFERENCE | UNRUN：新引用冻结 source asset ID+精确不可变版本+target workspace；自定义账户检查模块、源授权及目标空间动作，published 算子/模型可按共享分类向具有模块权限的非成员开放读用。published resource 仅源 active 成员+resource.read 私有准入，target model/flow.update，无 resource.use/资源共享或非成员枚举；拒绝 wrong target workspace、未发布/错版本/墓碑源，模型内部引用不转授。refs invalid 状态及原因/时间/审计与源逻辑删除同事务；非空分类须先显式移动，DELETE不隐式搬迁。既有引用在分类移动/改名/关闭共享后保留，后续 build/publish/execute 不重新检
+--- line 307
+307: | W-OPERATOR-CATALOG-CONTRACT | 新增展示断言UNRUN：模型/算子列表及详情未上线为中性灰且保留文字，不映射失败/禁用/无已发布版本，不新增后端状态。DCG 源64个唯一函数全部作为真实 common 空间 builtin 资产并分入有意义的空间分类；裸别名不重复计数，历史68报告不等价。`direct/const/lookup/filter/expand/aggregate/router/clean` 平台能力不计为函数，$lookup/$filter 函数仍计入。DCG 稳定身份+精确不可变实现版本与 Python 扩展存储分型；替换创建新版本、旧冻结调用不变。builtin 与普通空间采用相同账户/空间动作模型，无永久 SUPER-only 锁、无默认公开；成员无动作不得管理，元数据查看不隐含源码读取 | UNRUN |
+308: | W-NODE-CREDENTIAL-BASELINE | 当前install/stop/uninstall受理事务冻结credentials_revision，目标CHECK拒绝三类操作空基线；drain/resume合法NULL仍允许。执行前缺基线或版本变化均fail closed，不把NULL当跳过或0；需要新操作按当前合同重新受理。实际历史NULL证据不改写、不导入、不补0，不为旧记录放宽目标约束 | UNRUN |
+--- line 314
+314: | W-MODEL-RESOURCE-TARGETS | resource只从start引出，resource→vtable及resource→operator均作为table依赖合法；一个资源可供多个目标。operator保持1条stream和0..N条资源table入边，冻结版本/摘要/权限/索引及准备屏障仍校验；资源不产DATA、不占块号、不形成第二条stream。拒绝其他来源进入resource及resource→input/output/end/resource、回环与悬空边；验证保存、恢复、构建及实际消费使用相同连线语义 | UNRUN |
+315: | W-MODEL-OUTPUT-STRUCTURE | 输出可按现有权限读取并引用数据源字段结构，显式保存fields快照，或直接输出实际相连虚拟表的完整结构。前者逐字段核名称/类型/可空性，缺列或不兼容拒绝，不新增值/隐式转换；后者fields与相连表一致，不猜全图末表。两种结果均按冻结出口合同进既有总线，end不消费。结构选择不读业务行、不保存源连接/凭据/SQL/写回目标，保存/构建不外连；源结构后改不漂移既有合同，显式重新引用后须新校验/构建/发布。覆盖无权结构读取、多出口、实际连接变更、源结构漂移、包出口适配及真实总线数据；写库仅由流程load完成 | UNRUN |
+--- line 318
+318: | W-OPERATOR-SPEC-CONTRACT | 内置控件补充断言UNRUN：64函数冻结call_spec的有序参数、真实arity/variadic、来源摘要和typed静态options，九画布原语独立configuration_spec及条件必填，不用generic any槽位冒充函数参数；读取只投影所选版本，缺失或非法common.not_ready、不从当前目录重建。input/select/iselect分别支持受控输入/闭集/建议加自填，不自动首选；缺参/null/空串/undefined区分，函数与regex不误引号，实际expr经现有编译链重验，不新增spec.call_args。覆盖新初始化、幂等和漂移拒绝、详情与页面消费、非成员投影不泄内部选项及真实浏览器操作；纯测试/静态构建不替代数据库和浏览器证据。补充断言UNRUN：新声明/新引用裸decimal/st
+--- line 330
+330: 本节全部 **UNRUN**。预警按 source 节点默认关闭，仅 continuous 且 connector capability 支持时可启用；配置冻结在 flow release/execution，系统配置目录仅导航源节点，不增加全局 25 键。字段与严重级别映射见[接口契约](接口契约.md)。
+--- line 334
+334: | W-SOURCE-IDLE-GATE | source spec.no_data_alert 默认enabled=false、timeout_sec=300（60..604800秒）、startup_grace_sec=300（0..604800秒）、severity=warning（critical/warning/info）；finite或无可信idle capability拒绝启用，首发Kafka。非法值整组拒绝；flow release/execution冻结，改草稿不追溯既有执行，不改变EOF规则 | UNRUN |
+335: | W-SOURCE-IDLE-CLOCK | 冻结画布source→全部并行展开execution step/partition映射，按逻辑source聚合；所有应读片均稳定分配、健康poll、无读取缓存/背压/暂停恢复且均fresh empty才eligible/计时。先完整经过 startup_grace_sec，再开始独立累计 timeout_sec 连续空闲（additive 两阶段，不得合并或二选一）。任一片有记录即重置（即使模型过滤后零输出），缺一片报告为unknown不算empty；零分区/rebalance/断连亦非empty，lag=0/出站速率0不作证明。非eligible→eligible及重启重新宽限+连续empty计时，暂停/背压/未知不累计，不承诺跨重启持久计时 | UNRUN |
+--- line 338
+338: | W-SOURCE-IDLE-SCOPE | 统一告警中心关联workspace/execution/source node，业务source告警按runtime_monitor.read（确认另需control）与冻结空间active成员过滤，不额外AND alert模块；平台摘要另按alert门禁。HTTP/WS/filter/counts采用同一授权集合，普通不见跨空间；severity沿用critical/warning/info，status=open/acknowledged独立于condition_state=active/resolved及resolved_at/resolution_reason | UNRUN |
+--- line 347
+347: | W-SPACE-CONTRACT | 新增category_count断言UNRUN：仅空间列表/我的空间返回，SUPER或模块启用且该空间read/category.manage才给完整有效分类整数，合法空集0，其余null而非0；最小分类绑定/非成员共享白名单不泄总数，撤权/归档/删除及快照一致性覆盖，查询失败不伪0、不新增详情/创建字段或改排序。业务列表按 direction（可选，省略即全部）与 module_type、当前授权过滤；普通 POST direction 必填且仅八方向，common 保留真实 builtin 空间；成员/空间管理仅 SUPER；active/archived 均可发起删除，删除统一冻结并执行安全门禁 | UNRUN |
+348: | W-SPACE-PURGE | 仅 super 可请求；active 或 archived 空间均可发起，If-Match 比较请求空间 revision，墓碑保留该 revision；Idempotency-Key 按 §5.3 的用户/方法/规范路径作用域，24 h 内重放原非秘密回执、异 body 冲突；GET 状态只读且不推进；先持久墓碑/审计快照并冻结新写/发布/触发、暂停计划，独立恢复日志持久确认后才返回 202/清理；202 仅表示墓碑及独立日志已持久确认，回执 state 与当时登记的 pending/blocked/unknown 一致；初始 unknown 可受理但不得清理，后续状态变化不改原始幂等回执；仅日志确认本身 unknown 不返回 202；归档仍可恢复 | UNRUN |
+--- line 350
+350: | W-SPACE-PURGE-RETENTION | 日志确认 unknown 时保持冻结、不返回 202、不删业务行/payload，按原 operation_id 查询对账；完成态须证明在线业务行和自有 payload 已清除；空间行不存在/deleted_at不等于completed。confirmed后台收尾复用原意图、不重复append、不降级outbox；保留冻结revision，另核observed head及逐次合法推进证据/CAS，拒绝无条件allow_revision_drift、异operation、缺墓碑、无依据归档/业务写入与未知漂移。覆盖head推进多次的合法链、证据缺口冻结、部分payload未知和重启/并发重放，retention不假设final=frozen+1，也不因开关跳过保护。墓碑及对应审计事实按 `retention_audit_days` 保留
+--- line 361
+361: | W-RECOVERY-JOURNAL | 同 PG 事务墓碑/冻结/audit/outbox；dispatcher 不在事务做网络；operation_id/event_id 唯一，规范 JCS/hash/签名/前驱链 CAS 及同身份回读，独立持久确认后 PG CAS 才202/清理；重复同内容幂等、异 hash 拒绝；超时/崩溃503保持冻结原意图，重启按原身份查，不新建或清理 | UNRUN |
+--- line 365
+365: | W-RU-PREPARE-BOUNDARY | task path 为 step_id，body execution_id+step_id 均与冻结任务一致；旧 execution_id 路径即使唯一亦拒绝，不按身份猜测或回退。verified 必须证明真实 staged material 与每个声明索引，行偏移 hash 不代替语义索引；size 按每绑定成员冻结 size_bytes 累加含重复，不含文件头/索引/mmap。准备事件返回202 `{accepted,event_revision,received_at}` 三字段回执；同步报告卸载线程不阻 async loop；不可变安装/旧 mmap/pin 并发保护 | UNRUN |
+366: | W-STAGE-RELEASE-SQL-SCOPE | 准备全失败按 node→全冻结step→reservation 锁序+generation CAS；全终止/撤销、无 lease/child/unknown/保护引用才释放，非无指针即释放。SQL资源刷新在服务主机、不占execution stage；SQL执行source仍完整预留。常驻scheduler推进/停重启/短暂并活fence/缺候选不ready/已有60s reconcile均核对，--once不作生产证据 | UNRUN |
+--- line 368
+368: | W-UPLOAD-INTENT-UNKNOWN | upload_id、声明长度/hash、一次content、ready唯一提交意图，第一上传根冻结，内容前预算含实际副本；先intent/audit再SFTP、无覆盖、root级文件与symlink逃逸边界；崩溃/timeout unknown保留路径/证据/quota，不重传/不清理；只读对账需独有提交归属+size/hash，hash相同不足；GET不探测/修复；已提交不随卸载/GC删除 | UNRUN |
+369: | W-API-IO-CATEGORY-CONTRACT | 新IO三项显式无默认且hash与权威规范一致；真正显式空fields合法、历史默认值不证明声明，NULL hash阻新试运行/发布/构建/执行绑定；旧声明隔离且原样保全，只能另行显式创建合法新版本，不审计修复/回填历史，不改冻结调用。当前告警component由可信producer必填，role按当前域合同显式提供：platform_health的control_service仅api/sched/resource/node，其他platform目标为null；必填域缺失拒绝，不以历史缺字段补默认；旧告警结构不读取、导入、补默认或人工映射为新告警，实际历史证据不改写、不删除；历史分类缺失保留原始事实并隔离待明确归类，不虚构全球 other 或仅凭同名合并；新资产必须绑定本空间唯一单层分类，不重复建兼容类别列 | UNRUN |
+370: | W-DCG-HOF-GRAMMAR | 字面量参数1–2唯一白名单名、最多8层、==非=、仅高阶实参/无动态调用及结果postfix；对象keys/字符串Unicode/标量singleton、each/sift位置key及类型范围、reduce非数组U、兼容数值混排合法/不可比较U；sort比较器true右先于左；DCG版本冻结与平台能力计数分离 | UNRUN |
+371: | W-DEPLOY-BOUNDED-CONFIG | 核对运维§3六terminal/四upload数值键全边界、缺失非法503无默认、413实际大小/409并发；总deadline含接收/暂存/传输/commit，unknown不得回收，根配置首项冻结；NATS五键TLS/认证组合与不泄密；真实服务/故障演练证据不可用时不称达标 | UNRUN |
+--- line 379
+379: | W-NODE-PAGE-SNAPSHOT | page/size默认1/10及>200夹取、status闭集/include_deleted授权；id ASC及过滤后分页前单聚合，一致视图total/online_count，draining/删除不算online、指标过期不等lost；item精确DTO无新增键。snapshot_id绑定主体/权限/过滤/页/barrier，60秒固定TTL与每会话2页淘汰，异主体/过期404 node.snapshot_not_found、参数不符400、撤权不返缓存；64KiB兜底取同一冻结页，屏障期间更新不丢、成员/计数变整页snapshot、指标delta按前后revision，乱序/缺口重取，不跨页拼快照 | UNRUN |
+380: | W-SINK-RECONCILE-APPROVAL | 既有reconcile的propose/approve/reject及详情revision/hash/安全摘要；自定义申请者与复核者均满足 runtime_monitor 模块、当前 active 成员及对应恢复动作；SUPER 可全局操作但仍不得自批，撤权/停用/证据缺失拒绝。冻结全unknown效果/目标/摘要/fence/证据，旧revision/hash与并发批准CAS，重复键和不同键不重复应用。approved_plan_id仅固定能力计划双人批准产生，跨delivery/计划篡改拒绝，先唯一intent再外部调用。applied才效果成功及原账事务ACK/预算；not_applied不伪ACK/释放，批准补偿不当成功；覆盖不全/未知仍保留pin和预算，不自动续跑 | UNRUN |
+--- line 389
+389: | W-PG-WAL-DEPLOY | 冻结PG/OS版本，逐项核参数来源、生效值/上下文/pending_restart、HBA/最小权限、持久性及连接/内存/WAL磁盘预算；归档command/library互斥、重试幂等、同名异内容失败且不覆盖、持久副本回读、故障积压/磁盘告警；900秒切段不当RPO保证，pg_dump不接物理WAL，base/WAL/history/对象/密钥/catalog/journal闭包及独立故障域均须取证；Windows取回路径实测失败保持unknown，不以手工回填pg_wal当自动恢复链合格 | UNRUN |
+--- line 401
+401: | W-SPACE-ACCOUNT-ACTIONS | SUPER全局管理、AUDITOR仅audit、自定义角色模块+active成员+账户空间模块动作；成员动作空则列表/详情/count/聚合/导出均无业务数据。模块权限不自动授动作，成员资格不自动授CRUD；撤权revision覆盖HTTP分页、游标、WS与缓存；execution_log/runtime_monitor/lineage按冻结执行workspace而非新建资产空间 | UNRUN |
+--- line 405
+405: | W-SHARED-MODEL-ENCAPSULATION | 非成员共享模型的list/detail/version逐字段验证仅contract DTO，禁止图、源码、spec、内部依赖、草稿、样本、构建指纹、包及operation；不得复用源成员管理DTO或经版本/历史入口旁路泄漏。当前列表发现仍检查share，share关闭后不再发现，但既有精确版本持久引用仍按执行合同可用且不授内部读取权。共享模型以已发布合同和冻结受控依赖执行，不要求逐个内部算子/连接公开；无内部数据/凭据/源码可见性，不以SUPER冒充，不授内部资产直接调用权；受控依赖不可用或安全校验失败明确拒绝，不绕过执行fencing | UNRUN |
+--- line 414
+414: | W-SCHEMA-MANIFEST | 每次启动核冻结manifest覆盖的表/列/类型/约束/索引/视图、对象归属和完整DDL；不按数量、dfc_前缀、迁移最大版本或裁定清单放行。完整一致只读通过；缺清单、摘要冲突或unknown均不ready | UNRUN |
+--- line 426
+426: | W-SERVICE-LOG-AUTH | 精确17模块/8业务9平台，稳定ID service_log展示“系统状态”；identity仍保留SUPER，管理员可为normal/自定义角色显式开启service_log，复制可复制其布尔快照，未配置默认false且初始化不自动扩权，AUDITOR仍仅audit。独立WEB模块、GET /system-status/services、/system-status/nodes/{id}及/system-status/dependencies、通用source列表/计数/条目、节点runtime-logs均只核service_log，不叠SUPER/node；旧GET /nodes/{id}/logs未注册且返回404 common.route_not_found，不提供整节点文本下载或转发；具service_log且无overview/no
+===== docs/design\部署与运维.md (62 hits)
+--- line 3
+3: > **唯一当前合同**：本设计仅定义当前全新格式；旧 API、字段、枚举和结构不注册、不归一、不补默认、不兼容读取或双读。旧输入按当前路由/字段合同拒绝，不提供弃用窗口或迁移命令；正常业务默认仅在当前合同明确允许时生效。不可变历史版本、发布冻结、执行恢复、审计、资源版本及 OS/驱动适配仍受各自安全合同保护，不授权重建数据库、转换或删除历史数据。
+--- line 12
+12: **实施与验证缺口**：monitor 四控制服务监管、NODE OS 对 worker/NATS/report 的独立监管及独立节点 Bearer 闭环仍须完成接线核对和目标环境验证；worker 不承担 NATS 生命周期监管。API 监听代码已接入 TLS，实际启用由 `TLS_ENABLED` 及证书/私钥配置决定；部署中的证书信任链与服务端名称验证仍未证明。登记 token 的通用幂等回执仍有泄露风险；现有 token 路径、空证书回执或自动 CA 辅助函数不能证明新目标达标。现有总线采集/查询仍读写历史指标表，与仅实时内存快照的目标冲突，须修实现，不恢复历史监控设计。下列为目标合同；代码存在与运行通过分开登记。
+--- line 37
+37: DFC 当前编译使用自有 Python 实现；DCG 2.4.0仅是后续候选，目录播种/版本串升级不等于完整集成。架构C.1.2的dfc-dcg-manifest-v1要求目录、实际制品及编译环境有可复算冻结清单，DCG版本、生成器、inline_all及全部有效选项须明确记录；release与inline_all独立，候选缺省release/inline_all=false须由实际生成器验证。改变版本或选项须重建/测试/灰度；旧不透明摘要不追认新清单，不回填旧版本。若后续评估集成，再核其归档成员、版本、hash、BUILD_INFO、工具链及平台。发布门禁仅为内容 hash 与环境 hash 两项；source/schema/compiler 等其它指纹只用于诊断。不可变包/版本/资源清单仍须验证完整性；运行材料固定，不热换旧包，驱动缺失发布前显示不可用。
+--- line 49
+49: | NATS 崩溃 | 固定 OS 入口按冻结配置有界重试/退避并报告；健康未知、PG 不可用或探测失败不得杀活 NATS；独立 report 继续运行并报告可观测故障 |
+--- line 63
+63: **独立故障预算**：只对 enabled 且非计划停止的确定退出自动补起，包含意外 exit(0)，不以 readiness 失败、端口不通、PG/网络断连触发杀进程。默认本机退出检测周期不大于5s；确认旧树退出且独占可得后，连续失败的五次自动重启分别至少等待2、4、8、16、30s。每组件独立预算，仅首次安装启用时的初次启动不计为自动重启；后续OS开机或监管恢复不得获得免费启动次数，有未完成故障周期时继续原预算及退避，exhausted直接阻断自动启动。已确认正常停机后开机可恢复原enabled组件，但不能清未完成故障周期；退避期限无法跨boot可靠换算时重新等待该次完整退避，不按停机时长免除。自动尝试必须先在本机受保护状态原子记账再执行，效果未知不得重复占同次额度启动。启动失败、未能取得可信启动结果均消耗该次预算；五次额度用完且仍需再次启动时锁存 exhausted，不强停第五次已成
+--- line 73
+73: **监管自身与整机故障**：三个服务直接交由 OS 服务管理器，不存在必须存活的 DFC 整组监管脚本。固定 launcher 被 KILL 后，只有确认其整棵旧进程树退出，或 OS 原子保留并证明唯一受管归属，才可补起；不得因 launcher 消失启动第二个 store writer。OS 管理器不可用时不能由 report/worker 越权代管；由宿主运维恢复 OS 服务能力，控制面保持 unknown/lost。主机重启后先安全恢复组件，再依据新 boot 注册、从 seq=1 的可信报告和原租约 fencing 恢复连接；旧 boot 报告不推进在线。NATS 保留原 store/冻结配置和恢复引用，worker 不重放未知外部效果，不因重启释放预留或抢租。
+--- line 87
+87: 1. 节点新增登记要求 IP、安装地址、用户名、密码；SSH 端口可选且省略为 22。创建请求按目标 OS 校验安装地址语法、绝对路径及允许根/已知保护目录，登记为唯一节点归属；不在创建时同步连接目标机。`install` 维护请求不接受 `install_dir` 或其他路径，只使用该登记归属。归属缺失、含糊、与节点/实例不匹配，或无法在执行前验证真实目录及完整保护清单时，必须 fail closed。服务器解析出的目标 OS 绝对目录及策略摘要作为非秘密快照冻结进操作记录并参与幂等；拒绝根目录、穿越、符号链接/重解析点逃逸及与数据、NATS store、恢复目录冲突。stop/uninstall 不接收路径，只沿首次登记归属执行并在执行前重新验证，不因当前策略扩大删除范围。确认归属、目录、唯一 source_bundle 版本/平台/hash 及连接信任→传输并核验完整源码包→调用包内
+--- line 92
+92: **节点删除（保留历史，两阶段，不 drain）**：删除的是当前注册信息，不是历史、数据目录或恢复材料。第一阶段做即时活动检查并原子冻结新准入，第二阶段由固定 executor 执行固定卸载并核销全部安全引用；不等待自动排空、不建立或复用 drain。沿用唯一 `kind=uninstall` 进度记录，DELETE 的 `service_action` 固定为 `uninstall`，不得以只停服务替代卸载，不新增删除维护类型、任意远程 shell 或复杂执行/对账框架。普通维护的 drain 不得改写成 DELETE 的先决流程。
+--- line 94
+94: - 第一阶段：按接口 §9.13.1 提交 `DELETE /nodes/{id}`，携带 Idempotency-Key，请求体仅含 `expected_control_revision`；任何 `service_action` 请求字段均按 `400 common.bad_param` 拒绝。需要卸载时，由服务端在持久操作内部固定 `service_action=uninstall`，不接受调用方选择。同节点锁与调度准入/槽预留串行，先核控制修订；存在 active execution、活动或 unknown reservation、活动 FILE 使用，或这些事实无法可靠排除，即返回 `409 node.busy` 及脱敏阻塞原因，不建立删除 intent、不增控制修订、不改变既有控制状态，不强杀。检查通过后，同一 PG 事务禁止新调度/预留/代理使用及自动拉起，递增 `contro
+--- line 106
+106: 冻结 package/FILE/table/资源版本与全部候选 worker。按 manifest 验身份/hash/size/路径/完整索引，同文件系统 staging 完成后原子 rename 为只读版本；拒根外/symlink、半成品、同名异字节、热换。少一候选收据不 ready，离线不悄悄剔除，执行不懒拉取。
+--- line 108
+108: execution 只认冻结版本/摘要，换 worker 用输入账原 resource_set 的同材料；默认初始集不变，只有 §3.6 显式执行级更新可为后续新输入选择另一完整不可变集，不热换旧包/旧版本字节。引用不淘汰，清理按 §3.2/§3.4。缓存不设单资源或总容量上限，不以缓存容量拒绝执行；共享缓存、每 step 私有索引/解码及其实际资源消耗不折算为槽 quota。该规则不取消独立的上传、块大小、不可信解析及 WS 队列限制。
+--- line 115
+115: | 节点指标 | 默认 60 秒；成功样本年龄 >默认 180 秒 unknown，分别由 node_sample_interval_sec / node_sample_stale_sec 配置 | 每轮冻结设置修订，single-flight 不重叠；验身份、boot、单调 seq、重放、采集/接收时间/字段；失败或设置变更不续 last-good/心跳 |
+116: | bus 指标 | 默认 10 秒；stale=3×bus_sample_interval_sec，默认 30 秒 | 每轮冻结设置修订，single-flight 不重叠；变更/HTTP/WS 查询/TCP-only 不续成功采样或独立心跳 |
+--- line 118
+118: 节点主机指标与受管进程快照由独立 dfc-report 采集端经 TLS 主动上报，默认 60 秒采样；平台维护连接（Linux SCP、Windows WinRM HTTPS）仅用于固定 install/stop/uninstall 入口，不作为指标读取通道。worker、report、NATS 与 step 子进程快照 latest only，每节点最多 256 个进程记录；超过上限整份样本拒绝并将该采样结果标为 unknown，不截断接收。missing、stale（>180 秒）或 invalid 样本均为 unknown。读取指标的 GET 只读服务端最新快照，不扫描主机、不执行命令、不读取命令行、环境变量或 secrets；不保存历史进程快照、不添加诊断端点。现有 report 不等于该完整快照生产者或生命周期实现；相关采集/维护实现及验收仍未完成，测试与验收 UNRUN。
+--- line 133
+133: | 上传根 | `DFC_NODE_UPLOAD_ROOTS`：JSON 对象，键为已登记 `node_id`，值为预置并验证的 Linux 绝对上传根数组；不是 `*_LINUX` 键。仅由 API 上传子系统读取；多项时固定采用数组第一根，创建 upload intent 时冻结选定根及策略摘要，调用方不可选根、换根或覆盖配置。根必须独立于安装、数据、NATS store、恢复/备份目录。缺失、空或未验证即拒绝上传，不自动创建或扩大，Windows 暂不支持上传 |
+--- line 136
+136: | 运行调度策略 | 目标 `stage_fifo_fit_v1`，规则权威见[主架构 §6.2.5.1](数织云DFC架构设计.md#6251-放置与排队)。FIFO 持久序号；整装等待60s、保护资格60s；整数最大流判完整可行性，单步移动优化最多4096次；求解计算片每10000残量边检查或10ms让出。均为版本化算法常量，不增 EXACT25、不提供在线覆盖或新环境变量。已排队 stage 冻结版本/常量/权重，部署须兼容其版本；不支持的旧版本标相关队列未就绪并告警，不静默套新策略。保护只保留空槽，不抢占 running/continuous/unknown。重启先核策略版本、控制修订、准备事实、原保护及真实 reservation，不能丢保护重新排位或自动续跑旧 execution；持续/未知占满无启动ETA |
+--- line 140
+140: 安装允许根及受保护目录是 dfc-node 远程受理/执行端的部署配置；上传根、终端/上传预算与 staging 是 dfc-api 会话/上传子系统的部署配置，不错误下发为 node 预算。管理员修改受控配置并重启相应角色生效，各消费进程使用同一规范化策略摘要；安装策略缺失/非法只阻断 install，终端/上传配置缺失/非法只阻断对应能力，不停普通运行或启用任意默认根。`GET /settings/catalog` 按现有部署目录规则只读展示来源、摘要、生效及重启要求，不写入在线 EXACT25。受理将摘要冻结进原操作，目标机传输前再次核策略和真实目录；中途变更或符号链接/重解析点替换阻断，不悄悄按新根继续。Linux 按真实绝对路径/大小写及目录边界，Windows 按卷与规范化大小写/分隔符/重解析点处理；拒绝根、相对路径、UNC/设备命名空间及穿越，不用前缀字符串代替祖先判断。安
+--- line 172
+172: **本节是部署/验收合同，不是当前安装脚本已配置的证明。** PG 参数由数据库运维写入受控 `postgresql.conf`/服务启动参数、`pg_hba.conf` 和 OS 服务配置，不写入 EXACT25，也不由普通 DFC 启动或 readiness GET 自动修改。D-260 已确认：页面不提供 PostgreSQL 配置写入口，DFC 不因页面归档状态展示而获得修改配置、执行 `ALTER SYSTEM` 或触发 reload/restart 的授权；归档配置变更仍走数据库运维受控部署流程。经授权的页面仅展示非敏感只读状态，不能把状态展示或设置目录元数据转换为配置写能力。以下以候选 PostgreSQL 17 为依据，冻结实际版本后逐项复核；硬件相关参数必须在部署清单登记实际值、容量依据、来源和生效方式，不复制无依据的统一调优数值。
+--- line 182
+182: | `ssl` / `ssl_cert_file` / `ssl_key_file` / 客户端 `sslmode` | 跨主机 PG 使用服务端 TLS，客户端 `verify-full` 及受信 CA/名称；证书路径、私钥 ACL、到期和轮换纳入清单；不新增客户端证书/mTLS 目标 | 按冻结版本核 reload/重启语义；用实际 DFC 连接身份验证 |
+--- line 214
+214: | SSH/安装 | `DFC_KNOWN_HOSTS` 无回退；node CLI `--known-hosts` 优先；两 OS install roots 与 `DFC_NODE_PROTECTED_PATHS` 见 §3.1 | host key 缺失 fail closed；冻结平台/安装归属/策略，不自接收任意目标；固定 executor 开关另见下表 |
+--- line 233
+233: | resource | 公共参数；interval300秒、limit10、`--max-rows=5000000`、重复 `--resource` | 与资源文件解析预算不同，数据源限时/快照和实际候选集另核 |
+--- line 239
+239: **monitor 子角色参数与角色续租合同**：认可 `DFC_MONITOR_ROLE_ARGS` 作为部署级、非秘密的受控参数入口，不新增在线设置键。白名单允许 `resource=--interval <正整数秒>`，覆盖内置 resource 60 秒轮询配置；另允许 node 的 `--execute-os-operations`（无值开关，缺省关闭）及 `--known-hosts <受信绝对路径>`。node 执行开关仅启用接口 §9.13.1 的固定 OS executor，不开放 shell、任意路径或任意服务操作；known_hosts 必须由部署方预置、权限受限且无符号链接越界，启动时验证可读性及归属，连接仍严格验证主机身份，不允许自动接受/写入未知主机。Windows 使用既定 WinRM HTTPS 信任验证，不能以 known_hosts 替代。环境与角色 a
+--- line 243
+243: **NATS 服务端原生配置也必须交付**：逐 NODE 登记 `server_name`、监听接口/`port`（模板4222）、监控绑定/`http_port`（模板8222）、`max_payload`（模板16MB）、`jetstream.store_dir`、`max_file_store`（模板45GB）、`sync_interval`（模板always）；必要 `tls.cert_file/key_file/ca_file`、`authorization.users[].user/password/permissions`，以及实际采用的 `cluster.name/host/port/routes` 和独立 route 安全/ACL。这里是源码模板值，不是冻结生产值；无认证模板不得直接投产，8222不得公网裸露，安全模板也不证明逐节点最小ACL/轮换/真实落盘。NATS 及
+--- line 245
+245: 本表依据配置、各CLI、systemd/source launcher和NATS模板只读审计，描述现有入口与目标差异，不是部署执行记录。全部入口/参数本轮未运行；目标初始化器、完整冻结manifest、配置目录与状态展示的实现进度以差异文档为准。
+--- line 249
+249: 系统配置唯一在线目录为 **EXACT25**：现有 17 键（原 11 + 六 PG 日键）加下表八键；不收 `resource_retention_days`，不另造资源天窗口。`GET /settings/catalog`及GET `/settings`仅具settings模块访问的账户读取非敏感状态/来源；AUDITOR仅audit。GET/PUT `/settings`保持平面25键，强ETag/CAS整组提交，写入仅SUPER。updated_at/updated_by、目录 metadata 与请求 confirm_retention_shorten 不计在线键。设置初始化保合法已有值、仅补缺失，非法/冲突整组拒绝并审计；这是设置行的规则，不否认仓库现有base/delta SQL、manifest checksum登记、PG初始化锁及安装入口等局部实现。目标部署不执行历史结
+--- line 258
+258: | max_chain / grayscale_blocks / require_manual_confirm | 新安装初值 50 / 3 / true；新流程省略链长时继承创建时设置并持久化，发布/执行冻结流程值，后续设置不回写已有值；灰度与确认策略随发布固定，不绕过等待确认 |
+--- line 273
+273: | node_sample_interval_sec | 60 | int 10..3600 | 下一采样轮读取并冻结设置修订 |
+--- line 275
+275: | bus_sample_interval_sec | 10 | int 1..60 | 下一采样轮冻结；stale 派生为 3×interval，无独立 stale 键 |
+--- line 277
+277: | gc_interval_sec | 3600 | int 60..86400 | 下一 GC 轮读取并冻结设置修订 |
+--- line 284
+284: GC 默认每小时由独立 maintenance 身份在 PG advisory lock 下单写，默认每批 5000 行、间隔 50ms，按上述冻结配置运行；连续 3 失败 P2，记录设置修订/watermark/行数/失败并续跑，锁不是控制 leader。先锁定复核保留期及活动 execution、PREPARED/payload、PG/sink unknown、恢复/重放、build/release、物化、资源、审计/备份 pins；过期仅候选，父删除不绕引用。审计 ≥90 天、普通身份无 DELETE/TRUNCATE，需归档先归档。资源至少保留 current 与最近 resource_min_versions 版（默认 10）；任何 pin 的保护更强，全部相关 pin 解除才可删，不引入天数窗口。
+--- line 299
+299: - 正常存储可用、冻结源/目标能力及恢复账/payload 完整才有允许重复的 at-least-once；永久丢盘/账缺失/源过期仅原 identity/hash 可校验重建且 sink 明确才恢复，否则失败/unknown 人工处置，不 reset latest/建空 stream。
+300: - 每 execution 独立 stream，每条 stream 入边一个 durable 覆盖全部 partition、消费账/EOF 逐 partition。冻结实际 home broker/placement 并 read-back，不能从本地 4222/种子推断。按承载 stream/在途/store/余量计预算，30GiB 非证明；落后/耗尽前背压或明确失败。
+--- line 307
+307: | pause/stop/fail | pause 无 EOF、裁剪继续；graceful stop 完冻结边界/连续账/EOF/下游排空/flush/退出，force/failed 保未知/资料 |
+--- line 316
+316: - sink unknown 先隔离旧 writer，保 execution/delivery、identity/源范围/payload、attempt/epoch、目标指纹/pins。授权者在目标受控工具逐范围核对，记证据/时间/结论/批准人；仅确认已写/未写按冻结语义续做，仍未知 blocked_unknown，不自动 retry/rerun/backfill/GC。publication unknown 独立 operation/冻结产物/指针收据对账，不跨域清状态/制造 exactly-once。
+317: - 资源首发来源仅手工字典、受控文件及 SQL，OBJECT 与目录扫描后续；内部备份对象存储保持不变。字典草稿可变、运行版本不可变；publish 固 draft_revision/完整 schema/rows 摘要并原子成版，冲突不混。import staging 验权限/大小/hash/schema/行限、冲突显式处理；export 固 revision：JSON 分页，CSV/XLSX 为有界完整文件，不截断、不扩通用结果查询。文件/SQL 刷新固定来源修订及快照，意图、定时跳过和处理上界持久化；失败保留旧 current，恢复不重复触发，见接口 §9.10。备份含草稿、immutable、指针/pins。
+318: - offboarding 撤 session/节点 Bearer/NATS 独立凭据/缓存，交接活动/paused/unknown/恢复/release/资源责任；转让不改历史 execution 冻结 workspace/owner，访问看当前动作/member。不得自动停全部/清历史/放 pins。
+--- line 322
+322: 此能力改变的是显式 execution 后续新输入绑定，不是包、发布、初始资源版本或资源字节热替换。execution/step 各有完整不可变 `resource_set`（每个 binding 位点均列出，包括未变项）；`dfc_execution_resource_scope` 保存 initial/active 集及 scope revision，`dfc_resource_update` 和 `dfc_resource_update_step` 保存冻结请求、控制 revision、逐 step 目标/state/ready/首输入/时间。请求 revision 初值 1；请求/步骤状态、准备收据、ready/首采用/结束事实发生持久变化时同事务增一次，多项变化只增一次；GET、幂等重放及无变化回执不增，与 execution 控制及 scope revision 独立。inpu
+--- line 326
+326: **生产推进责任**：受 OS 单实例监管的常驻 `dfc-scheduler` 持有并续约当前内部角色租约，主 tick 调 `advance_updates(db, limit=batch)`，按批扫描未结束更新并逐项在短事务复核完整冻结候选及独立 preparation_id/generation/principal/worker_boot 收据；准备授权不使用唯一 runtime lease，实际计算仍核 runtime attempt/owner/lease/epoch，推进 accepted→preparing 及准备齐备后的 preparing→ready；worker/events 只报告准备事实，不能 promote active scope。ready→applied 仍由新输入 `adopt_input` 首绑定、结束关闭由 `finish_open_updates`
+--- line 330
+330: 1. 用户显式选 execution/step/每个 binding 的完整目标资源版本，不读 `current` 补差量；受理事务核 execution/step 状态与 expected 控制/scope revisions，校验完整目标集、直接绑定 execution 冻结 flow workspace 的精确私有资源引用及目标授权（新建引用核源 active 成员+resource.read，既有引用不重验源成员/共享）、发布摘要、兼容预检，并冻结全部候选 worker。目标必须精确包含绑定位点全集。
+331: 2. 候选 worker 对完整资源材料、schema/键/codec/规范顺序、全量 `one` 唯一性及 `first/all` 稳定顺序和所需索引验证；SQL 读完整一致快照，不跨时分页拼表；多库不保证共同源时点原子性。逐候选及索引准备收据记录 request/resource_set/candidate/preparation_id/generation/principal/worker_boot 与结果/时间，授权+持久 outbox 同事务并按既有定向控制通道重投；全部冻结候选当前有效授权和索引收据齐备才 ready。boot/身份/重派先撤销旧授权收据再增代际；不静默替换冻结 node，缺候选不推进。运行采用另核当前 attempt/owner/lease/epoch 与本机材料。任何失败则 `failed`，所有 active scope 不推进，旧版可继续。
+--- line 336
+336: UI 展示兼容预检、受理、准备、ready、逐步骤首采用、失败和用户显式重试；`202` 仅表示受理。失败/未支持/版本冲突不得被展示为成功，GET 纯读无准备、修复或推进副作用。权限按对应业务模块访问及账户在冻结执行空间的成员和空间模块动作校验：资源输入变更、执行状态读取与目标资源读取各自独立；SUPER全局管理，AUDITOR仅audit，成员无动作无数据。已有固定版本引用按sourceID+immutable version+targetspace解析，不因分类移动/改名/关共享撤销，也不在新build/publish/execute重查当前共享；源删除后的新解析明确失效，已受理执行pin保留；不泄漏客户值或对无权用户披露资源存在性。详见[接口契约](接口契约.md) §9.10.3。
+--- line 342
+342: 角色可增加 remark≤1000 与创建/更新来源；copy_from 只说明独立权限快照来源，不建立继承或后续同步。内置角色限制、自定义最多 20 个保持不变。角色仅保存17模块布尔访问，不保存业务动作等级；账户的业务动作单独绑定空间和模块。metadata仅描述模块/动作作用域、危险操作与确认提示，不授予权限。成员生命周期补 removed_by、updated_at/by、note≤1000，沿用现有 revision/CAS，无成员子角色。
+--- line 348
+348: 按 source 节点的 `spec.no_data_alert` 配置，默认 enabled=false、timeout_sec=300（60..604800 秒）、startup_grace_sec=300（0..604800 秒）、severity=warning（critical/warning/info）。仅 continuous 且 connector 具备可信 idle capability 可启用，首发 Kafka。值随 flow release/execution 冻结，系统配置目录只导航 source 节点，不增减 EXACT25。
+--- line 350
+350: 冻结画布逻辑 source 到全部并行展开 execution step/partition 的映射并按整个 source 聚合，不能按 shard 各报。所有应读分区/片都须稳定分配、健康 poll、无读取缓存/背压/暂停恢复且均可信 empty 才累计；缺一片为 unknown，零分区也非空闲。任一片新记录（即使之后被过滤、输出为零）在过滤/攒块前重置。无分区/rebalance/断连/unknown 非 empty；不能以 lag=0/出站零速率证明。非 eligible→eligible 或重启重新宽限；先经过 startup_grace_sec，再累计 timeout_sec 连续空闲，两阶段 additive，不合并或二选一。不累计暂停/背压/未知，不承诺持久连续计时。已有报告按 attempt/epoch/seq/时效拒过期，不增加指标历史。
+--- line 364
+364: 1. 每次启动核冻结目标schema manifest。结构一致才继续；仅缺DFC表时由唯一初始化器受控补建并复核。结构不一致仅在显式dev/test且证明DFC专属schema、manifest归属、无其他应用/外部依赖/未知对象时允许重建该schema；生产或环境未声明（默认生产）拒绝且不删除。禁止按dfc_前缀猜归属、跨schema级联、历史迁移/回填/双读或页面清库API。现有 `DROP SCHEMA public CASCADE` 的 prefix-only 重建是 P1 必须修复项，不得以显式开关或本机验证库当作安全证明；生产及默认环境禁止，dev/test 也只有专用 schema、trusted manifest、完整所有权与无外部依赖证明齐备才可重建，本轮无代码修复证据或 DB 操作。账号初始化/恢复另走审计入口，不手写password_hash。
+--- line 367
+367: 4. 保业务版本/状态：model.version 仅 build，current_version/flow.release 线上；候选/人工灰度/确认后与 publication completed 同事务 CAS。snapshot 完整/schema_version 正确、flow 目标/DS 冻结；正常 watermark 不替源账，失败/补数不前移。
+--- line 377
+377: **本节是目标，不是现有初始化脚本已完成的证明。** 冻结manifest必须覆盖表/列/类型/约束/索引/视图及对象归属，不能只比数量、迁移最大版本或dfc_前缀。当前已有base/delta SQL、manifest checksum登记、PG初始化锁及安装入口；尚缺实际对象结构/归属核验、受控补缺、安全重建、生产门禁及有界等待的完整闭环，不能将局部实现视为本节交付。唯一初始化器持PG初始化锁，完成受控补缺或获准dev/test重建后原子记录manifest身份并复核；其他角色有界等待后只读核验，超时/部分完成不ready。结构一致启动不写历史数据，生产不重建；GET探针永不DDL/bootstrap。账号初始化、备份、修复、安装、远程执行和恢复仍分别授权。除monitor dry-run外，其他--once可能写账，旧--migrate-only不能当只读探针。
+--- line 382
+382: | B PG与持久结构 | 每次启动按冻结manifest核结构与归属；唯一初始化器在PG锁内受控补建缺失DFC表，或仅在显式dev/test专属schema且无未知对象/外部依赖时重建；其他角色等待后按实际最小权限只读核验。再核配置、UTC/持久性、连接预算、引用key及§3.1.1备份证据，不打印秘密 | 生产/未声明环境结构不符直接拒绝且不删；权限、归属、依赖或锁结果unknown均不重建、不ready。不得按前缀删、用旧迁移最大版本代替manifest或部分完成先接流量；GET不写结构/账号 |
+--- line 385
+385: | E 工作准入 | 冻结执行/版本/resource_set/设置，核全候选不可变材料/hash/凭据/索引、当前 owner/attempt/epoch、独立 heartbeat/report、隔离、broker 实际 placement/routes/store/wire 限额与原子槽预留；DB 短事务/锁/CAS 无网络 IO | 无合格 worker 保持待调度，不造失败 execution/空 lease；不因监控样本“ok”绕过执行门禁。unknown 保留保护事实和占用，不盲重放 |
+--- line 397
+397: | dfc-sched | PG/角色 lease 与 fencing、有效 enabled、冻结调度设置/时区、持久计划/游标、资源 update 推进和 worker 准入证据；恢复后不得自动续跑旧 execution | 拿到 sched lease 不是已有可派工 worker；空池不制造业务失败 |
+--- line 399
+399: | dfc-node（服务主机协调者） | PG/角色 lease、节点身份/凭据修订、报告与维护操作账；启用固定 executor 时另核显式执行开关、known_hosts/平台支持、冻结安装归属/保护根、OS 锁和固定 preflight 制品 | 不是 NODE 上新增采集常驻进程；报告 GET 不 SSH。executor 未启不伪称已执行安装/停止 |
+--- line 403
+403: | step 子进程（临时） | 冻结 plan/代码/IO hash/材料、当前 attempt/owner/epoch、受控工作目录/预算/凭据、输入身份与 resource_set、输出提交/退出对账 | 非新常驻服务；启动不证明外部 sink 成功，unknown 不造 ACK/释放占用 |
+--- line 431
+431: **PG 原子意图**：删除 producer 在同一短 PG 事务锁空间并 CAS `workspace_revision`，核原 Idempotency-Key/规范请求 hash（同 key 异 hash 拒绝），冻结 tombstone、actor/requested_at、完整安全审计快照与唯一 outbox 事件；递增 revision 并冻结写入/新引用。`operation_id`、`event_id=operation_id`、workspace_revision、request_hash 与快照从此不可改，重试沿用原意图。此事务无网络 IO；outbox 只保证待派发，不是独立恢复日志持久证明，也不允许先返回删除 202 或清理。
+--- line 433
+433: **独立追加服务**：dispatcher 用短租约领取原 outbox，提交到独立故障域、独立凭据/信任配置的受控 append-only journal 服务；不是同机文件、PG outbox 或 backup 台账。记录含 `schema_version`、`event_type`、`event_id`、`workspace_id`、`operation_id`、`workspace_revision`、`requested_at`、`requested_by`、`request_hash`、`audit_snapshot`、`previous_record_hash`、`record_hash`、`key_version` 及 detached Ed25519 `signature`。`requested_by` 是冻结 actor 标识，不含 bearer/秘密；快照只含恢复/审
+--- line 435
+435: 服务负责全局串行 append/hash chain：追加前读取可信 head，以 expected previous_record_hash/sequence CAS；并发前序冲突重读 head、按同一冻结事件重新构造 chain envelope，不覆盖旧记录。event_id 唯一；同 id 同冻结内容返回原记录/收据而不重复 append，不因 head 已推进改写原链，异内容为 conflict。服务持久后返回单调递增 `sequence/cursor`、记录 hash 与签名收据；dispatcher 回读该 id 的权威记录，核所有冻结字段、规范 hash、签名、前序与 cursor，再于 PG 以原 workspace_revision/operation_id/outbox 状态 CAS 记录 `journal_ref`、`journal_hash`、`journal_a
+--- line 437
+437: **unknown 与失败**：append/回读/PG COMMIT 超时或网络不明保留冻结、原意图/幂等占位和 outbox，响应 `503 common.not_ready`，不释放 key 另建删除。按同 event_id 查询：精确同内容且链/签名有效则补 PG 确认；只有权威一致性查询证明该 id 从未 append 才可同 id 重投，查询不可达/最终一致“未找到”不是证明。异内容、签名错误、断链或游标回退进入 quarantine，禁止清理/重投掩盖；人工隔离并保留证据。状态 GET 纯读，不触发 append/修复/确认；后台 dispatcher/reconciler 可持原身份按相同 CAS 对账。独立日志至少保留至所有可能复活该空间的备份 chain、tombstone 与 audit 保护均过期，不因空间 deleted 或普通台账 TTL 提前删。
+--- line 439
+439: **confirmed 收尾与 revision 漂移合同**：后台必须有界扫描已确认但未完成的意图，复用原 operation_id/event_id 与原冻结请求，不依赖用户重发，不把 confirmed 降回待追加、不重复写日志；GET 仍纯读。日志确认只证明意图持久，不能作为跳过版本、安全保护和清理证明的能力。原 workspace_revision/request_hash/audit_snapshot 不得改写为最新 head；锁内另记 observed_head_revision、该次推进前后 revision、原意图关联与阶段结果，形成可核对的单调推进证据链。只有同一墓碑/operation、独立日志已核验、空间持续冻结、无新业务写入且 revision 差异能逐项归因于本删除流程的合法状态转换时，才可在当前 head 上 CAS 收尾；不能用 allow_revision
+--- line 441
+441: 空间行缺失或 deleted_at 已写只能证明局部现状，不足以把墓碑置 completed。必须持原意图核对完整归属清单、在线业务行和自有 payload 的逐项清除证据，以及 execution/lease/reservation/pin、恢复/备份/审计与外部对象保护；清理结果 unknown 保持 unknown/blocked，对原外部操作查询对账。retention/purge 同时核原冻结 revision 与有证据的推进链，不假设最终 head 恒等于 frozen_revision+1，也不凭布尔漂移开关放行。已有实现缺少链证据时继续冻结保留；本合同不授权回填真实墓碑、强删任何现存对象或把同机 records.log 当 D-05 独立日志。
+--- line 453
+453: 3. 重放全部适用 tombstone/审计事实至 PG 并核幂等结果，不把请求状态倒退或复活删除空间；按冻结删除意图安全清理。引用未知先隔离，不删除仍被恢复/备份/pin/audit 使用的对象。独立确认、PG CAS 与引用对账未完成，不开放对应空间或清理。
+454: 4. 逐 execution/STEP lease/attempt/epoch/reservation、源位置、broker stream/durable/在途及外部 sink 已知/未知效果逐项对账；并核完整 initial/active/history resource_set、step scope/update revision、候选准备收据与每 input_identity 原 resource_set/input_sha256 绑定，不按恢复时 current 重绑。unknown 保留证据和占用；恢复不会撤销外部已生效写入，不盲重放。**绝不自动续跑旧 execution**；完成旧 writer 隔离、逐项权威核对和授权决策后才可按冻结身份受控处理，不整体 resume。
+--- line 459
+459: 总线监控只实时展示流量、积压、耗时、质量及采样时间，不持久化历史监控数据、不建时序表/分区或历史聚合查询。每个流向/权限范围过滤后呈现有界内存的最新样本和短窗速率；断线重连获取新快照，样本缺失/过期/unknown 不补 0、不称连续或历史完整。此规则不影响任务恢复账、消费确认、审计、应用日志及备份。
+--- line 461
+461: 测试 §7/§9—§12 保留全候选/换 worker、stage 槽、双 broker routes/placement/断网、本机重启/计划停/重复拒绝/PG 不风暴、独立备份及 24h。总线观测只验实时指标/采样时间、权限过滤、断线新快照及 unknown 不补 0，不验证历史储存/查询/保留。Windows+WSL 合并共享 CPU/内存/盘，不证独立宿主/备份故障域；100 nodes/5000 steps/R3 仅资源具备后另验。

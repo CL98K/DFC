@@ -1,0 +1,132 @@
+﻿task-32 restart evidence  ts=20261203-193918  base=http://127.0.0.1:8899
+
+=== 1. process tree (python.exe: monitor + controls) ===
+63392 parent=56924 :: "C:\Users\black\AppData\Local\Programs\Python\Python313\python.exe"  "C:\Users\black\Desktop\WorkerSpace\DFC\deploy\servicectl\windows\run_with_env.py" "C:\ProgramData\dfc\etc\dfc-monitor.env" --module dfc.cli.monitor -- --interval 5 
+53076 parent=63392 :: C:\Users\black\AppData\Local\Programs\Python\Python313\python.exe -m dfc.app
+64884 parent=63392 :: C:\Users\black\AppData\Local\Programs\Python\Python313\python.exe -m dfc.cli.scheduler
+63664 parent=63392 :: C:\Users\black\AppData\Local\Programs\Python\Python313\python.exe -m dfc.cli.resource --interval 60
+12496 parent=63392 :: C:\Users\black\AppData\Local\Programs\Python\Python313\python.exe -m dfc.cli.node_agent
+monitor_pid=63392
+ASSERT monitor-is-parent-of-4-controls: PASS
+ASSERT no-worker-report-processes: PASS
+
+=== 2. login and endpoint bodies ===
+login_http=200
+token_len=46
+=== GET /readyz http=200 ===
+{"ok": true, "role": "api", "instance": "api-0", "dependencies": {"database": {"state": "ok", "reason_code": "ok", "checked_at": "2026-12-03 19:39:18"}, "schema": {"state": "ok", "reason_code": "ok", "checked_at": "2026-12-03 19:39:18"}, "keyring": {"state": "ok", "reason_code": "ok", "checked_at": "2026-12-03 19:39:18"}, "settings": {"state": "ok", "reason_code": "ok", "checked_at": "2026-12-03 19:39:18"}, "lease": {"state": "unknown", "reason_code": "lease_missing", "checked_at": "2026-12-03 19:39:18"}, "backup": {"state": "unknown", "reason_code": "backup_unknown", "checked_at": "2026-12-03 19:39:18"}}}
+
+=== GET /api/v1/readiness http=200 ===
+{"code": 0, "message": "ok", "data": {"sampled_at": "2026-12-03 19:39:18", "roles": [{"role": "api", "instance_id": "api@LAPTOP-VRCP42O5:53076", "state": "active", "last_heartbeat_at": null}, {"role": "sched", "instance_id": "scheduler@LAPTOP-VRCP42O5:64884", "state": "active", "last_heartbeat_at": null}, {"role": "resource", "instance_id": "resource@LAPTOP-VRCP42O5:63664", "state": "active", "last_heartbeat_at": null}, {"role": "node", "instance_id": "node@LAPTOP-VRCP42O5:12496", "state": "active", "last_heartbeat_at": null}], "checks": [{"name": "postgresql", "ok": true, "state": "ok", "detail": "连接可用"}, {"name": "schema", "ok": true, "state": "ok", "detail": "目标 schema manifest 一致"}, {"name": "bus_backend", "ok": true, "state": "unknown", "detail": "没有总线观测样本"}, {"name": "keyring", "ok": true, "state": "ok", "detail": "DFC_SECRET_KEY 已配置"}], "dependencies": {"postgresql": {"state": "ok", "checked_at": "2026-12-03 19:39:18"}, "tls": {"state": "unknown", "detail": "本构建未配置 TLS 监听/mTLS 终结"}, "worker_isolation": {"state": "unknown", "detail": "worker 运行在 NODE 主机、由节点 OS/servicectl 监管，控制面不观测其进程"}, "backup": {"state": "unknown", "last_success_at": null, "age_seconds": null, "rpo_target_seconds": 900, "rto_target_seconds": 3600, "retention_days": 30, "drill_at": null, "detail": "台账中没有任何成功备份记录；从未执行过隔离恢复演练（dfc_backup_drill 为空）（readiness 只报告台账事实，不声称已达成 RPO/RTO）"}, "high_availability": {"state": "not_provided", "detail": "单一 PostgreSQL 实例，未提供复制/故障切换；readiness 不构成 HA 声明"}}, "ready": true, "blocked_reasons": [], "pg_archive": {"quality": "fresh", "quality_reason": null, "sampled_at": "2026-12-03 19:39:19", "target_dir": null, "pending_restart": false, "settings": {"archive_command": {"value": "D:\\LenovoSoftstore\\pgsql\\bin\\dfc_archive_wal.bat \"%p\" \"%f\"", "pending_restart": false}, "archive_mode": {"value": "on", "pending_restart": false}, "archive_timeout": {"value": "300", "pending_restart": false}, "wal_level": {"value": "replica", "pending_restart": false}}, "archiver": {"archived_count": 1683, "failed_count": 3, "last_archived_wal": "000000010000000E000000F5", "last_archived_time": "2026-12-03 19:37:22", "last_failed_wal": "000000010000000800000077", "last_failed_time": "2026-11-29 22:39:36", "stats_reset": "2026-11-21 22:03:13"}}}}
+
+=== GET /api/v1/system-status/services http=200 ===
+{"code": 0, "message": "ok", "data": {"items": [{"component": "dfc-api", "node_id": null, "instance_id": "api@LAPTOP-VRCP42O5:53076", "liveness": "alive", "readiness": "ready", "observed_at": "2026-12-03 19:39:12", "received_at": "2026-12-03 19:39:12", "last_seen_at": "2026-12-03 19:39:12", "age_sec": 6, "stale": false, "evidence_source": "self", "quality": "valid", "quality_reason": null, "reason_code": null, "evidence_revision": 5793}, {"component": "dfc-scheduler", "node_id": null, "instance_id": "scheduler@LAPTOP-VRCP42O5:64884", "liveness": "alive", "readiness": "ready", "observed_at": "2026-12-03 19:39:11", "received_at": "2026-12-03 19:39:11", "last_seen_at": "2026-12-03 19:39:11", "age_sec": 7, "stale": false, "evidence_source": "self", "quality": "valid", "quality_reason": null, "reason_code": null, "evidence_revision": 5791}, {"component": "dfc-resource", "node_id": null, "instance_id": "resource@LAPTOP-VRCP42O5:63664", "liveness": "alive", "readiness": "ready", "observed_at": "2026-12-03 19:39:11", "received_at": "2026-12-03 19:39:11", "last_seen_at": "2026-12-03 19:39:11", "age_sec": 7, "stale": false, "evidence_source": "self", "quality": "valid", "quality_reason": null, "reason_code": null, "evidence_revision": 5787}, {"component": "dfc-node", "node_id": null, "instance_id": "node@LAPTOP-VRCP42O5:12496", "liveness": "alive", "readiness": "ready", "observed_at": "2026-12-03 19:39:11", "received_at": "2026-12-03 19:39:11", "last_seen_at": "2026-12-03 19:39:11", "age_sec": 7, "stale": false, "evidence_source": "self", "quality": "valid", "quality_reason": null, "reason_code": null, "evidence_revision": 5789}, {"component": "dfc-monitor", "node_id": null, "instance_id": "monitor@LAPTOP-VRCP42O5:63392", "liveness": "alive", "readiness": "ready", "observed_at": "2026-12-03 19:39:10", "received_at": "2026-12-03 19:39:10", "last_seen_at": "2026-12-03 19:39:10", "age_sec": 8, "stale": false, "evidence_source": "self", "quality": "valid", "quality_reason": null, "reason_code": null, "evidence_revision": 5785}], "snapshot_revision": 5793}}
+
+=== GET /api/v1/system-status/dependencies http=200 ===
+{"code": 0, "message": "ok", "data": {"items": [{"component": "postgresql", "liveness": "alive", "readiness": "ready", "checked_at": "2026-12-03 19:39:12", "last_success_at": "2026-12-03 19:39:12", "received_at": "2026-12-03 19:39:12", "age_sec": 6, "stale": false, "evidence_source": "self", "quality": "valid", "quality_reason": null, "evidence_revision": 5785}], "snapshot_revision": 5785}}
+
+=== 3. bounded backoff (kill api python, sample :8899 every 2s) ===
+kill_pid=53076 at 19:39:19.103
+kill: ok
+t=0.2s listen=no pids=[] netstat=[]
+t=2.3s listen=no pids=[] netstat=[]
+t=4.4s listen=no pids=[] netstat=[]
+t=6.7s listen=no pids=[46272] netstat=[]
+t=8.8s listen=yes pids=[46272] netstat=[46272]
+t=11.0s listen=yes pids=[46272] netstat=[46272]
+t=13.1s listen=yes pids=[46272] netstat=[46272]
+t=15.3s listen=yes pids=[46272] netstat=[46272]
+t=17.4s listen=yes pids=[46272] netstat=[46272]
+t=19.5s listen=yes pids=[46272] netstat=[46272]
+t=21.7s listen=yes pids=[46272] netstat=[46272]
+t=23.8s listen=yes pids=[46272] netstat=[46272]
+t=26.0s listen=yes pids=[46272] netstat=[46272]
+t=28.1s listen=yes pids=[46272] netstat=[46272]
+t=30.2s listen=yes pids=[46272] netstat=[46272]
+t=32.3s listen=yes pids=[46272] netstat=[46272]
+t=34.5s listen=yes pids=[46272] netstat=[46272]
+t=36.6s listen=yes pids=[46272] netstat=[46272]
+t=38.7s listen=yes pids=[46272] netstat=[46272]
+t=40.9s listen=yes pids=[46272] netstat=[46272]
+t=43.0s listen=yes pids=[46272] netstat=[46272]
+t=45.1s listen=yes pids=[46272] netstat=[46272]
+t=47.3s listen=yes pids=[46272] netstat=[46272]
+t=49.4s listen=yes pids=[46272] netstat=[46272]
+t=51.5s listen=yes pids=[46272] netstat=[46272]
+t=53.7s listen=yes pids=[46272] netstat=[46272]
+t=55.8s listen=yes pids=[46272] netstat=[46272]
+t=57.9s listen=yes pids=[46272] netstat=[46272]
+t=60.0s listen=yes pids=[46272] netstat=[46272]
+backoff_summary: first_yes_at=8.8 s, restart_pids=[46272], listen_transitions=2, window=60 s
+=== 4. journal: temp workspace delete 202 -> completed ===
+create_http=201
+workspace_id=ws_c071f0506b50
+workspace_etag="workspace-1" permission_revision=26
+member_remove http=200 uid=u815b4164f1d5
+workspace_etag_before_delete="workspace-1"
+delete_http=202
+=== DELETE /api/v1/workspaces/ws_c071f0506b50 ===
+{"code": 0, "message": "ok", "data": {"workspace_id": "ws_c071f0506b50", "operation_id": "del_d1f6ec0f2057", "state": "pending", "revision": 2, "status_url": "/workspaces/ws_c071f0506b50/deletion"}}
+
+poll t=0s http=200 state=completed
+=== final deletion status ===
+{"code": 0, "message": "ok", "data": {"workspace_id": "ws_c071f0506b50", "operation_id": "del_d1f6ec0f2057", "state": "completed", "revision": 2, "workspace_revision": 2, "phase": "completed", "blocked_reasons": [], "updated_at": "2026-12-03 19:40:21"}}
+
+get_after_delete_http=404 (expect 404)
+
+=== 5. task-36: ws_4af67157726f deletion state ===
+=== GET /api/v1/workspaces/ws_4af67157726f/deletion http=200 ===
+{"code": 0, "message": "ok", "data": {"workspace_id": "ws_4af67157726f", "operation_id": "del_612909d28937", "state": "completed", "revision": 15, "workspace_revision": 3, "phase": "completed", "blocked_reasons": [], "updated_at": "2026-12-03 19:32:38"}}
+
+
+=== 6. journal files (C:\ProgramData\dfc\journal) ===
+head.json exists=True records.log exists=True
+head.json:
+{"record_hash":"d11ee7d0787f1778a235a858ce4cd01236f297add1c8d0e5531e52a4fc9ab5b2","sequence":8,"updated_at":"2026-12-03 19:40:21"}
+records.log tail 2 (signature truncated 12+12):
+{"audit_snapshot":{"direction":"datasource","operation_id":"del_e65324c8998f","requested_at":"2026-12-03 19:27:11","requested_by":"u815b4164f1d5","status":"active","workspace_id":"ws_2475eecd0169","workspace_name":"task32-evidence-20261203-192710","workspace_revision":1},"event_id":"del_e65324c8998f:completed","event_type":"workspace.deletion.completed","key_version":"k1","operation_id":"del_e65324c8998f","previous_record_hash":"e62a3d85dc59f11bdb9d0a79281c41aadb4c2fd055aa9add671e44e757142bc7","record_hash":"3490fd11cb7bf7611828f8b80678a5ad6cda494def7ea2406a8e5aa5744f50ac","request_hash":"44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a","requested_at":"2026-12-03 19:27:11","requested_by":"u815b4164f1d5","schema_version":1,"sequence":7,"signature":"6eYAsDcSi4Ax...rrE8CvJ3Bw==","workspace_id":"ws_2475eecd0169","workspace_revision":1}
+{"audit_snapshot":{"direction":"datasource","operation_id":"del_d1f6ec0f2057","requested_at":"2026-12-03 19:40:21","requested_by":"u815b4164f1d5","status":"active","workspace_id":"ws_c071f0506b50","workspace_name":"task32-evidence-20261203-193918","workspace_revision":1},"event_id":"del_d1f6ec0f2057:completed","event_type":"workspace.deletion.completed","key_version":"k1","operation_id":"del_d1f6ec0f2057","previous_record_hash":"3490fd11cb7bf7611828f8b80678a5ad6cda494def7ea2406a8e5aa5744f50ac","record_hash":"d11ee7d0787f1778a235a858ce4cd01236f297add1c8d0e5531e52a4fc9ab5b2","request_hash":"44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a","requested_at":"2026-12-03 19:40:21","requested_by":"u815b4164f1d5","schema_version":1,"sequence":8,"signature":"9EpWYGup2ADU...kgPR2M/TBg==","workspace_id":"ws_c071f0506b50","workspace_revision":1}
+
+=== 6) 删除意图自愈日志（task-36 旁证，2026-12-03 19:44） ===
+# C:\\ProgramData\\dfc\\logs\\api.log 为 GBK/混合编码，UTF-8 解码 position 103 失败；GBK 可解但中文二次损坏。
+# grep -a -c "删除意图自愈\|reconcile" api.log = 0（无该 INFO 打点落盘）。
+# 权威替代证据 journal records.log：
+{ "event_id": "del_612909d28937:completed", "event_type": "workspace.deletion.completed", "sequence": 1, "operation_id": "del_612909d28937", "requested_at": "2026-12-03 12:07:56" }
+# 与墓碑对照：ws_4af67157726f state=completed phase=completed revision=15 updated_at=2026-12-03 19:32:38（重启前 12:15:13 仍 pending/cleaning）。
+# C:\\ProgramData\\dfc\\journal\\head.json = {"seq": 7, ...}；records.log 8 行。
+
+=== 7) 模型保存新契约线上冒烟（task-34，2026-12-03 19:50） ===
+login 200
+POST /api/v1/workspaces {"name":"task32-model-smoke","direction":"datasource"} + Idempotency-Key -> 201 ws_de91d40a3720
+POST /api/v1/workspaces/ws_de91d40a3720/categories {"name":"默认分类"} -> 201 ct_bc1188ab7d77
+POST /api/v1/resources {source_kind:"manual", schema: fields sku/title, unique_key:["sku"]} -> 201 resf71981236b0b
+POST /api/v1/resources/resf71981236b0b/publish {expected_draft_revision:1} -> 201 rv4b7c11414458 (columns SKU/标题, sha256 3fe4a92ad75f..., version_no 1)
+POST /api/v1/models {name:"task32-smoke-model", nodes:[]} -> 201 mdl_0f0aa5d75dfa draft_revision=1
+PUT /api/v1/models/mdl_0f0aa5d75dfa {"expected_draft_revision":1,"nodes":[resource 节点 spec={alias:"x",resource_kind:"dict"}]}
+  -> 400 err=common.bad_param message="resources节点「资源」还没有选择资源"（缺 resource_id 被拒）
+PUT ... spec={alias:"x",resource_kind:"dict",resource_id:"resf71981236b0b",resource_version_id:"rv4b7c11414458"}
+  -> 200 draft_revision=2（真实资源+版本被接受）
+备注：模型无 DELETE，临时模型 mdl_0f0aa5d75dfa 与资源留在临时空间 ws_de91d40a3720，按 task-34 记档不删除；控制台中文显示为 GBK 乱码，接口 JSON 为 UTF-8。
+
+=== 8) 清场（2026-12-03 19:56） ===
+# ws_8451d20c0401 (task32-probe-20261203-192723) —— 已永久删除
+PUT /workspaces/ws_8451d20c0401/members/u815b4164f1d5 (status=removed, If-Match "workspace-members-1") -> 200
+GET  /workspaces/ws_8451d20c0401/deletion -> 先 DELETE：202 {"operation_id":"del_15bf7cbcaf83","state":"pending"}
+poll /deletion t=0s -> 200 state=completed
+GET  /workspaces/ws_8451d20c0401 -> 404
+
+# ws_de91d40a3720 (task32-model-smoke) —— 无法走业务 API 清空，按实际状态记录
+GET  /workspaces/ws_de91d40a3720/members -> 1 名成员（u815b4164f1d5/admin, super）
+PUT  .../members/u815b4164f1d5 (status=removed) -> 409 workspace.member_in_use
+     data.blockers = ["dfc_model:1", "dfc_resource:1"]（成员名下仍有资产，需先转移/删除）
+DELETE /workspaces/ws_de91d40a3720 (If-Match "workspace-1") -> 409 workspace.not_empty
+     data = {"members":1,"categories":1,"assets":2}
+GET  /workspaces/ws_de91d40a3720/assets -> 404 common.route_not_found（该版本没有资产列表路由）
+现状：ws_de91d40a3720 active；GET /models/mdl_0f0aa5d75dfa 200；GET /resources/resf71981236b0b 200。
+原因：模型没有 DELETE/归档接口（task-34 口径），资源可删但删后成员仍因 dfc_model 阻塞，
+      因此该空间无法在“只走业务 API”的前提下永久删除；未使用 SQL，未删正式空间与业务资源。
+
+# 最终 GET /api/v1/workspaces（page_size=50）
+ws_16c02db6ec01  task30-验证空间      archived（task30 验收用，未动）
+ws_de91d40a3720  task32-model-smoke  active（阻塞项见上，保留待 LEAD 决策）
+ws_operator_builtin  内置算子库        active（内置，未动）

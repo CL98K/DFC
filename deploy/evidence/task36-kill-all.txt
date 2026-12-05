@@ -1,0 +1,15 @@
+# DFC §3.7 36 故障注入证据：全量 KILL（node + worker + launcher 链）
+# 模板：真机执行后逐项填写；未执行时结论保持 UNRUN。
+
+时间:
+版本:
+环境:
+命令:            # python deploy/scripts/fault_inject.py kill-all --execute --confirm --evidence-out ...
+观测:
+  - 注入前: 各服务 PID、监听端口、readiness 快照
+  - 注入: 全部进程被 KILL 的时刻与退出码
+  - 重建: launcher 是否全部重建；重建顺序、端口占用冲突、退避与限流
+  - 控制面: 停机窗口内 readiness（503 的 blocked_reasons）、API 可用性
+  - 恢复: readiness 200、roles 四项、心跳恢复、事件不重复
+结论: UNRUN
+未通过项:

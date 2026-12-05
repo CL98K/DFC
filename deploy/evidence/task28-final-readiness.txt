@@ -1,0 +1,22 @@
+# task-28 最终就绪证据（自动生成，勿手改）
+generated_at: 2026-12-03 11:42:11
+GET /healthz -> 200 {"ok": true, "role": "api", "instance": "api-0"}
+POST /api/v1/auth/login (account=admin) -> 200, token_len=46
+GET /api/v1/readiness -> 200 ready=True blocked_reasons=[]
+roles: [{"role": "node", "scope": "main", "instance_id": "node@LAPTOP-VRCP42O5:63876", "state": "active", "lease_epoch": 4, "lease_expires_at": "2026-12-03 11:43:34"}, {"role": "resource", "scope": "schedule", "instance_id": "resource@LAPTOP-VRCP42O5:1452", "state": "active", "lease_epoch": 17, "lease_expires_at": "2026-12-03 11:42:54"}, {"role": "scheduler", "scope": "main", "instance_id": "scheduler@LAPTOP-VRCP42O5:12484", "state": "active", "lease_epoch": 4, "lease_expires_at": "2026-12-03 11:43:40"}, {"role": "worker", "scope": "LAPTOP-VRCP42O5", "instance_id": "LAPTOP-VRCP42O5:65532", "state": "active", "lease_epoch": 4, "lease_expires_at": "2026-12-03 11:43:39"}]
+checks: [{"name": "postgresql", "state": "ok", "ok": true}, {"name": "schema", "state": "ok", "ok": true}, {"name": "bus_backend", "state": "unknown", "ok": true}, {"name": "keyring", "state": "ok", "ok": true}, {"name": "worker_pool", "state": "ok", "ok": true}]
+dependencies: {"postgresql": "ok", "tls": "unknown", "worker_isolation": "ok", "backup": "unknown", "high_availability": "not_provided"}
+GET /api/v1/system-status/services -> 200
+  dfc-api: liveness=alive readiness=ready stale=False age_sec=0 received_at=2026-12-03 11:42:11 rev=1715
+  dfc-scheduler: liveness=alive readiness=ready stale=False age_sec=2 received_at=2026-12-03 11:42:09 rev=1713
+  dfc-resource: liveness=alive readiness=ready stale=False age_sec=2 received_at=2026-12-03 11:42:09 rev=1709
+  dfc-node: liveness=alive readiness=ready stale=False age_sec=2 received_at=2026-12-03 11:42:09 rev=1711
+  dfc-monitor: liveness=alive readiness=ready stale=False age_sec=47 received_at=2026-12-03 11:41:24 rev=1685
+GET /api/v1/system-status/dependencies -> 200
+  postgresql: liveness=alive readiness=ready stale=False last_success_at=2026-12-03 11:42:11
+dfc_role_lease:
+node | main | node@LAPTOP-VRCP42O5:63876 | epoch=4 | active=true | secs_left=82.6
+resource | schedule | resource@LAPTOP-VRCP42O5:1452 | epoch=17 | active=true | secs_left=42.1
+scheduler | main | scheduler@LAPTOP-VRCP42O5:12484 | epoch=4 | active=true | secs_left=88.6
+worker | LAPTOP-VRCP42O5 | LAPTOP-VRCP42O5:65532 | epoch=4 | active=true | secs_left=90.0
+NATS /varz: {"server_name": "dfc-nats-01", "version": "2.12.14", "port": 4222, "auth_required": true, "tls_required": true}

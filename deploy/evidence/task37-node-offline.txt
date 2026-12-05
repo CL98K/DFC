@@ -1,0 +1,16 @@
+# DFC §3.7 37 证据：真实失联时序（node.offline）
+# 模板：真机执行后逐项填写；未执行时结论保持 UNRUN。
+
+时间:
+版本:
+环境:
+命令:            # python deploy/scripts/node_offline_timing.py --node-id <id> --peer-host <远端IP> \
+                 #   --peer-port 5432 --duration 240 --execute --confirm --evidence-out ...
+观测:
+  - 注入前: 节点最后有效心跳时间、timeout_seconds、heartbeat_policy
+  - 阻断: 规则命令、开始/结束时刻、对端不可达验证
+  - 告警: node.offline 条数（应恰好 1）、reason、data.timeout_seconds、last_heartbeat_at
+  - 时序: 发现时刻 - 最后心跳 ∈ [180,190]s
+  - 恢复: 解除阻断后心跳恢复，告警按 heartbeat_recovered 收口（非 monitoring_ended）
+结论: UNRUN
+未通过项:

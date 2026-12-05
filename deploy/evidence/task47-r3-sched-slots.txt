@@ -1,0 +1,26 @@
+# 命令: PYTHONPATH=. DFC_TEST_DB=dfc_test_unrun DFC_PGPW=111111 DFC_SECRET_KEY=48x PYTHONIOENCODING=utf-8 python -m pytest tests/integration/test_schedule_trigger.py tests/integration/test_stage_reservation.py -v -o addopts="" -p no:cacheprovider
+# 时间: 2026-12-05 21:23:41
+============================= test session starts =============================
+platform win32 -- Python 3.13.3, pytest-9.1.1, pluggy-1.6.0 -- C:\Users\black\AppData\Local\Programs\Python\Python313\python.exe
+rootdir: C:\Users\black\Desktop\WorkerSpace\DFC
+configfile: pyproject.toml
+plugins: anyio-4.10.0, Faker-37.1.0, langsmith-0.4.59, asyncio-1.5.0, timeout-2.4.0
+asyncio: mode=Mode.STRICT, debug=False, asyncio_default_fixture_loop_scope=None, asyncio_default_test_loop_scope=function
+collecting ... collected 14 items
+
+tests/integration/test_schedule_trigger.py::test_schedule_catch_up_uses_latest_due_point PASSED [  7%]
+tests/integration/test_schedule_trigger.py::test_schedule_trigger_creates_execution PASSED [ 14%]
+tests/integration/test_schedule_trigger.py::test_scheduler_tick_fires_due_schedule PASSED [ 21%]
+tests/integration/test_stage_reservation.py::test_stage_slots_count_resident_steps PASSED [ 28%]
+tests/integration/test_stage_reservation.py::test_quota_shortfall_rejects_whole_transaction PASSED [ 35%]
+tests/integration/test_stage_reservation.py::test_available_slots_from_reservation_ledger PASSED [ 42%]
+tests/integration/test_stage_reservation.py::test_reserve_is_idempotent_on_replay PASSED [ 50%]
+tests/integration/test_stage_reservation.py::test_lease_references_reservation_without_double_charge PASSED [ 57%]
+tests/integration/test_stage_reservation.py::test_release_only_after_stage_terminal_and_only_once PASSED [ 64%]
+tests/integration/test_stage_reservation.py::test_pending_or_uninitialized_node_is_refused PASSED [ 71%]
+tests/integration/test_stage_reservation.py::test_reconcile_repairs_running_and_releases_leftovers PASSED [ 78%]
+tests/integration/test_stage_reservation.py::test_concurrent_reservations_serialize_on_node_lock PASSED [ 85%]
+tests/integration/test_stage_reservation.py::test_lease_stage_steps_backs_off_without_snapshot PASSED [ 92%]
+tests/integration/test_stage_reservation.py::test_plan_failure_is_bounded_and_releases_stage PASSED [100%]
+
+============================= 14 passed in 29.66s =============================

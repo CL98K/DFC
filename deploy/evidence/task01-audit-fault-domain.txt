@@ -1,0 +1,41 @@
+# 清单 #1 / 台账 17 — 审计独立故障域部署（2026-12-05 21:05–21:09，realm）
+
+结论：**通过**。审计目录指到独立路径后，「不可写即停」表现为可判定退出码 2（EXIT_CONFIG），
+离线验链在只读目录下仍可跑通，链未损坏时退出 0。
+
+隔离路径（独立于 PG 数据目录与仓库）：`D:/dfc-evidence/audit/{journal,worm}`
+播种：`D:/dfc-evidence/seed_audit.py`（JournalService.append 2 条），追加：`D:/dfc-evidence/append_audit.py`（1 条）
+复跑脚本：`D:/dfc-evidence/run_task01.sh`，日志 `D:/dfc-evidence/logs/task01-audit.log`
+
+## 1) 导出到独立目录（可写）
+$ python -m dfc.cli.audit export --journal-dir D:/dfc-evidence/audit/journal --export-dir D:/dfc-evidence/audit/worm --approved-by realm-accept
+appended=2 records=2 head_sequence=2 head_record_hash=3cbac112...
+exit 0
+
+## 2) 离线验链（只读校验，不依赖主库）
+$ python -m dfc.cli.audit verify --offline --journal-dir ... --export-dir D:/dfc-evidence/audit/worm
+ok=true problems=[] records=2
+exit 0
+
+## 3) 把导出目录设为只读后重跑（关键判定：不可写即停）
+只读手段：icacls D:/dfc-evidence/audit/worm /deny "black:(OI)(CI)(WD,AD)" /t
+$ python -m dfc.cli.audit export --journal-dir ... --export-dir D:/dfc-evidence/audit/worm --approved-by realm-accept
+kind=config
+导出目录不可用：WORM 目录不可写：...\[Errno 13] Permission denied: '...\.export.lock'
+exit 2   ← EXIT_CONFIG，与 EXIT_EVIDENCE=6（链坏）区分开
+
+## 4) 只读目录下离线验链
+$ python -m dfc.cli.audit verify --offline --journal-dir ... --export-dir D:/dfc-evidence/audit/worm-pre-readonly
+ok=true problems=[]
+exit 0
+
+## 恢复与复核
+icacls D:/dfc-evidence/audit/worm /remove:d black /t → icacls 输出 deny 计数 0
+恢复后 export 重跑：appended=0（幂等，records.log 仍 3 行），exit 0
+
+## 经验（对后续复跑有用）
+- 只读用 `(WD,AD)`，不能用 `(W)`：FILE_GENERIC_WRITE 含 SYNCHRONIZE，会连读都 WinError 5，
+  第一次这样测出的「verify 失败」是测法错误，不是产品行为。
+- `cmd //c` 在 MSYS 下不执行且直接开交互 shell，直接调 icacls.exe。
+- `dfc.cli.audit` 的 verify 只有 `--export-dir/--journal-dir/--offline`，没有 `--dir`；
+  清单里的 `--dir` 是台账笔误，不影响判定口径。

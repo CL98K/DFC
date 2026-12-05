@@ -1,0 +1,48 @@
+# 清单 #5 / 台账 30 — WSL 172.21.208.1:5432 拓扑复测（2026-12-05 21:18–21:24，realm）
+
+结论：**支持（保留拓扑）**。从 WSL 内以 SCRAM-SHA-256 成功认证并执行查询；
+但入口必须是宿主 IP `172.21.208.1`，WSL 内的 `127.0.0.1` 不是 Windows 的 loopback。
+
+## 事实 1：Windows 端 5432 只监听回环
+netstat -ano -p tcp | grep ":5432 " →
+TCP    127.0.0.1:5432   0.0.0.0:0   LISTENING   49508
+TCP    [::1]:5432       [::]:0      LISTENING   49508
+vEthernet (WSL) 适配器 IPv4 Address = 172.21.208.1（`ipconfig`）
+WSL 内：eth0 172.21.214.16/20，/etc/resolv.conf nameserver 172.21.208.1
+
+## 事实 2：WSL 内 127.0.0.1:5432 被拒（预期，WSL 自己的 loopback）
+python3 socket.connect(('127.0.0.1',5432)) → ConnectionRefusedError [Errno 111]
+（5434 隔离实例同样 127.0.0.1 被拒，可作对照）
+
+## 事实 3：WSL 内 172.21.208.1:5432 连通且认证成功
+WSL 内没有 psql（`command -v psql` → 无），也没有 psycopg2/psycopg/asyncpg，
+因此用**纯 stdlib 的最小 PG 客户端**复现清单里的 `psql "host=172.21.208.1 port=5432 ..."`：
+脚本 `D:/dfc-evidence/wsl_pg_check.py`（StartupMessage + SCRAM-SHA-256 + 自定义 SQL，双向校验服务端签名）
+
+WSL 内执行：
+python3 wsl_pg_check.py 172.21.208.1 5432 postgres postgres 111111
+→ CONNECTED host=172.21.208.1 port=5432 user=postgres db=postgres auth=scram-sha-256 select1=1
+exit 0
+
+对照（同一脚本打 5434 隔离实例）：
+→ CONNECTED host=172.21.208.1 port=5434 user=postgres db=dfc auth=scram-sha-256 select1=1
+exit 0
+
+## 事实 4：服务端看到的对端是 127.0.0.1（NAT hairpin）
+PGQUERY="select coalesce(host(inet_client_addr()),'null')||':'||inet_client_port()" \
+  python3 wsl_pg_check.py 172.21.208.1 5432 postgres postgres 111111
+→ select1=127.0.0.1:37079
+即 WSL → 172.21.208.1:port 的流量被 NAT 折回宿主 loopback，因此能命中仅监听 127.0.0.1 的 PG，
+也解释了为什么 pg_hba 的 127.0.0.1/32 规则即可放行（认证方式仍要求 SCRAM）。
+
+hairpin 独立验证（排除「某个代理把端口全转」的解释）：
+Windows 侧只监听 127.0.0.1:6001 的 python 监听器 ← WSL 连 172.21.208.1:6001 收到 b'HELLO'；
+WSL 连 172.21.208.1:5999（无监听）→ ConnectionRefused。
+
+## 判定与限制
+- 拓扑成立：WSL 内用 `host=172.21.208.1 port=5432` 可连可认证，台账不必降级为「不支持」。
+- 限制 1：WSL 没有 psql，用的是等价协议客户端（同一 StartupMessage/SCRAM 流程），命令字面不完全相同。
+- 限制 2：只做 `select 1` / `inet_client_addr()` 只读查询，未验证 DFC 客户端库在该网络路径下的
+  连接池、TLS（本机实例未启用 SSL，SSLRequest 应答 'N'）与长连接行为。
+- 限制 3：Windows 本机直连 172.21.208.1:5432 被拒（psql → Connection refused 0x274D），
+  说明该地址只在 WSL 侧经 NAT 可用，不能当作「监听在 vEthernet 上」的证据。

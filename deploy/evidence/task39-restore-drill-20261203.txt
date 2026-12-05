@@ -1,0 +1,53 @@
+task-39 恢复演练证据（2026-12-03，本机 Windows / PostgreSQL 19.0）
+================================================================
+
+一、备份本体（同一连接内 start/stop，物理拷贝）
+- 方式：psycopg 持连接执行 pg_backup_start('t39drill', true)，robocopy /E /COPY:DAT /DCOPY:T /R:2 /W:1 /MT:32 /XJ 增量拷贝 D:\LenovoSoftstore\pgsql\data -> D:\dfc_t39_drill\base，再同连接 pg_backup_stop(true)。
+- start_lsn = F/4C000028
+- stop_lsn  = F/4CD2E638
+- stop_time = 2026-12-03 22:42:02
+- 拷贝规模：637,280 文件 / 11.6 GB（753 个数据库）；增量拷 21.7 s，robocopy rc=9 仅 pg_wal\archive_status\*.ready（运行中产生，可忽略）。
+- pg_basebackup 在本机不可用：estimate_size 阶段 >13 min 无输出（文件数过大），两轮 -X stream 均卡死并已清理，故改低层 API。
+
+二、restore_command（Windows/PG19 可用写法）
+- 演练副本：D:\dfc_t39_drill\base\postgresql.auto.conf
+    restore_command = 'D:/dfc_t39_drill/rw.bat %f %p'
+    archive_mode = off
+    recovery_target_time = '2026-12-03 22:42:02'
+    recovery_target_action = 'promote'
+    fsync = off            # 仅演练副本；生产不得关闭
+- rw.bat 只记调用并转交 python 入口：
+    echo %DATE% %TIME% args=[%1] [%2] >> D:\dfc_t39_drill\rw_calls.log
+    "C:\Users\black\AppData\Local\Programs\Python\Python313\python.exe" -X utf8 "C:\Users\black\Desktop\WorkerSpace\DFC\deploy\pg\restore_wal.py" %1 %2 "D:\pgwal"
+- 关键坑（实测）：restore_command 里写反斜杠路径会被 PG 的 cmd 层吞掉（D:\dfc -> D:dfc，\r 被当转义），报
+  'D:dfc_t39_drillw.bat' is not recognized as an internal or external command
+  → 必须用正斜杠或双反斜杠；单引号包整串，路径不得含空格。
+- fsync 坑：每次启动恢复副本都会 syncing data directory (fsync) 全量扫 637,280 文件，约 17-18 min（1100 s）；演练副本设 fsync=off 才能快速迭代。
+
+三、自动取回调用记录（rw_calls.log，证明非手工回填）
+周四 2026/12/03 23:56:31.91 args=[00000002.history] [pg_wal\RECOVERYHISTORY]
+周四 2026/12/03 23:56:32.19 args=[000000010000000F0000004C] [pg_wal\RECOVERYXLOG]
+周四 2026/12/03 23:56:49.91 args=[000000010000000F0000004D] [pg_wal\RECOVERYXLOG]
+周四 2026/12/03 23:56:52.09 args=[00000002.history] [pg_wal\RECOVERYHISTORY]
+周四 2026/12/03 23:56:52.61 args=[00000001.history] [pg_wal\RECOVERYHISTORY]
+
+四、恢复日志关键行（D:\dfc_t39_drill\restore.log）
+2026-12-03 23:56:32.155 CST [62664] LOG:  restarting backup recovery with redo LSN F/4C000028
+2026-12-03 23:56:32.443 CST [62664] LOG:  restored log file "000000010000000F0000004C" from archive
+2026-12-03 23:56:32.447 CST [62664] LOG:  starting point-in-time recovery to 2026-12-03 22:42:02+08
+2026-12-03 23:56:32.985 CST [62664] LOG:  redo starts at F/4C000028
+2026-12-03 23:56:49.872 CST [63732] LOG:  database system is ready to accept read-only connections
+2026-12-03 23:56:50.246 CST [62664] LOG:  restored log file "000000010000000F0000004D" from archive
+2026-12-03 23:56:50.655 CST [62664] LOG:  recovery stopping before commit of transaction 5115927, time 2026-12-03 22:42:02.441852+08
+2026-12-03 23:56:50.655 CST [62664] LOG:  redo done at F/4D040F10 system usage: CPU: user: 0.98 s, system: 10.64 s, elapsed: 17.67 s
+2026-12-03 23:56:53.064 CST [62664] LOG:  archive recovery complete
+2026-12-03 23:56:54.850 CST [63732] LOG:  database system is ready to accept connections
+
+五、恢复实例验证（psql -p 5433 -U postgres -d dfc）
+ready=false|db=dfc|wal_seg=000000020000000F0000004D|tables=98
+（ready=false 表示已结束恢复并 promote；public 表 98 张，与生产库一致）
+
+六、结论与边界
+- 自动取回链在 Windows/PG19 打通：restore_command -> rw.bat -> deploy/pg/restore_wal.py -> D:\pgwal，无需手工回填 pg_wal；PITR 到 stop_time 22:42:02 成功并 promote。
+- 演练副本保留在 D:\dfc_t39_drill（base + restore.log + rw_calls.log），供复核；生产数据未改动。
+- 生产启用前仍须在 17.x 重做（D-259），并确认生产 fsync/full_page_writes 不得关闭、restore_command 路径不含空格、archive 目录独立故障域（D-257 残余）。
