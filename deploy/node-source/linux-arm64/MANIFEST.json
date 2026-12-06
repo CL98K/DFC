@@ -1,8 +1,8 @@
 {
   "format": 1,
   "artifact": "dfc-node-source-linux-arm64.tar.gz",
-  "artifact_sha256": "221f2761dbc998eb0428548d76ce3f8c9e14d66980f7c5c65a6a1d4c80e0d75a",
-  "artifact_size_bytes": 6088448,
+  "artifact_sha256": "7d506d9939ce9ef4c57dd125ce1c78c90b23f731c8f3b3d1ddf8f80ffdb33246",
+  "artifact_size_bytes": 6088775,
   "platform": {
     "os": "linux",
     "arch": "arm64"
@@ -85,8 +85,8 @@
     },
     {
       "path": "dfc_budget.py",
-      "sha256": "0740a12e47540c476d7f5353c2d7deac351bdba0144de79413f9da5d5ccf9afc",
-      "size_bytes": 38169,
+      "sha256": "393eab807173b2c8741cd5a062e0d99ad5815c70877d1b0502d662c7266b2a6f",
+      "size_bytes": 39256,
       "mode": "0644"
     },
     {

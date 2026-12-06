@@ -1,8 +1,8 @@
 {
   "format": 1,
   "artifact": "dfc-node-source-linux-amd64.tar.gz",
-  "artifact_sha256": "f2b9034eb422e77e6987516c6f1f95fc0f6bb62b13a41ae34947c0a678c4c965",
-  "artifact_size_bytes": 6693865,
+  "artifact_sha256": "a4bed9968d084ebc900b9caafae2ba6009cb1239e135e50bd68dd7ba0205012f",
+  "artifact_size_bytes": 6694719,
   "platform": {
     "os": "linux",
     "arch": "amd64"
@@ -61,8 +61,8 @@
     },
     {
       "path": "uninstall.sh",
-      "sha256": "ee7cc6f9fed1b3b9de01dcbfd18158f7b1f5fe8cb67b6e6404f5b53de2316709",
-      "size_bytes": 6105,
+      "sha256": "12e7c549ae2d7ec75ddd1739cea39896a6d384fde30c86ea34c740b59b3aabc3",
+      "size_bytes": 7345,
       "mode": "0755"
     },
     {
@@ -85,8 +85,8 @@
     },
     {
       "path": "dfc_budget.py",
-      "sha256": "0740a12e47540c476d7f5353c2d7deac351bdba0144de79413f9da5d5ccf9afc",
-      "size_bytes": 38169,
+      "sha256": "393eab807173b2c8741cd5a062e0d99ad5815c70877d1b0502d662c7266b2a6f",
+      "size_bytes": 39256,
       "mode": "0644"
     },
     {

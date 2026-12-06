@@ -38,6 +38,10 @@ FRAME_ACK = "ack"
 FRAME_STORE_CALL = "store_call"
 #: 父 → 子：`store_call` 的应答（§3.6.3 PREPARED_ACK）
 FRAME_STORE_RESULT = "store_result"
+#: 子 → 父：`lookup` 算子要查一次维表（C.2.4.3：算子不做 IO，解析器在连库的父进程侧）
+FRAME_LOOKUP_CALL = "lookup_call"
+#: 父 → 子：`lookup_call` 的应答；`ok:false` 时带 `kind`（`lookup_*`）而不是空行集
+FRAME_LOOKUP_RESULT = "lookup_result"
 
 
 class FrameError(ValueError):

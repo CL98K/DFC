@@ -42,7 +42,12 @@ def _coerce_int(raw: Any, name: str, default: int) -> int:
         if not text:
             return default
         if _INT_TEXT.fullmatch(text):
-            return int(text, 10)
+            try:
+                return int(text, 10)
+            except ValueError:
+                # Python 3.11+ 对超长十进制串（>4300 位）抛 ValueError：这是客户端
+                # 输入问题（400 `common.bad_param`），不能漏成 500。
+                raise bad_param(name, "必须是整数") from None
         raise bad_param(name, "必须是整数")
     # float / Decimal / list 等：不猜、不截断、不转换。
     raise bad_param(name, "必须是整数")

@@ -17,8 +17,14 @@ test_execution_bus_and_layout`：它断言的是「本进程还没有任何样�
 
 from __future__ import annotations
 
+import os
+import shutil
+import uuid
+from pathlib import Path
+
 import pytest
 
+from dfc.runtime.resources import materialize
 from dfc.services.system import bus_snapshot
 
 
@@ -32,3 +38,57 @@ def _bus_snapshot_isolation() -> None:
     finally:
         bus_snapshot.configure(interval_seconds=None)
         bus_snapshot.reset()
+
+
+@pytest.fixture(scope="session")
+def _session_mmap_directory() -> str:
+    """整个集成会话共用一个**私有的**产物目录（`DFC_RESOURCE_MMAP_DIR`）。
+
+    产品默认目录是 `<系统临时目录>/dfc-resource-mmap`，所有集成用例共用：旧布局的
+    单文件产物（`DFCMATL1`）、别处留下的同名半成品都会跨用例残留，`materialize`
+    的 fail-closed 就会把「首采用」之类的用例拖成 `resource.materialize_corrupt`。
+    产物目录属于运行期状态而非被测契约，因此整个会话固定到一个可回收的私有目录。
+
+    目录放在仓库内的 `TEMP/`（Windows 上 `tempfile.mkdtemp` 在本机 ACL 下不可写），
+    会话结束递归删除；只读位（0444/0555）先放开再删，否则 Windows 删不掉。
+    """
+    root = Path(__file__).resolve().parents[2] / "TEMP" / (
+        f"pytest-mmap-{os.getpid()}-{uuid.uuid4().hex[:8]}"
+    )
+    root.mkdir(parents=True, exist_ok=True)
+    previous = os.environ.get(materialize.ENV_DIR)
+    os.environ[materialize.ENV_DIR] = str(root)
+    try:
+        yield str(root)
+    finally:
+        if previous is None:
+            os.environ.pop(materialize.ENV_DIR, None)
+        else:
+            os.environ[materialize.ENV_DIR] = previous
+        _force_remove(root)
+
+
+@pytest.fixture(autouse=True)
+def _mmap_directory_stays_private(_session_mmap_directory: str) -> None:
+    """每个用例开始前把产物目录重新钉回会话私有目录。
+
+    有测试用 `os.environ.pop(ENV_DIR)` 自己收尾（`test_resource_input_child_e2e`、
+    `test_resource_materialize_exec`），进程级环境变量一旦被 pop，后面所有用例就会
+    悄悄退回产品默认目录，会话级隔离等于没做。逐用例重钉一次，成本可忽略。
+    """
+    os.environ[materialize.ENV_DIR] = _session_mmap_directory
+
+
+def _force_remove(root: Path) -> None:
+    for base, dirs, files in os.walk(root, topdown=False):
+        for name in files:
+            try:
+                os.chmod(os.path.join(base, name), 0o666)
+            except OSError:
+                pass
+        for name in dirs:
+            try:
+                os.chmod(os.path.join(base, name), 0o777)
+            except OSError:
+                pass
+    shutil.rmtree(root, ignore_errors=True)

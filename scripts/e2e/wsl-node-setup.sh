@@ -59,7 +59,17 @@ ln -sfn worker.log "$ROOT/logs/dfc-worker.log"
 ln -sfn report.log "$ROOT/logs/dfc-report.log"
 chown -h xcl:xcl "$ROOT/logs/dfc-worker.log" "$ROOT/logs/dfc-report.log"
 
-PRE=$(runuser -u xcl -- bash -lc "cd $ROOT && $RUNTIME_PY $ROOT/py/dfc_preflight.py" 2>&1 || true)
+# 预检是安装的最后一道闸：失败必须让本脚本非零退出，不能用 `|| true` 吞掉后照样 SETUP_OK
+# （审计 D10：preflight 失败仍报成功，等于把失败安装当已验收）。
+set +e
+PRE=$(runuser -u xcl -- bash -lc "cd $ROOT && $RUNTIME_PY $ROOT/py/dfc_preflight.py" 2>&1)
+PRE_RC=$?
+set -e
+echo "PREFLIGHT_RC=$PRE_RC"
 echo "PREFLIGHT=$PRE"
+if [ "$PRE_RC" -ne 0 ]; then
+  echo "SETUP_FAILED=preflight_rc=$PRE_RC" >&2
+  exit "$PRE_RC"
+fi
 
 echo SETUP_OK

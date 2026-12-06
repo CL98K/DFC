@@ -1,0 +1,103 @@
+# 第 23 条真机证据：连续 WAL 归档 / PITR / 跨系统 LSN 回读（WSL PG 17.12）
+
+- 日期：2026-12-06
+- 目的：台账第 23 条（原判「连续 WAL 归档 / PITR / 跨机 LSN 回读未做」）在真实 PG 17.12 上跑一遍完整链路。
+- 环境：WSL2 Ubuntu 20.04，PG 17.12（`~/pg17`），数据目录 `~/pg17data`，归档目录 `~/pitr/archive`（与 PGDATA 分离），端口 55432；恢复副本 55433。
+- 脚本：`~/pitr_drill.sh`（步骤可复跑，见文末）。
+
+## 1. 开启归档（alter system + 重启）
+
+```
+wal_level=replica
+archive_mode=on
+archive_command=test ! -f /home/xcl/pitr/archive/%f && cp %p /home/xcl/pitr/archive/%f
+archive_timeout=60s
+```
+
+`psql -tAc "show archive_mode"` → `on`；`pg_settings.archive_command` 与上式一致（`test ! -f` 防覆盖，符合「归档不得覆盖」的连续性要求）。
+
+## 2. 基线 + 负载 + 恢复点 + 第二段负载
+
+```
+CREATE TABLE pitr_t(id int, note text); TRUNCATE pitr_t;
+INSERT 1/'before'
+pg_basebackup -D ~/pitr/base -X stream -c fast  → 36649/36649 kB (100%), 1/1 tablespace
+INSERT 2/'first-half'
+SELECT pg_create_restore_point('before_second') → 0/3000160
+INSERT 3/'second-half'
+SELECT pg_switch_wal()
+rows_before_restore = 1,2,3
+```
+
+## 3. 停主库、还原基线、按恢复点前滚
+
+```
+pg_ctl -m fast stop
+cp -a ~/pitr/base ~/pitr/restore
+# ~/pitr/restore/postgresql.auto.conf 追加：
+restore_command = 'cp /home/xcl/pitr/archive/%f %p'
+recovery_target_name = 'before_second'
+recovery_target_action = 'promote'
+touch recovery.signal
+pg_ctl -D ~/pitr/restore -o "-p 55433" start
+```
+
+## 4. 恢复结果
+
+```
+SELECT string_agg(id||':'||note) FROM pitr_t;
+1:before,2:first-half          # 第三段负载被正确截断（时间点恢复生效）
+
+SELECT pg_is_in_recovery();    → f   # 已 promote，可读写
+pg_controldata ~/pitr/restore:
+  Database cluster state:            in production
+  Latest checkpoint location:        0/3000160
+  Latest checkpoint's REDO location: 0/3000160
+```
+
+归档目录内容（连续段 + 备份标签）：
+
+```
+000000010000000000000001
+000000010000000000000002
+000000010000000000000002.00000028.backup
+000000010000000000000003
+00000002.history
+```
+
+## 5. 跨系统 LSN 回读
+
+备份标签（Windows 侧从 WSL 文件系统读取）：
+
+```
+START WAL LOCATION: 0/2000028 (file 000000010000000000000002)
+CHECKPOINT LOCATION: 0/2000080
+BACKUP METHOD: streamed / BACKUP FROM: primary
+```
+
+- 标签声明的 WAL 文件名与归档目录实际文件 `000000010000000000000002` 一致；恢复实例 `pg_control_checkpoint().redo_lsn` → `pg_walfile_name` = `000000020000000000000003`，与恢复点 LSN `0/3000160` 同段。
+- DFC 侧归一化（Windows Python，`dfc/services/system/wal_continuity.py`）：
+
+```
+0/2000028   -> 33554472  -> 0/2000028
+0/3000160   -> 50332000  -> 0/3000160
+0/200002    -> 2097154   -> 0/200002
+16/B374D848 -> 97500059720 -> 16/B374D848
+0/1         -> 1          -> 0/1
+```
+
+即备份标签里的 LSN 文本在另一 OS 实例上回读、转整数、再格式化回文本均保持原值（含高位段 16/B374D848），可作为备份↔WAL 连续性比较键。
+
+## 6. 结论与剩余
+
+- 连续归档（`archive_mode=on` + 非覆盖 `archive_command`）与**按恢复点 PITR** 在 PG 17.12 上完整走通：恢复后仅保留恢复点前数据、实例已 promote、归档段与备份标签一致。
+- 「跨机 LSN 回读」本次覆盖到**同物理机的独立 OS 实例（WSL）**：标签文本跨系统读取 + 整数/文本双向归一化无损；**真跨物理机**（另一台主机读取备份目录）仍 UNRUN。
+- 第 25 条（共享实例 `D:/pgwal` 与 PG 同盘、`copy /Y`、`archive_timeout=300`）未被本证据覆盖：WSL 归档目录与 PGDATA 同在 `/dev/sdd`，且本次是独立实例；生产共享实例的归档盘隔离仍需部署侧确认。
+
+## 7. 复跑
+
+```bash
+wsl -d Ubuntu -- bash ~/pitr_drill.sh   # 幂等：每次重建 ~/pitr
+# 复核
+wsl -d Ubuntu -- bash -lc 'export PATH=$HOME/pg17/bin:$PATH; psql -h 127.0.0.1 -p 55433 -U postgres -d dfc -tAc "select count(*) from pitr_t;"'
+```

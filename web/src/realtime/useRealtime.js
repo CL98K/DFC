@@ -8,6 +8,7 @@
  *   onSnapshot: (topic, payload) => Object.assign(data, payload),
  *   onEvent: (topic, kind, payload) => { if (kind === 'counters.updated') Object.assign(data, payload) },
  *   onPoll: () => load(),           // 降级轮询时用什么拉全量
+ *   onRevoked: (topic) => clear(topic), // 权限被收回：清掉该 topic 的数据（不接则退回 onPoll）
  * })
  * ```
  *
@@ -22,7 +23,16 @@
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import { DEGRADED_HINT, RealtimeClient, WS_STATUS } from './client'
 
-export function useRealtime({ topics = [], onSnapshot, onEvent, onPoll, onStatus, onAuthLost, autoStart = true } = {}) {
+export function useRealtime({
+  topics = [],
+  onSnapshot,
+  onEvent,
+  onPoll,
+  onStatus,
+  onAuthLost,
+  onRevoked,
+  autoStart = true,
+} = {}) {
   const status = ref(WS_STATUS.idle)
   const hint = ref('')
   /** @type {import('vue').Ref<RealtimeClient|null>} */
@@ -38,6 +48,15 @@ export function useRealtime({ topics = [], onSnapshot, onEvent, onPoll, onStatus
         onEvent,
         onPoll,
         onAuthLost,
+        // 权限被收回：页面给了 onRevoked 就交给它；没给就按降级路径用 HTTP 拉一次全量，
+        // 否则页面会一直展示 socket 时代的旧数据（F17）
+        onRevoked: (topic, payload, seq) => {
+          if (typeof onRevoked === 'function') {
+            onRevoked(topic, payload, seq)
+            return
+          }
+          if (onPoll) Promise.resolve().then(() => onPoll()).catch(() => {})
+        },
         onStatus: (next, info) => {
           status.value = next
           hint.value = next === WS_STATUS.degraded ? DEGRADED_HINT : ''

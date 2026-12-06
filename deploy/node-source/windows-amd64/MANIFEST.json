@@ -1,8 +1,8 @@
 {
   "format": 1,
   "artifact": "dfc-node-source-windows-amd64.tar.gz",
-  "artifact_sha256": "0d056487dab0efd2bc14435ec78bbdf39979d47ecd34183e7c037a008abc1f2b",
-  "artifact_size_bytes": 6861419,
+  "artifact_sha256": "69724a7099ae09bc304fd3615a85be7b35e18a56b1e7cc3c936f694d71c6229e",
+  "artifact_size_bytes": 6870884,
   "platform": {
     "os": "windows",
     "arch": "amd64"
@@ -32,6 +32,7 @@
     "dfc_worker.py",
     "dfc_report.py",
     "dfc_preflight.py",
+    "dfc_budget.py",
     "start.cmd",
     "stop.cmd",
     "uninstall.cmd",
@@ -67,8 +68,8 @@
     },
     {
       "path": "dfc_node.ps1",
-      "sha256": "ab78bc4995df7af23aa8831164c996edd5a1ea1140b49a7f66dfe489b23b0df8",
-      "size_bytes": 21269,
+      "sha256": "46b055c353a95842592f0d9ae0bdb9b8055bbc9ac14a80b96fdf4b84b4375624",
+      "size_bytes": 23218,
       "mode": "0644"
     },
     {
@@ -87,6 +88,12 @@
       "path": "dfc_preflight.py",
       "sha256": "593eb2d7cd14dcbb9136d8bedd2290ff5a54e8d2cb613d63c4d162c269b8fbd9",
       "size_bytes": 6535,
+      "mode": "0644"
+    },
+    {
+      "path": "dfc_budget.py",
+      "sha256": "393eab807173b2c8741cd5a062e0d99ad5815c70877d1b0502d662c7266b2a6f",
+      "size_bytes": 39256,
       "mode": "0644"
     },
     {
