@@ -71,6 +71,7 @@ from dfc.common.errors import ApiError
 from dfc.services.auth import audit as audit_service
 from dfc.services.node import bootstrap
 from dfc.services.node import credentials as credential_service
+from dfc.services.node import executor_isolation
 from dfc.services.node import install_policy
 from dfc.services.node import operations as operation_service
 from dfc.services.node import preflight as preflight_service
@@ -1063,6 +1064,25 @@ def load_credentials(
 # --------------------------------------------------------------------------- #
 
 
+def require_known_hosts(known_hosts: str | None) -> str:
+    """host key 校验材料的唯一闸门：没配或文件不在都先拒绝，不做存量探测。
+
+    所有会建 SSH 连接的地方（`run_ssh`、`deposit_tool`）都必须先过这里 —— 否则
+    「文件不在」只有 asyncssh 建连时才暴露，那时已经算「尝试连接过」了。
+    """
+    if not known_hosts:
+        raise ExecutorError(
+            "os.known_hosts_missing",
+            "控制面没有配置 known_hosts，无法校验目标 host key（不接受首次连接自动信任）",
+        )
+    if not os.path.isfile(known_hosts):
+        raise ExecutorError(
+            "os.known_hosts_missing",
+            "控制面配置的 known_hosts 文件不存在，无法校验目标 host key（不接受首次连接自动信任）",
+        )
+    return known_hosts
+
+
 async def run_ssh(
     *,
     address: str,
@@ -1097,17 +1117,7 @@ async def run_ssh(
         command = assert_preflight_command(command)
     else:
         command = assert_fixed_command(command)
-    if not known_hosts:
-        raise ExecutorError(
-            "os.known_hosts_missing",
-            "控制面没有配置 known_hosts，无法校验目标 host key（不接受首次连接自动信任）",
-        )
-    if not os.path.isfile(known_hosts):
-        # 文件不在就先拒绝：asyncssh 只在建连时才发现，那时已经算「尝试连接过」了。
-        raise ExecutorError(
-            "os.known_hosts_missing",
-            "控制面配置的 known_hosts 文件不存在，无法校验目标 host key（不接受首次连接自动信任）",
-        )
+    require_known_hosts(known_hosts)
     if not address:
         raise ExecutorError("os.target_unverified", "目标地址为空，不连接目标")
     try:  # 依赖按需引入：控制面没装 asyncssh 时不该整机起不来
@@ -1265,6 +1275,15 @@ async def run_local(
     else:
         assert_fixed_command(command)
     child_env = {**os.environ, **env} if env else None
+    # §5.3-14：先备好作业树（Windows Job Object / Linux cgroup v2），建不起来就拒绝
+    # 启动这条执行 —— 不降级、不「先跑起来再尽力挂」。
+    try:
+        binding = executor_isolation.prepare()
+    except executor_isolation.IsolationUnproven as exc:
+        raise ExecutorError(
+            "os.isolation_unproven",
+            f"无法建立执行隔离（{exc}）：按 §5.3-14 拒绝启动这条执行",
+        ) from exc
     try:
         process = await asyncio.create_subprocess_exec(
             tool,
@@ -1273,6 +1292,8 @@ async def run_local(
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.PIPE,
             env=child_env,
+            creationflags=binding.creationflags,
+            preexec_fn=binding.preexec_fn,
         )
     except NotImplementedError:
         # Windows 上只有 Proactor 事件循环能建子进程；Selector（默认、也是不少测试框架
@@ -1280,21 +1301,45 @@ async def run_local(
         # 抛到 node_agent 的 `except Exception`，操作永远停在 running。库不替宿主决定
         # 进程级事件循环策略，所以这里改用线程跑同步 subprocess，超时语义仍由 wait_for 保证。
         return await _run_local_blocking(
-            tool, tuple(arguments), timeout=timeout, command=command, env=child_env
+            tool,
+            tuple(arguments),
+            timeout=timeout,
+            command=command,
+            env=child_env,
+            binding=binding,
         )
     except (OSError, ValueError) as exc:
+        binding.abort()
         raise ExecutorError(
             "os.transport_unavailable",
             f"控制面无法在本机启动维护工具（{type(exc).__name__}），这条操作没有开始执行",
         ) from exc
+    # 执行前绑定：Windows 子进程以 CREATE_SUSPENDED 起、挂进 job 后才 resume；
+    # Linux 由 preexec_fn 在 exec 前写 cgroup.procs。挂不进去就别让它跑。
+    try:
+        tree = binding.attach(process.pid)
+    except executor_isolation.IsolationUnproven as exc:
+        with contextlib.suppress(Exception):
+            process.kill()
+        with contextlib.suppress(Exception):
+            await process.wait()
+        raise ExecutorError(
+            "os.isolation_unproven",
+            f"无法把子进程绑进作业树（{exc}）：这条执行没有开始，拒绝继续",
+        ) from exc
     try:
         stdout, stderr = await asyncio.wait_for(process.communicate(), timeout=timeout)
     except asyncio.TimeoutError:
+        # 回收整棵树（不是单 PID）：留下子孙就等于没停下来。
+        with contextlib.suppress(executor_isolation.IsolationUnproven):
+            tree.kill_tree()
         with contextlib.suppress(ProcessLookupError):
             process.kill()
         with contextlib.suppress(Exception):
             await process.wait()
         return CommandOutcome(None, "", "", timed_out=True)
+    finally:
+        tree.close()
     return CommandOutcome(
         process.returncode,
         stdout.decode("utf-8", errors="replace"),
@@ -1309,43 +1354,82 @@ async def _run_local_blocking(
     timeout: float,
     command: str,
     env: Mapping[str, str] | None = None,
+    binding: "executor_isolation.IsolationBinding | None" = None,
 ) -> CommandOutcome:
-    """Selector 事件循环上的本机执行兜底：同步 `subprocess.run` 丢进线程。
+    """Selector 事件循环上的本机执行兜底：同步 `subprocess.Popen` 丢进线程。
 
-    `asyncio.wait_for` 仍然在等 `to_thread` 的 future，所以超时语义与
-    `create_subprocess_exec` 那条路径一致（到点记 `timed_out=True`，由
-    `classify_outcome` 定成 unknown，不盲重试）。差别只有一个：线程里的子进程不会被
-    我们 kill，超时后它可能仍在跑 —— 这一点在日志里说清楚，不假装已经停掉。
+    与 `create_subprocess_exec` 那条路径语义一致：同一条作业树、同样「执行前绑定」，
+    超时同样**整树回收**（§5.3-14）。唯一差别是这里的回收发生在工作线程里，所以外层
+    `wait_for` 给了 `RECLAIM_TIMEOUT` 的宽限；宽限期都没收完时日志明说「可能仍在运行」，
+    不假装已经停掉。
     """
 
-    def _call() -> "subprocess.CompletedProcess[bytes]":
-        return subprocess.run(  # noqa: S603 - 固定工具 + 逐字子命令，已过闭集闸
+    tree_binding = binding or executor_isolation.prepare()
+
+    def _call() -> tuple[Any, bytes, bytes, bool, list[int]]:
+        process = subprocess.Popen(  # noqa: S603 - 固定工具 + 逐字子命令，已过闭集闸
             [tool, *arguments],
             stdin=subprocess.DEVNULL,
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
-            check=False,
             env=env,
+            creationflags=tree_binding.creationflags,
+            preexec_fn=tree_binding.preexec_fn,
         )
+        try:
+            tree = tree_binding.attach(process.pid)
+        except executor_isolation.IsolationUnproven:
+            with contextlib.suppress(Exception):
+                process.kill()
+            with contextlib.suppress(Exception):
+                process.communicate()
+            raise
+        try:
+            try:
+                stdout, stderr = process.communicate(timeout=timeout)
+            except subprocess.TimeoutExpired:
+                reclaimed = tree.kill_tree()
+                stdout, stderr = process.communicate()
+                return None, stdout, stderr, True, reclaimed
+            return process.returncode, stdout, stderr, False, []
+        finally:
+            tree.close()
 
     try:
-        completed = await asyncio.wait_for(asyncio.to_thread(_call), timeout=timeout)
+        returncode, stdout, stderr, timed_out, reclaimed = await asyncio.wait_for(
+            asyncio.to_thread(_call),
+            timeout=timeout + executor_isolation.RECLAIM_TIMEOUT + 5.0,
+        )
     except asyncio.TimeoutError:
         log.warning(
-            "本机固定动作超时（%s 秒，Selector 兜底路径）：子进程可能仍在运行；%s",
+            "本机固定动作超时（%s 秒，Selector 兜底路径）：整树回收未在宽限期内完成，"
+            "子进程可能仍在运行；%s",
             timeout,
             command,
         )
         return CommandOutcome(None, "", "", timed_out=True)
+    except executor_isolation.IsolationUnproven as exc:
+        raise ExecutorError(
+            "os.isolation_unproven",
+            f"无法把子进程绑进作业树（{exc}）：这条执行没有开始，拒绝继续",
+        ) from exc
     except (OSError, ValueError) as exc:
         raise ExecutorError(
             "os.transport_unavailable",
             f"控制面无法在本机启动维护工具（{type(exc).__name__}），这条操作没有开始执行",
         ) from exc
+    if timed_out:
+        log.warning(
+            "本机固定动作超时（%s 秒，Selector 兜底路径）：已整树回收 %s；%s",
+            timeout,
+            reclaimed,
+            command,
+        )
+        return CommandOutcome(None, "", "", timed_out=True)
     return CommandOutcome(
-        completed.returncode,
-        completed.stdout.decode("utf-8", errors="replace"),
-        completed.stderr.decode("utf-8", errors="replace"),
+        returncode,
+        stdout.decode("utf-8", errors="replace"),
+        stderr.decode("utf-8", errors="replace"),
     )
 
 
@@ -2014,6 +2098,7 @@ async def deposit_tool(
             "本次安装无法继续；请等控制面支持后再安装",
             state="failed",
         )
+    require_known_hosts(executor_config.known_hosts)
     try:
         import asyncssh  # type: ignore[import-not-found]
     except ImportError as exc:
@@ -2061,6 +2146,17 @@ def assert_installed_programs(
 
     操作声明的每个组件都必须在目标机的 `status --json` 里 `program_present` 为真；缺一个
     就说明装出来的东西跑不起来，这时**不能**报成功。用已注册的 `os.target_unverified`。
+
+    审计 N09：只看 `program_present` 会把「只落了文件」当成装好——`dfc-servicectl install`
+    自己写明「只写文件，未注册、未启动」（`dfc/cli/servicectl.py:2515-2533`）。契约
+    `docs/design/部署与运维.md:97`：「只写文件、unit、installed/enabled 或 verify_running
+    入口返回 0 均不等于安装成功」。所以这里继续要求目标机的逐组件意图
+    `intents[name]` 的 `installed/registered/enabled` 全为真；`intents` 表缺失、某个组件
+    没有意图记录，都按「无法确认注册启用」判失败（失败即安全）。
+
+    `lock_held` / `pid` **不**当作运行证明：`dfc/cli/servicectl.py:2337-2339` 写明当前部署
+    没有进程去创建 `run/<component>.lock`，拿它判活会一直报 False。真实启动证明与合法
+    首报/心跳由控制面其余门禁核，不在本步骤重复实现。
     """
     text = outcome.stdout.strip() if outcome.stdout else ""
     if outcome.returncode != 0 or not text:
@@ -2086,7 +2182,7 @@ def assert_installed_programs(
         )
     requested = [
         operation_service._text(item) for item in (operation.get("components") or [])
-    ]
+    ] or list(STEP_COMPONENTS.get("verify_running") or COMPONENT_VALUES)
     missing = [
         name
         for name in requested
@@ -2098,6 +2194,32 @@ def assert_installed_programs(
             "os.target_unverified",
             f"目标机上 {', '.join(missing)} 的可执行入口没有落到安装目录里"
             "（status 的 program_present 不是 true），本次安装不算成功",
+            state="failed",
+        )
+    intents = payload.get("intents")
+    if not isinstance(intents, dict):
+        raise ExecutorError(
+            "os.target_unverified",
+            "目标机返回的运行状态里没有逐组件意图（status 的 intents），"
+            "无法确认组件已注册启用，本次安装不算成功",
+            state="failed",
+        )
+    inactive = []
+    for name in requested:
+        item = intents.get(name)
+        if not isinstance(item, dict) or (
+            item.get("installed") is not True
+            or item.get("registered") is not True
+            or item.get("enabled") is not True
+        ):
+            inactive.append(name)
+    if inactive:
+        raise ExecutorError(
+            "os.target_unverified",
+            f"目标机上 {', '.join(inactive)} 只写了文件，没有注册并持久启用"
+            "（status 的 intents 里 installed/registered/enabled 不同时为 true）；"
+            "按契约「只写文件、installed/enabled 或入口返回 0 均不等于安装成功」，"
+            "本次安装不算成功",
             state="failed",
         )
 
@@ -2225,33 +2347,6 @@ async def _run_step(
     if (
         status == "succeeded"
         and operation_service._text(operation.get("kind")) == "install"
-        and step_id == _INSTALL_PRECHECK_STEP
-    ):
-        # 连接已经验证成功、制品还没落地：在这一刻核目标机上的真实路径与完整
-        # 保护目录集（契约 :1211「install 执行前再验证…失败 fail closed」）。
-        try:
-            await preflight_install_dir(
-                operation,
-                node_row or {},
-                target=target,
-                username=username,
-                password=password,
-                config=config,
-            )
-        except ExecutorError as exc:
-            await _fail_event(
-                handle,
-                operation,
-                step_id=step_id,
-                component=component,
-                action=action,
-                exc=exc,
-                config=config,
-            )
-            return StepOutcome(step_id=step_id, status=exc.state, code=exc.code)
-    if (
-        status == "succeeded"
-        and operation_service._text(operation.get("kind")) == "install"
         and step_id == "verify_running"
     ):
         # 契约 :1789：装完要按目标机上的真实结果确认，组件没落位就不算成功。
@@ -2301,10 +2396,6 @@ async def _run_step(
 
 #: 重核命令的超时：这是一条只读命令，不该跟整步一样长。
 PREFLIGHT_TIMEOUT = 30.0
-
-#: 重核挂在哪个已有步骤上：连接已经验证成功、制品还没落地。契约里没有额外的步骤
-#: 清单（`grep connect_verify docs/` 无命中），所以不新增步骤 id，避免出现两套口径。
-_INSTALL_PRECHECK_STEP = "connect_verify"
 
 #: Linux 侧只允许这一种形态：`readlink -m/-f -- '<路径>'`。路径里禁止单引号与换行，
 #: 所以转义后就是一层单引号，任何 shell 元字符都进不去。
@@ -2579,6 +2670,37 @@ async def _resolve_target_path(
     return (outcome.stdout or "").strip()
 
 
+async def _resolve_protected_on_target(
+    item: str,
+    *,
+    target: dict[str, Any],
+    username: str,
+    password: str,
+    config: ExecutorConfig,
+) -> str:
+    """在目标机上解析一条受保护目录的真实路径；解析不了就 fail closed。
+
+    受保护目录可能是符号链接、卷挂载点或 reparse 点（§5.3-26）：只按字面比较会漏掉
+    「装到链接目标里」这条逃逸路径。这里只读（`readlink -m` / `GetFullPath`），失败一律
+    拒绝安装，绝不退回字面比较硬放行。
+    """
+    try:
+        return await _resolve_target_path(
+            target=target,
+            path=item,
+            username=username,
+            password=password,
+            config=config,
+        )
+    except ExecutorError as exc:
+        raise ExecutorError(
+            "node.install_dir_invalid",
+            f"目标机上无法解析受保护目录 {item}（{exc}）；"
+            "确认不了安装目录碰不到它，因此不装",
+            state="failed",
+        ) from exc
+
+
 async def preflight_install_dir(
     operation: dict[str, Any],
     node_row: dict[str, Any],
@@ -2641,7 +2763,22 @@ async def preflight_install_dir(
         )
     except install_policy.InstallPolicyError as exc:
         raise ExecutorError("node.install_dir_invalid", str(exc), state="failed") from exc
+    blocked_real: dict[str, str] = {}
     for item in blocked:
+        blocked_real[item] = await _resolve_protected_on_target(
+            item,
+            target=target,
+            username=username,
+            password=password,
+            config=config,
+        )
+    try:
+        comparison = install_policy.protection_comparison_keys(
+            blocked, windows=windows, resolved=blocked_real
+        )
+    except install_policy.InstallPolicyError as exc:
+        raise ExecutorError("node.install_dir_invalid", str(exc), state="failed") from exc
+    for item in comparison:
         if _is_same_or_ancestor(item, resolved, windows=windows) or _is_same_or_ancestor(
             resolved, item, windows=windows
         ):
@@ -2667,6 +2804,19 @@ async def _run_steps(
     kind = operation_service._text(operation.get("kind"))
     results: list[StepOutcome] = []
     if kind == "install":
+        # 门禁必须先于写盘：`deposit_tool` 会往 `<安装目录>/bin` 落文件，而安装目录的
+        # 真实路径与完整保护目录集（数据目录、NATS 数据目录、配置目录、恢复目录）就是
+        # 靠这一步核的（契约 :1211「install 执行前再验证…失败 fail closed」）。先写后拒
+        # 等于已经把文件写进了目标机上不该写的目录。挂在 connect_verify 之后也不行：
+        # 那一刻 bin 已经落地了。所以这里紧贴投送之前核，且只核一次。
+        await preflight_install_dir(
+            operation,
+            node_row or {},
+            target=target,
+            username=username,
+            password=password,
+            config=config,
+        )
         # 引导投送：第一步 `connect_verify` 与 `artifact_transfer` 都要执行受管工具本身，
         # 净机上它还不存在，所以投送必须先于所有步骤（不是「artifact_transfer 之后」）。
         await deposit_tool(
