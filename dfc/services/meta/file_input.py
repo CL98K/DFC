@@ -554,14 +554,47 @@ async def finish_upload(
     target = content_path(input_id)
     target.parent.mkdir(parents=True, exist_ok=True)
     part = upload_path(input_id)
-    if part.exists():
-        part.replace(target)
+    # 审计 B09（`docs/impl/full-repository-audit-2026-12-06.md:204`）：收尾必须是
+    # 「按预期 state/rev 占住这一行 → 再落内容」。原先先 `part.replace(target)` 再无
+    # 条件写 `state=uploaded`，并发 `complete` / `delete` 或 DB 失败都能把已冻结的
+    # content.bin 覆盖掉、把 `deleted` 倒退成 `uploaded`。CAS 条件用读到的 state 与
+    # rev（rev 是这一步的状态版本号，写成功即自增，其它写路径也照此递增）。
+    expected_state = str(row["state"])
+    expected_rev = int(row["rev"] or 0)
     async with db.transaction() as conn:
-        await conn.execute(
-            "UPDATE dfc_file_input SET state = %s, storage_ref = %s, updated_at = %s"
-            " WHERE id = %s AND ds_id = %s",
-            (STATE_UPLOADED, storage_ref(input_id), now(), input_id, ds_id),
-        )
+        # `conn` 是 psycopg 连接：`await conn.execute(...)` 返回的是**游标**，受影响
+        # 行数在 `cursor.rowcount` 上（`dfc/store/pg.py:106-123` 即此口径）。早期版本
+        # 直接拿返回值比 `!= 1`，游标永远不等于 1，于是每次收尾都被判成冲突。
+        async with conn.cursor() as cursor:
+            await cursor.execute(
+                "UPDATE dfc_file_input"
+                "   SET state = %s, storage_ref = %s, updated_at = %s, rev = rev + 1"
+                " WHERE id = %s AND ds_id = %s AND state = %s AND rev = %s",
+                (
+                    STATE_UPLOADED,
+                    storage_ref(input_id),
+                    now(),
+                    input_id,
+                    ds_id,
+                    expected_state,
+                    expected_rev,
+                ),
+            )
+            affected = cursor.rowcount
+        if affected != 1:
+            raise ApiError(
+                "file_input.state_conflict",
+                "这个文件的状态已经变了（可能被删除或已在处理），请刷新后再试",
+            )
+        try:
+            if part.exists():
+                part.replace(target)
+        except OSError as exc:
+            # 内容没落成 → 让事务回滚，状态留在可重试的那一档；分片还在，重传即可。
+            # 这里不新增错误码（`dfc/common/errors.py` 不在本批写域），交给框架把未预期
+            # 异常收敛成 500 `common.internal_error`，日志里有 path 与 errno 可查。
+            log.warning("文件内容落盘失败 input=%s: %s", input_id, exc)
+            raise
     return await _object(db, await _require_input(db, ds_id, input_id))
 
 
@@ -778,14 +811,50 @@ def schedule_deletion(
 
 
 def _freeze(path: Path) -> None:
-    """把已校验内容固化成只读（契约：先固化副本，再 CAS 提交 ready 清单）。"""
-    try:
-        os.chmod(path, 0o444)
-    except OSError as exc:  # pragma: no cover - 文件系统异常
-        log.warning("固化只读失败 path=%s: %s", path, exc)
+    """把已校验内容固化成只读（契约：先固化副本，再 CAS 提交 ready 清单）。
+
+    审计 B10：固化失败必须让调用方知道（抛 `OSError`），不能吞成 warning——否则
+    `ready` 会落在仍可写的文件上。
+    """
+    os.chmod(path, 0o444)
 
 
 async def _validate_in_background(
+    db, *, user, ds_id: str, input_id: str, ip: str | None = None
+) -> None:
+    """后台校验入口：任何未预期异常都要收敛成 `failed`。
+
+    审计 B19（`docs/impl/full-repository-audit-2026-12-06.md:214`）：`_spawn` 的
+    done 回调只 discard 任务，异常会静默消失、行永远停在 `validating`（客户既拿不到
+    失败原因，也无法重试）。这里兜住所有非预期异常，并把状态写成可重试的 `failed`。
+    """
+    try:
+        await _validate_and_settle(db, user=user, ds_id=ds_id, input_id=input_id, ip=ip)
+    except Exception:  # noqa: BLE001 - 后台任务边界：任何异常都不能留 validating
+        log.exception("后台校验异常 input=%s", input_id)
+        try:
+            await db.execute(
+                "UPDATE dfc_file_input SET state = %s, last_error = %s, updated_at = %s"
+                " WHERE id = %s AND ds_id = %s AND state = %s",
+                (
+                    STATE_FAILED,
+                    Jsonb(
+                        {
+                            "code": "file_input.validation_failed",
+                            "message": "文件内容校验没有完成，请重新上传后再试",
+                        }
+                    ),
+                    now(),
+                    input_id,
+                    ds_id,
+                    STATE_VALIDATING,
+                ),
+            )
+        except Exception:  # pragma: no cover - 写失败状态也失败，只能留日志对账
+            log.exception("后台校验失败状态未能写回 input=%s", input_id)
+
+
+async def _validate_and_settle(
     db, *, user, ds_id: str, input_id: str, ip: str | None = None
 ) -> None:
     """有界解析内容：成功 → `ready`（先固化再 CAS），失败 → `failed` + 安全错误。"""
@@ -833,7 +902,35 @@ async def _validate_in_background(
         return
 
     # 先固化只读，再提交清单：崩溃后能按 input_id / sha256 对账，不会把孤儿文件当就绪。
-    await asyncio.to_thread(_freeze, path)
+    # 审计 B10（`docs/impl/full-repository-audit-2026-12-06.md:205`）：固化失败不能只
+    # warning 后照旧提交 ready——那样对外宣告的是「不可变回执」，实际文件仍可写。
+    # 失败 → 退回 uploaded（同一回执可以重试 complete），带原因，并留审计失败记录。
+    try:
+        await asyncio.to_thread(_freeze, path)
+    except OSError as exc:
+        message = "文件内容的只读保护没生效（固化失败），请重新上传后再试"
+        log.warning("固化只读失败 input=%s path=%s: %s", input_id, path, exc)
+        await db.execute(
+            "UPDATE dfc_file_input SET state = %s, last_error = %s, updated_at = %s"
+            " WHERE id = %s AND ds_id = %s AND state = %s",
+            (
+                STATE_UPLOADED,
+                Jsonb({"code": "file_input.validation_failed", "message": message}),
+                now(),
+                input_id,
+                ds_id,
+                STATE_VALIDATING,
+            ),
+        )
+        await audit_service.record_for(
+            db,
+            user,
+            "确认文件输入",
+            f"{row['filename']}（{input_id}）固化只读失败",
+            result=audit_service.RESULT_ERROR,
+            ip=ip,
+        )
+        return
     manifest_hash = _manifest_hash(schema, input_id, row["sha256"])
     affected = await db.execute(
         "UPDATE dfc_file_input SET state = %s, schema_json = %s, parser_version = %s,"
@@ -910,6 +1007,47 @@ def _open_binary(path: Path, compression: str):
     return path.open("rb")
 
 
+class _BudgetStream(io.RawIOBase):
+    """按「解压后实际字节」计量、超限即拒的原始流（审计 B19）。
+
+    `MAX_VALIDATE_BYTES` 是解析成本的限额，压缩前的字节数完全不能代表它（一个
+    1 MiB 的 gzip 能解出上百 MiB），所以预算必须在解压这一侧累计。
+    """
+
+    def __init__(self, raw, limit: int) -> None:
+        self._raw = raw
+        self._limit = limit
+        self.seen = 0
+
+    def readable(self) -> bool:  # pragma: no cover - 框架探针
+        return True
+
+    def readinto(self, buffer) -> int:
+        remaining = self._limit - self.seen
+        if remaining <= 0:
+            raise _ValidationError(
+                f"文件解压后超过校验上限（{MAX_VALIDATE_BYTES // (1024 * 1024)} MiB），"
+                "请拆分后重新上传"
+            )
+        chunk = self._raw.read(min(len(buffer), remaining))
+        if not chunk:
+            return 0
+        buffer[: len(chunk)] = chunk
+        self.seen += len(chunk)
+        if self.seen >= self._limit:
+            raise _ValidationError(
+                f"文件解压后超过校验上限（{MAX_VALIDATE_BYTES // (1024 * 1024)} MiB），"
+                "请拆分后重新上传"
+            )
+        return len(chunk)
+
+    def close(self) -> None:
+        try:
+            self._raw.close()
+        finally:
+            super().close()
+
+
 def _sync_reject_reason(
     path: Path,
     fmt_name: str,
@@ -959,7 +1097,7 @@ def _validate_file(
         if fmt_name == "csv":
             return (_validate_csv(path, compression, parse_options), None)
         if fmt_name == "jsonl":
-            return (_validate_jsonl(path, compression, parse_options, byte_size), None)
+            return (_validate_jsonl(path, compression, parse_options), None)
         if fmt_name == "xlsx":
             return (_validate_xlsx(path, parse_options), None)
         if fmt_name == "parquet":
@@ -1013,7 +1151,8 @@ def _validate_csv(path: Path, compression: str, options: dict[str, Any]) -> dict
         raise _ValidationError("分隔符与引号必须是单个字符")
 
     with _open_binary(path, compression) as raw:
-        text = io.TextIOWrapper(raw, encoding=encoding, newline="")
+        budget = _BudgetStream(raw, MAX_VALIDATE_BYTES)
+        text = io.TextIOWrapper(io.BufferedReader(budget), encoding=encoding, newline="")
         reader = csv.reader(text, delimiter=delimiter, quotechar=quotechar)
         names: list[str] = []
         samples: dict[str, list[str]] = {}
@@ -1053,7 +1192,7 @@ def _validate_csv(path: Path, compression: str, options: dict[str, Any]) -> dict
 
 
 def _validate_jsonl(
-    path: Path, compression: str, options: dict[str, Any], byte_size: int
+    path: Path, compression: str, options: dict[str, Any]
 ) -> dict[str, Any]:
     encoding = str(options.get("encoding") or "utf-8")
     names: list[str] = []
@@ -1061,10 +1200,15 @@ def _validate_jsonl(
     rows = 0
     sampled = False
     with _open_binary(path, compression) as raw:
-        if byte_size > MAX_VALIDATE_BYTES:
-            raw = io.BytesIO(raw.read(MAX_VALIDATE_BYTES))
+        # 审计 B19：预算按解压后的实际字节算（原先拿压缩后的 byte_size 判，压缩包能
+        # 绕过限额）；切到最后一个完整行，避免把半行当成坏 JSON 拒掉。
+        data = raw.read(MAX_VALIDATE_BYTES + 1)
+        if len(data) > MAX_VALIDATE_BYTES:
+            data = data[:MAX_VALIDATE_BYTES]
+            cut = data.rfind(b"\n")
+            data = data[: cut + 1] if cut >= 0 else data
             sampled = True
-        text = io.TextIOWrapper(raw, encoding=encoding, newline="")
+        text = io.TextIOWrapper(io.BytesIO(data), encoding=encoding, newline="")
         try:
             for index, line in enumerate(text, start=1):
                 stripped = line.strip()

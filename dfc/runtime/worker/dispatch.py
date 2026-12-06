@@ -27,7 +27,7 @@ import tempfile
 from dataclasses import dataclass
 from datetime import timedelta
 from pathlib import Path
-from typing import Any, Sequence
+from typing import Any, Mapping, Sequence
 
 from psycopg.types.json import Jsonb
 
@@ -99,6 +99,15 @@ def plan_to_json(plan: StepPlan) -> dict[str, Any]:
     upstream = getattr(plan, "upstream", None)
     if upstream is not None:
         payload["upstream"] = dict(upstream)
+    # 冻结执行上下文随计划下发：子进程只复用，不重新生成（设计 `:712`）。
+    eval_context = getattr(plan, "eval_context", None)
+    if isinstance(eval_context, dict) and eval_context:
+        payload["eval_context"] = dict(eval_context)
+    # R11：本步已声明的输出边随计划下发。子进程只能往这里列的 subject 发块，不会因为
+    # 「下游是谁」临时多算一条边（`worker/placement.py::declared_output_edges`）。
+    output_edges = getattr(plan, "output_edges", None)
+    if output_edges:
+        payload["output_edges"] = [str(edge) for edge in output_edges]
     if plan.source is not None:
         payload["source"] = {
             "plan_id": plan.source.plan_id,
@@ -157,6 +166,11 @@ def plan_from_dict(raw: dict[str, Any]) -> StepPlan:
         input_identity=str(raw.get("input_identity") or ""),
         input_manifest_dir=str(raw.get("input_manifest_dir") or ""),
         upstream=(dict(raw.get("upstream")) if isinstance(raw.get("upstream"), dict) else None),
+        eval_context=(
+            dict(raw.get("eval_context")) if isinstance(raw.get("eval_context"), dict) else None
+        ),
+        # 旧计划没有这个键 → 空列表 = 不发布（老 worker 视角下行为不变，R11）。
+        output_edges=[str(edge) for edge in (raw.get("output_edges") or [])],
         source=(
             SourcePlan(
                 execution_id=execution_id,
@@ -512,6 +526,11 @@ async def reclaim_expired_steps(
     """把租约过期的 leased/running step 标成 `lost`（§6.2 LOST 重派的前置）。
 
     只动「执行还没终结」的那些：执行已经 failed/stopped 时 step 留着原状态便于取证。
+
+    R14：回收的同一个 UPDATE 里推进 `epoch`。原来只在重派（`lease_pending_steps`）时
+    才 `epoch + 1`，于是「已判 lost、还没被重派」的窗口里，旧子进程拿着同一代次还能
+    继续写账本/续活。回收即换代，让旧写从判 lost 那一刻起就作废（重派会再 +1，
+    单调跳号无害：代次只用于相等比较）。
     """
     import psycopg
     from psycopg.types.json import Jsonb
@@ -530,6 +549,7 @@ async def reclaim_expired_steps(
                 "   FOR UPDATE OF s SKIP LOCKED)"
                 " UPDATE dfc_exec_step t"
                 "    SET status = 'lost',"
+                "        epoch = t.epoch + 1,"
                 "        fail_reason = COALESCE(t.fail_reason, %s),"
                 "        finished_at = %s, rev = t.rev + 1"
                 "   FROM picked p"
@@ -838,6 +858,59 @@ async def _register_resource_inputs(
             )
             failures.append((pointer, reason))
     return failures
+
+
+def lookup_pins_of(plan: Any) -> dict[str, dict[str, str]]:
+    """本 step 冻结的 `base → {version_id, resource_id}`（维表版本钉子）。
+
+    来源是编排侧写进计划的 `lookup_pins`。**不在运行期按资源名现查「最新版本」**：那会让
+    同一份已发布 flow 在两次重跑里读到不同维表，而账本只记 execution_id，事后无法解释
+    「同一执行两段数据为什么不同」。
+
+    支持 `{"dim": {"version_id": "ver-1", "resource_id": "res-1"}}` 与
+    `{"dim": ["ver-1", "res-1"]}`；只有版本号的旧形态会被 `version_binding` 明确拒绝
+    （资源层要求版本号与资源号一起查）。当前 `StepPlan` 还没有这个字段，所以用 `getattr`
+    读：没有就是「没冻结」，`open_lookup_router` 会以 `lookup_unfrozen` 明确失败。
+    """
+    raw = getattr(plan, "lookup_pins", None)
+    if not isinstance(raw, Mapping):
+        raw = getattr(plan, "resource_pins", None)
+    pins: dict[str, dict[str, str]] = {}
+    for base, value in dict(raw or {}).items():
+        key = str(base or "").strip()
+        if not key:
+            continue
+        if isinstance(value, Mapping):
+            pins[key] = {
+                "version_id": str(value.get("version_id") or value.get("version") or "").strip(),
+                "resource_id": str(value.get("resource_id") or value.get("resource") or "").strip(),
+            }
+        elif isinstance(value, (tuple, list)) and len(value) == 2:
+            pins[key] = {"version_id": str(value[0] or "").strip(), "resource_id": str(value[1] or "").strip()}
+        else:
+            pins[key] = {"version_id": str(value or "").strip(), "resource_id": ""}
+    return pins
+
+
+async def open_lookup_router(db: Any, plan: Any) -> Any:
+    """父进程侧构造 `LookupRouter`：冻结绑定 → 资源层解析器 → 按 base 分派。
+
+    三种「拿不到」全部是明确失败（不回空表）：计划里没有 `lookup_pins` → `lookup_unfrozen`；
+    绑定里缺 `resource_id` → `lookup_unfrozen`；资源层没交付/版本没有索引 →
+    `lookup_resolver_absent` / `lookup_index_absent`（由 `dfc/runtime/worker/lookup.py` 判定）。
+    """
+    from dfc.runtime.worker import lookup as worker_lookup
+
+    pins = lookup_pins_of(plan)
+    if not pins:
+        raise worker_lookup.LookupUnavailable(
+            worker_lookup.KIND_UNFROZEN,
+            f"step {getattr(plan, 'step_id', '')} 需要维表解析器，但计划里没有冻结的 "
+            "base→资源版本（lookup_pins）：编排侧必须把 lookup 用到的资源版本钉进计划；"
+            "运行期不按资源名现查最新版本，也不以空维表继续。",
+        )
+    provider = await worker_lookup.open_provider(db, pins.values())
+    return worker_lookup.build_router(plan, provider=provider, pins=pins)
 
 
 async def requeue_step(

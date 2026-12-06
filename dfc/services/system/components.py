@@ -35,6 +35,7 @@ from __future__ import annotations
 import argparse
 import asyncio
 import inspect
+import json
 import os
 import shutil
 import subprocess
@@ -178,11 +179,21 @@ class HostSource:
         self._probe_root = probe_root
 
     # -- 对外入口 ------------------------------------------------------
-    def collect(self) -> dict[str, Evidence]:
+    def collect(self, *, checked_at: datetime | None = None) -> dict[str, Evidence]:
+        """采集各服务的宿主事实；systemd 在前，``/proc`` 兜底。
+
+        ``checked_at`` 是本轮采集时刻（缺省取 ``timeutil.utcnow()``）。现役事实的
+        ``observed_at`` 必须用它：systemd 的 ``ExecMainStartTimestamp`` 只说明「何时
+        启动」，长跑健康服务会被写成十天前，读侧按 180s 陈旧门把它降级成 unknown
+        （SYS03）。
+        """
+        checked = _as_utc(checked_at) or timeutil.utcnow()
         systemd = self._systemd_facts()
         if systemd is not None:
             return {
-                name: self._from_systemd(name, systemd.get(_SYSTEMD_UNITS[name]))
+                name: self._from_systemd(
+                    name, systemd.get(_SYSTEMD_UNITS[name]), checked_at=checked,
+                )
                 for name in SERVICE_COMPONENTS
             }
         return self._from_proc()
@@ -213,7 +224,12 @@ class HostSource:
         return _parse_systemctl_show(completed.stdout)
 
     @staticmethod
-    def _from_systemd(name: str, facts: Mapping[str, str] | None) -> Evidence:
+    def _from_systemd(
+        name: str,
+        facts: Mapping[str, str] | None,
+        *,
+        checked_at: datetime | None = None,
+    ) -> Evidence:
         if not facts:
             return unknown(
                 "unit_not_found",
@@ -232,22 +248,31 @@ class HostSource:
                 source="systemd",
             )
         started = _parse_systemd_time(facts.get("ExecMainStartTimestamp"))
+        # 现役事实的观测时刻 = 本轮读取时刻；启动时刻只在调用方没给读取时刻时兜底，
+        # 且来源显式标成 systemd_start，不冒充一次新的读取（SYS03）。
+        if checked_at is not None:
+            observed_now: datetime = _as_utc(checked_at) or timeutil.utcnow()
+            observed_source = "systemd"
+        elif started is not None:
+            observed_now, observed_source = started, "systemd_start"
+        else:
+            observed_now, observed_source = timeutil.utcnow(), "systemd"
         if active in {"active", "reloading"} and main_pid:
             return Evidence(
                 liveness="alive",
                 readiness="unknown",
-                observed_at=started or timeutil.utcnow(),
+                observed_at=observed_now,
                 instance_id=invocation,
-                evidence_source="systemd",
+                evidence_source=observed_source,
             )
         if active == "activating" and main_pid:
             # 进程已起、业务可能未 ready：alive 成立，readiness 不猜。
             return Evidence(
                 liveness="alive",
                 readiness="unknown",
-                observed_at=started or timeutil.utcnow(),
+                observed_at=observed_now,
                 instance_id=invocation,
-                evidence_source="systemd",
+                evidence_source=observed_source,
                 reason_code="unit_starting",
             )
         if active == "activating":
@@ -409,7 +434,9 @@ def _age_seconds(observed_at: datetime | None, now: datetime) -> int | None:
     return int((_as_utc(now) - observed).total_seconds())
 
 
-def evaluate_row(row: Mapping[str, Any], now: datetime) -> dict[str, Any]:
+def evaluate_row(
+    row: Mapping[str, Any], now: datetime, *, stale_threshold_s: int = MAX_AGE_SECONDS
+) -> dict[str, Any]:
     """把一行「最新事实」折算成当前 ComponentStatus（纯函数，可单测）。
 
     规则（§9.17.4）：
@@ -428,7 +455,12 @@ def evaluate_row(row: Mapping[str, Any], now: datetime) -> dict[str, Any]:
       与 ``quality`` 一起看，避免把陈旧值当当前事实；
     * ``last_success_at``：只有 DependencyStatus 有，取 ``dfc_dependency_status.last_success_at``，
       读侧绝不回填（2026-12-04 裁决）。
+
+    ``stale_threshold_s`` 是「这一行实际按多少秒判陈旧」：失联阈值每节点冻结在
+    ``heartbeat_policy.node_timeout_seconds``（默认 60×3），读侧不得用今天的常量替它判断，
+    也不得写一个值、用另一个值。
     """
+    threshold = int(stale_threshold_s)
     item: dict[str, Any] = {
         "component": row["component"],
         "node_id": row.get("node_id"),
@@ -445,11 +477,12 @@ def evaluate_row(row: Mapping[str, Any], now: datetime) -> dict[str, Any]:
         "quality_reason": row.get("quality_reason"),
         "reason_code": row.get("reason_code"),
         "evidence_revision": int(row.get("evidence_revision") or 0),
+        "stale_threshold_s": threshold,
     }
     quality = item["quality"]
     age = item["age_sec"]
     if quality != "valid":
-        item["stale"] = age is not None and age > MAX_AGE_SECONDS
+        item["stale"] = age is not None and age > threshold
         return item
     if item["liveness"] == "exited":
         item["readiness"] = "unknown" if item["readiness"] == "ready" else item["readiness"]
@@ -469,10 +502,10 @@ def evaluate_row(row: Mapping[str, Any], now: datetime) -> dict[str, Any]:
     if age < 0:
         item["age_sec"] = 0
         return item
-    if age > MAX_AGE_SECONDS:
+    if age > threshold:
         item.update(liveness="unknown", readiness="unknown", quality="unknown",
                     reason_code="stale",
-                    quality_reason=f"证据已陈旧（{age}s > {MAX_AGE_SECONDS}s），不冒充当前状态",
+                    quality_reason=f"证据已陈旧（{age}s > {threshold}s），不冒充当前状态",
                     stale=True)
         return item
     if item["readiness"] == "ready" and item["liveness"] != "alive":
@@ -486,7 +519,9 @@ def _fmt(value: datetime | None) -> str | None:
     return timeutil.fmt(_as_utc(value)) if value is not None else None
 
 
-def _placeholders(components: Iterable[str], node_id: str | None) -> list[dict[str, Any]]:
+def _placeholders(
+    components: Iterable[str], node_id: str | None, *, stale_threshold_s: int = MAX_AGE_SECONDS
+) -> list[dict[str, Any]]:
     return [
         {
             "component": name,
@@ -504,6 +539,7 @@ def _placeholders(components: Iterable[str], node_id: str | None) -> list[dict[s
             "quality_reason": "尚未收到该组件心跳（进程未运行或采集未启用）",
             "reason_code": "not_collected",
             "evidence_revision": 0,
+            "stale_threshold_s": int(stale_threshold_s),
         }
         for name in components
     ]
@@ -527,9 +563,37 @@ async def service_items(db: Any, *, now: datetime | None = None) -> dict[str, An
     return {"items": items, "snapshot_revision": revision}
 
 
+async def _node_stale_threshold(db: Any, node_id: str) -> int:
+    """节点冻结的失联阈值（秒）；缺失/非法一律退回 ``MAX_AGE_SECONDS``。"""
+    rows = await db.fetch_all(
+        "SELECT heartbeat_policy FROM public.dfc_node WHERE id = %s", (node_id,)
+    )
+    if not rows:
+        return MAX_AGE_SECONDS
+    policy = rows[0].get("heartbeat_policy") if hasattr(rows[0], "get") else None
+    if isinstance(policy, str):
+        try:
+            policy = json.loads(policy)
+        except ValueError:
+            return MAX_AGE_SECONDS
+    if not isinstance(policy, Mapping):
+        return MAX_AGE_SECONDS
+    value = policy.get("node_timeout_seconds")
+    try:
+        seconds = int(value)
+    except (TypeError, ValueError):
+        return MAX_AGE_SECONDS
+    return seconds if seconds > 0 else MAX_AGE_SECONDS
+
+
 async def node_items(db: Any, node_id: str, *, now: datetime | None = None) -> dict[str, Any]:
-    """``GET /nodes/{id}/components/status`` 的数据：固定 worker/report/nats 三项。"""
+    """``GET /nodes/{id}/components/status`` 的数据：固定 worker/report/nats 三项。
+
+    陈旧阈值取该节点**冻结**的 ``heartbeat_policy.node_timeout_seconds``；节点还没有快照
+    （从未上线或配置不可用）时按 ``MAX_AGE_SECONDS`` 兜底，并在每一项里如实回报。
+    """
     now = _as_utc(now or timeutil.utcnow())
+    threshold = await _node_stale_threshold(db, node_id)
     rows = await db.fetch_all(
         "SELECT component, node_id, instance_id, liveness, readiness, observed_at,"
         " received_at, last_seen_at, evidence_source, quality, quality_reason,"
@@ -539,8 +603,12 @@ async def node_items(db: Any, node_id: str, *, now: datetime | None = None) -> d
     )
     by_component = {row["component"]: row for row in rows}
     items = [
-        evaluate_row(by_component[name], now) if name in by_component else placeholder
-        for name, placeholder in zip(NODE_COMPONENTS, _placeholders(NODE_COMPONENTS, node_id))
+        evaluate_row(by_component[name], now, stale_threshold_s=threshold)
+        if name in by_component
+        else placeholder
+        for name, placeholder in zip(
+            NODE_COMPONENTS, _placeholders(NODE_COMPONENTS, node_id, stale_threshold_s=threshold)
+        )
     ]
     revision = max((int(row.get("evidence_revision") or 0) for row in rows), default=0)
     return {"items": items, "snapshot_revision": revision}
@@ -827,12 +895,15 @@ ON CONFLICT (node_id, component) WHERE scope = 'node' DO UPDATE SET
 
 async def _persist_service(db: Any, evidence: Mapping[str, Evidence], *,
                            received_at: datetime) -> int:
-    rows = [
-        evidence[component].as_row(
+    rows = []
+    for component in SERVICE_COMPONENTS:
+        row = evidence[component].as_row(
             component=component, scope="service", node_id=None, received_at=received_at,
         )
-        for component in SERVICE_COMPONENTS
-    ]
+        # `_SERVICE_UPSERT` 的 VALUES 已内定 scope='service'、node_id/source_boot_id/
+        # source_seq 为 NULL，参数位只有 11 个；不能把 15 值的整行直接绑进去，
+        # 否则 11 个占位符收到 15 个参数，采集写入必然失败（审查 R05）。
+        rows.append((row[1],) + row[3:13])
     await db.executemany(_SERVICE_UPSERT, rows)
     return int(await db.fetch_value(
         "SELECT COALESCE(max(evidence_revision), 0) FROM public.dfc_component_status"

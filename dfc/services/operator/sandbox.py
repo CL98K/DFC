@@ -26,7 +26,8 @@ JSON、只收 JSON：
   而为、不是内核强制，逐项记在 `platform_limitations()` 里对运维和文档公开，不假装做到。
   要内核级禁网/降权，仍应把 API 跑在 POSIX 沙箱或容器里。
 
-- 父进程启动子进程前先做一次同样的自检（`sandbox_available()`），自检不过就直接拒绝，
+- 父进程启动子进程前先做一次同样的自检（`sandbox_available()` 是入口闸门、
+  `engine_runnable()` 是引擎可用性、`isolation_level()` 是分级），自检不过就直接拒绝，
   连临时目录都不建。自检结果按进程缓存，可用 `reset_availability_cache()` 重算。
 - 平台落实不了（既不是 POSIX 也不是 Windows；Linux 上 API 进程没有 root 或 CAP_SYS_ADMIN、
   或没配专用 uid/gid；Windows 上 Job Object 建不起来或装不进子进程）时 `sandbox_available()`
@@ -75,6 +76,10 @@ MAX_OPEN_FILES = 64
 #: 部署方给沙箱用的低权限身份（正整数，0 视为未配置）
 SANDBOX_UID_ENV = "DFC_OP_SANDBOX_UID"
 SANDBOX_GID_ENV = "DFC_OP_SANDBOX_GID"
+#: 审计 B14：只有尽力而为隔离的环境（Windows）默认拒绝试算/发布，部署方可以显式放行
+PARTIAL_ENV = "DFC_OP_SANDBOX_ALLOW_PARTIAL"
+#: 隔离分级：内核强制落实契约要求的保护项 / 只有尽力而为的屏蔽 / 不可用
+_LEVELS = ("enforced", "partial")
 #: 子进程环境变量白名单（Windows 起解释器必需的最小集合；POSIX 上自然只命中 PATH）
 ENV_WHITELIST = (
     "SYSTEMROOT",
@@ -102,8 +107,13 @@ _LIMITS = (
 _BODY = r"""
 import json, os, sys
 
-def _report(isolated, reason):
-    sys.stdout.write(json.dumps({"isolated": isolated, "reason": reason}) + "\n")
+def _report(isolated, reason, level="", blocked=None):
+    head = {"isolated": isolated, "reason": reason}
+    if level:
+        head["level"] = level
+    if blocked is not None:
+        head["blocked"] = blocked
+    sys.stdout.write(json.dumps(head) + "\n")
     sys.stdout.flush()
 
 def _fail(reason):
@@ -201,7 +211,7 @@ def _run(spec, code_path, form, params, rows):
 def main():
     spec = _read_spec()
     _isolate(spec)
-    _report(True, "")
+    _report(True, "", level="enforced")
     if spec.get("mode") == "probe":
         return
     _run(
@@ -227,8 +237,13 @@ MAX_OUTPUT_LINES = 100_000
 _WIN_BODY = r"""
 import json, os, sys
 
-def _report(isolated, reason):
-    sys.stdout.write(json.dumps({"isolated": isolated, "reason": reason}) + "\n")
+def _report(isolated, reason, level="", blocked=None):
+    head = {"isolated": isolated, "reason": reason}
+    if level:
+        head["level"] = level
+    if blocked is not None:
+        head["blocked"] = blocked
+    sys.stdout.write(json.dumps(head) + "\n")
     sys.stdout.flush()
 
 def _fail(reason):
@@ -263,6 +278,26 @@ def _harden():
         if hasattr(os, name):
             setattr(os, name, _deny("起子进程"))
 
+def _verify_blocks():
+    # 探针：真的去碰那两个入口，被挡住才算数（这段在 raw 字符串里，只能用注释）
+    import socket
+    import subprocess
+
+    blocked = {"socket": False, "spawn": False}
+    try:
+        socket.socket()
+    except PermissionError:
+        blocked["socket"] = True
+    except BaseException:
+        blocked["socket"] = False
+    try:
+        subprocess.Popen([sys.executable, "-c", "pass"])
+    except PermissionError:
+        blocked["spawn"] = True
+    except BaseException:
+        blocked["spawn"] = False
+    return blocked
+
 def _run(spec, code_path, form, params, rows):
     import importlib.util
     try:
@@ -290,7 +325,11 @@ def _run(spec, code_path, form, params, rows):
 def main():
     spec = _read_spec()
     _harden()
-    _report(True, "")
+    blocked = _verify_blocks()
+    if not (blocked["socket"] and blocked["spawn"]):
+        # 屏蔽没生效就别报「已隔离」：宁可整条链路不可用，也不假装做到了
+        _fail("isolation_probe")
+    _report(True, "", level="partial", blocked=blocked)
     if spec.get("mode") == "probe":
         return
     _run(
@@ -504,6 +543,18 @@ _REASONS = {
         "当前服务器无法阻止算子执行时提权，算子试算与发布已停用。"
         "请让平台管理员按部署要求收紧执行权限后再用。"
     ),
+    "isolation_partial_production": (
+        "本机隔离只有尽力而为（partial）：生产口径（DFC_ENV=production 或未声明）"
+        "要求完整隔离，DFC_OP_SANDBOX_ALLOW_PARTIAL 只在 dev/test 生效、不能绕过"
+        "生产 fail-closed；请改用 Linux 上的完整隔离节点或在 dev/test 环境试算"
+    ),
+    "isolation_partial": (
+        "当前服务器只能做到尽力而为的隔离：禁网靠屏蔽 socket 标准库入口（ctypes 可绕过）、"
+        "算子进程与 API 进程同一账户不降权，达不到契约要求的强隔离，"
+        "算子试算与发布已停用。若这是受限的开发/演示环境并接受该风险，"
+        "可由管理员确认后设置 DFC_OP_SANDBOX_ALLOW_PARTIAL=1 显式放行，"
+        "放行后每次试算结果都会带上降级项。"
+    ),
     "isolation_probe": (
         "隔离执行环境的自检没有通过，算子试算与发布已停用。"
         "请让平台管理员检查部署配置后再用。"
@@ -568,7 +619,7 @@ def is_inside_data_dir(path: Path) -> bool:
 # 隔离可用性自检（fail-closed 的闸门）
 # ---------------------------------------------------------------------------
 _SEMAPHORE = threading.BoundedSemaphore(MAX_CONCURRENCY)
-_AVAILABILITY: tuple[bool, str] | None = None
+_AVAILABILITY: tuple[str, str] | None = None
 _AVAILABILITY_LOCK = threading.Lock()
 
 
@@ -588,14 +639,29 @@ def _identity() -> tuple[int, int] | None:
     return uid, gid
 
 
-def _read_marker(raw: bytes) -> tuple[bool | None, str]:
-    """取子进程第一行隔离回执；返回 `(是否隔离成功, 失败原因)`，没回执给 `(None, "")`。"""
+def _read_receipt(raw: bytes) -> dict:
+    """取子进程第一行隔离回执（解析不了给空字典）。"""
     line, _, _rest = raw.partition(b"\n")
     try:
         head = json.loads(line.decode("utf-8", "replace") or "{}")
     except ValueError:
-        return None, ""
-    if not isinstance(head, dict) or "isolated" not in head:
+        return {}
+    return head if isinstance(head, dict) else {}
+
+
+def _read_level(raw: bytes) -> str | None:
+    """回执里的隔离分级；自称隔离成功却没有合法分级 = 没证明过，返回 `None`。"""
+    head = _read_receipt(raw)
+    if not head.get("isolated"):
+        return None
+    level = head.get("level")
+    return level if level in _LEVELS else None
+
+
+def _read_marker(raw: bytes) -> tuple[bool | None, str]:
+    """取子进程第一行隔离回执；返回 `(是否隔离成功, 失败原因)`，没回执给 `(None, "")`。"""
+    head = _read_receipt(raw)
+    if "isolated" not in head:
         return None, ""
     if head.get("isolated"):
         return True, ""
@@ -631,8 +697,12 @@ def _kill_tree(proc: subprocess.Popen | None) -> None:
         pass
 
 
-def _probe(identity: tuple[int, int]) -> tuple[bool, str]:
-    """用一次性子进程验一遍完整隔离序列：过了才允许真的跑用户代码。"""
+def _probe(identity: tuple[int, int]) -> tuple[str, str]:
+    """用一次性子进程验一遍完整隔离序列：过了才允许真的跑用户代码。
+
+    返回 `(分级, 失败原因)`；只有子进程回执 `enforced` 才算「契约要求的保护项
+    全部由内核强制」。
+    """
     payload = json.dumps({"mode": "probe", "uid": identity[0], "gid": identity[1]}).encode()
     with tempfile.TemporaryDirectory(prefix="dfc-op-probe-", ignore_cleanup_errors=True) as workdir:
         _own_workdir(workdir, identity)
@@ -650,11 +720,11 @@ def _probe(identity: tuple[int, int]) -> tuple[bool, str]:
                 start_new_session=True,
             )
         except (OSError, subprocess.SubprocessError):
-            return False, "isolation_probe"
+            return "unavailable", "isolation_probe"
     ok, reason = _read_marker(done.stdout or b"")
-    if ok:
-        return True, ""
-    return False, reason or "isolation_probe"
+    if ok and _read_level(done.stdout or b"") == "enforced":
+        return "enforced", ""
+    return "unavailable", reason or "isolation_probe"
 
 
 def _windows_workdir(prefix: str) -> Any:
@@ -678,15 +748,19 @@ def _windows_workdir(prefix: str) -> Any:
     return _scope()
 
 
-def _probe_windows() -> tuple[bool, str]:
-    """Windows 自检：Job Object 建得起来、子进程装得进去、协议回执读得回来。"""
+def _probe_windows() -> tuple[str, str]:
+    """Windows 自检：Job Object 建得起来、装得进去，且子进程真的挡住了联网与起子进程。
+
+    结论只能是 `partial`：禁网靠屏蔽标准库入口（ctypes 可绕过）、不降权运行，
+    资源限额不等于强隔离。审计 B14 说的就是不能拿这条探针冒充「已落实隔离」。
+    """
     if os.name != "nt":  # pragma: no cover - 只有非 posix/非 nt 的怪平台会走到
-        return False, "isolation_platform"
+        return "unavailable", "isolation_platform"
     with _windows_workdir("dfc-op-probe-") as workdir:
         job = _WindowsJob()
         try:
             if not job.create():
-                return False, "isolation_limit"
+                return "unavailable", "isolation_limit"
             try:
                 proc = subprocess.Popen(  # noqa: S603 - 参数固定，只跑本模块的脚本
                     [sys.executable, "-I", "-S", "-c", _WIN_RUNNER],
@@ -699,10 +773,10 @@ def _probe_windows() -> tuple[bool, str]:
                     creationflags=_CREATE_NO_WINDOW,
                 )
             except (OSError, ValueError):
-                return False, "isolation_probe"
+                return "unavailable", "isolation_probe"
             if not job.assign(proc):
                 _kill_tree_windows(proc, job)
-                return False, "isolation_limit"
+                return "unavailable", "isolation_limit"
             try:
                 out, _ = proc.communicate(
                     input=json.dumps({"mode": "probe"}).encode("utf-8"),
@@ -710,17 +784,17 @@ def _probe_windows() -> tuple[bool, str]:
                 )
             except subprocess.TimeoutExpired:
                 _kill_tree_windows(proc, job)
-                return False, "isolation_probe"
+                return "unavailable", "isolation_probe"
         finally:
             job.close()
     ok, reason = _read_marker(out or b"")
-    if ok:
-        return True, ""
-    return False, reason or "isolation_probe"
+    if ok and _read_level(out or b"") == "partial":
+        return "partial", ""
+    return "unavailable", reason or "isolation_probe"
 
 
-def _availability() -> tuple[bool, str]:
-    """本机隔离能力（进程内缓存）：`(可用?, 不可用原因)`。"""
+def _availability() -> tuple[str, str]:
+    """本机隔离分级（进程内缓存）：`(分级, 原因)`；分级见 `_LEVELS`。"""
     global _AVAILABILITY
     if _AVAILABILITY is not None:
         return _AVAILABILITY
@@ -728,28 +802,79 @@ def _availability() -> tuple[bool, str]:
         if _AVAILABILITY is not None:
             return _AVAILABILITY
         if os.name == "nt":
-            # Windows：没有 rlimit/netns/setuid，用 Job Object 那条路自检（见 `_probe_windows`）
+            # Windows：没有 rlimit/netns/setuid，用 Job Object 那条路自检（见 `_probe_windows`）；
+            # 结论最高只能是 `partial`，因为禁网与降权在这里做不到内核强制。
             _AVAILABILITY = _probe_windows()
         elif os.name != "posix":
-            _AVAILABILITY = (False, "isolation_platform")
+            _AVAILABILITY = ("unavailable", "isolation_platform")
         else:
             identity = _identity()
             if identity is None:
-                _AVAILABILITY = (False, "isolation_identity")
+                _AVAILABILITY = ("unavailable", "isolation_identity")
             else:
                 _AVAILABILITY = _probe(identity)
         return _AVAILABILITY
 
 
-def sandbox_available() -> bool:
-    """本机能否真正落实契约要求的隔离。`False` 时试算/发布入口必须拒绝。"""
+def isolation_level() -> str:
+    """本机隔离分级：`enforced` / `partial` / `unavailable`（见 `_LEVELS`）。"""
     return _availability()[0]
 
 
+def _partial_allowed() -> bool:
+    """部署方是否显式放行了「只有尽力而为隔离」的环境（审计 B14 的可审计开关）。"""
+    return (os.environ.get(PARTIAL_ENV) or "").strip().lower() in {"1", "true", "yes", "on"}
+
+
+def _production() -> bool:
+    """当前是否生产口径（`DFC_ENV` 闭集，未声明按 production；非法值也按生产处理）。"""
+    try:
+        return not config.is_dev_or_test()
+    except config.ConfigError:
+        return True
+
+
+def trusted_isolation() -> bool:
+    """可信隔离门禁：只有 `enforced`（契约要求的隔离真的落实）才算可信。
+
+    生产执行必须过这道门；`partial` 永远不是可信隔离，不论有没有开关。
+    """
+    return _availability()[0] == "enforced"
+
+
+def sandbox_available() -> bool:
+    """契约 §9.3.1 的入口闸门：`False` 时试算/发布必须拒绝。
+
+    只有 `enforced` 才算「契约要求的隔离真的落实了」。`partial`（Windows 上的
+    Job Object + 尽力屏蔽）默认拒绝；`DFC_OP_SANDBOX_ALLOW_PARTIAL=1` 这个诊断开关
+    **只在 dev/test 生效**——生产口径里它不能把闸门打开（§5.3 第 7 行：生产仅受信、
+    完整隔离可执行；partial 开关不得绕过生产 fail-closed）。
+    """
+    level = _availability()[0]
+    if level == "enforced":
+        return True
+    if level != "partial" or not _partial_allowed():
+        return False
+    return not _production()
+
+
+def engine_runnable() -> bool:
+    """引擎能不能跑（`partial` 也算能跑，只是降级）；与入口闸门分开表达。"""
+    return _availability()[0] != "unavailable"
+
+
 def unavailable_detail() -> str:
-    """隔离不可用时的客户可见说明（可用时给空串）。"""
-    ok, reason = _availability()
-    return "" if ok else _REASONS.get(reason, _REASONS["isolation_unavailable"])
+    """隔离不达契约要求时的客户可见说明（可用时给空串）。"""
+    level, reason = _availability()
+    if level == "enforced":
+        return ""
+    if level == "partial":
+        if not _partial_allowed():
+            return _REASONS["isolation_partial"]
+        if _production():
+            return _REASONS["isolation_partial_production"]
+        return ""
+    return _REASONS.get(reason, _REASONS["isolation_unavailable"])
 
 
 def reset_availability_cache() -> None:
@@ -772,8 +897,8 @@ def run_operator(
 ) -> ExecResult:
     """起独立受限子进程跑一遍算子；任何失败都只返回 `ok=False` + 机器原因。"""
     started = time.perf_counter()
-    available, reason = _availability()
-    if not available:
+    level, reason = _availability()
+    if level == "unavailable":
         # fail-closed：隔离落实不了就一行用户代码都不执行（也不建临时目录）
         return ExecResult(ok=False, reason=reason or "isolation_unavailable", ms=_ms(started))
     if os.name == "nt":

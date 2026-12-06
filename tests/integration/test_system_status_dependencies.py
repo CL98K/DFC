@@ -45,6 +45,26 @@ ENDPOINT = "/system-status/dependencies"
 UTC = timezone.utc
 
 
+@pytest.fixture(autouse=True)
+def _isolate_business_secrets(monkeypatch: pytest.MonkeyPatch) -> None:
+    """切断用例对宿主环境是否导出业务 secret 的依赖。
+
+    `test_once_no_supervise_reports_and_spawns_nothing` 会真调 `monitor.main()`，
+    启动时经 `preflight.check_monitor_environment` 检查进程环境：只要出现
+    `MONITOR_FORBIDDEN_SECRETS` 中除 `DFC_DB_DSN` 之外的 secret（开发者机器或 CI 常
+    导出 `DFC_SECRET_KEY`）就拒启、退出码 2。门禁行为正确，红的是测试不密闭。
+
+    这里按门禁同一份名单逐个清空，`DFC_DB_DSN` 例外——它不在拒绝名单里，是否设置由
+    各用例自己决定（本文件用 `--dsn` 显式指定测试库）。
+    """
+
+    allowed = frozenset(preflight.MONITOR_ALLOWED_SECRETS)
+    for name in preflight.MONITOR_FORBIDDEN_SECRETS:
+        if name in allowed:
+            continue
+        monkeypatch.delenv(name, raising=False)
+
+
 # ---------------------------------------------------------------------------
 # 辅助
 # ---------------------------------------------------------------------------

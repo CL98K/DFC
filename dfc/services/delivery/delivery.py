@@ -583,6 +583,32 @@ def _effect_key(effect: dict[str, Any]) -> tuple[str, str, str, str]:
     )
 
 
+def _effect_identity(effect: dict[str, Any]) -> tuple[str, str, int, int]:
+    """收据的内容身份：内容摘要 + 幂等键 + 尝试 + 代际。
+
+    批准复核的冻结集与当前集必须**按内容身份**比对：只比主键会让
+    「同键换 payload / 幂等键 / 尝试 / 代际」的收据通过复核，等于批准了一份
+    没核对过的结论（审查条目 B11）。
+    """
+    return (
+        _text(effect.get("payload_sha256")),
+        _text(effect.get("idempotency_key")),
+        _opt_int(effect.get("attempt")) or 0,
+        _opt_int(effect.get("epoch")) or 0,
+    )
+
+
+def _effect_fingerprint(effect: dict[str, Any]) -> tuple[Any, ...]:
+    """收据完整身份：主键四元组 + 内容身份，可直接排序比较。"""
+    return (*_effect_key(effect), *_effect_identity(effect))
+
+
+def _plan_digest(approved_plan: dict[str, Any]) -> str:
+    """批准计划摘要：排除计划自身的 `plan_hash` 字段后按当前内容重算（B13）。"""
+    body = {key: value for key, value in approved_plan.items() if key != "plan_hash"}
+    return jsonx.canonical_digest(body)
+
+
 def _evidence_summary(raw: Any) -> str:
     """写入隔离证据只留摘要：原文可能含地址与账号，不落库。"""
     if isinstance(raw, str):
@@ -1091,12 +1117,13 @@ async def reconcile_delivery(
     frozen_raw = proposal.get("effects_json")
     frozen = [item for item in (frozen_raw or []) if isinstance(item, dict)]
     current = await _freeze_effects(conn, execution_id, row.get("step_id"))
-    frozen_keys = sorted(_effect_key(item) for item in frozen)
-    current_keys = sorted(_effect_key(item) for item in current)
+    frozen_keys = sorted(_effect_fingerprint(item) for item in frozen)
+    current_keys = sorted(_effect_fingerprint(item) for item in current)
     if frozen_keys != current_keys:
         raise ApiError(
             "delivery.reconciliation_required",
-            "结果不明的写入集已变化（覆盖不全），保持阻塞，请重新提案",
+            "结果不明的收据集已变化（覆盖不全，或内容、幂等键、尝试、代际与冻结时"
+            "不一致），保持阻塞，请重新提案",
         )
     applied_state = EFFECT_APPLIED_BY_DECISION.get(decision)
     if applied_state:
@@ -1105,8 +1132,20 @@ async def reconcile_delivery(
                 conn,
                 "UPDATE dfc_sink_effect SET state = %s, updated_at = %s"
                 " WHERE execution_id = %s AND step_id = %s"
-                " AND partition_id = %s AND chunk_id = %s AND state = 'BLOCKED_UNKNOWN'",
-                (applied_state, moment, *_effect_key(item)),
+                " AND partition_id = %s AND chunk_id = %s AND state = 'BLOCKED_UNKNOWN'"
+                " AND payload_sha256 IS NOT DISTINCT FROM %s"
+                " AND idempotency_key IS NOT DISTINCT FROM %s"
+                " AND attempt IS NOT DISTINCT FROM %s"
+                " AND epoch IS NOT DISTINCT FROM %s",
+                (
+                    applied_state,
+                    moment,
+                    *_effect_key(item),
+                    item.get("payload_sha256"),
+                    item.get("idempotency_key"),
+                    item.get("attempt"),
+                    item.get("epoch"),
+                ),
             )
             if not changed:
                 raise ApiError(
@@ -1252,6 +1291,17 @@ async def compensate_delivery(
     reconciliation_id = _text(payload.get("reconciliation_id")).strip()
 
     row = await _load_delivery(conn, user, execution_id, delivery_id, for_update=True)
+    # 与 `reconcile_delivery` 同口径（契约 §9.12 `:694`）：补偿同样是 ER-W 的恢复
+    # 动作，必须先有 `execution.recovery` 权限、且是目标空间的 active 成员（含
+    # super）。先判权限，不给无权限者探测交付状态的机会（审查条目 B13）。
+    if not perm.can(user, "runtime", "execution.recovery", "maintenance"):
+        raise ApiError("auth.forbidden", "当前账号没有发起交付补偿的权限")
+    await _require_active_member(
+        conn,
+        _text(row.get("workspace_id")),
+        user,
+        reason="只有该业务空间的 active 成员可以发起补偿",
+    )
     scope.require_revision_match(
         payload.get("expected_state_revision"),
         row.get("state_revision"),
@@ -1280,6 +1330,12 @@ async def compensate_delivery(
             "delivery.reconciliation_required",
             "approved_plan_id 与双人批准的计划不一致，不能发起补偿",
         )
+    pending = _json_obj(row.get("compensation_json"))
+    if _text(pending.get("state")) == "pending":
+        raise ApiError(
+            "delivery.reconciliation_required",
+            "该交付已有一笔待执行（pending）的补偿意图，请等待其完成后再发起",
+        )
     proposal = await _fetch_one(
         conn,
         "SELECT state, approved_plan_id, approved_plan_json, plan_hash"
@@ -1300,12 +1356,21 @@ async def compensate_delivery(
         raise ApiError(
             "delivery.reconciliation_required", "批准计划缺失，请重新提案并复核"
         )
-    plan_hash = _text(proposal.get("plan_hash")) or jsonx.canonical_digest(approved_plan)
+    # 摘要按**当前**批准计划重算：存储值是批准当时的，若计划或摘要被改动，
+    # 照抄存储值等于用一个没人核对过的摘要驱动补偿（B13）。
+    stored_hash = _text(proposal.get("plan_hash"))
+    plan_hash = _plan_digest(approved_plan)
+    if stored_hash != plan_hash:
+        raise ApiError(
+            "delivery.reconciliation_required",
+            "批准计划与批准摘要不一致，请重新提案并复核",
+        )
     # 能力表与参数白名单：批准时已校验过一次，执行前再校验（能力可能已停用）。
     capability = await _capability(conn, _text(approved_plan.get("capability_id")))
     parameters = _plan_parameters(capability, approved_plan)
 
     revision = int(row.get("revision") or 0) + 1
+    new_state_revision = int(row.get("state_revision") or 0) + 1
     account = _text((user or {}).get("account"))
     compensation = {
         "compensation_id": f"cmp-{delivery_id}-{revision}",
@@ -1321,9 +1386,9 @@ async def compensate_delivery(
     }
     await _execute(
         conn,
-        "UPDATE dfc_sink_delivery SET compensation_json = %s, revision = %s"
+        "UPDATE dfc_sink_delivery SET compensation_json = %s, state_revision = %s, revision = %s"
         " WHERE execution_id = %s AND delivery_id = %s",
-        (Jsonb(compensation), revision, execution_id, delivery_id),
+        (Jsonb(compensation), new_state_revision, revision, execution_id, delivery_id),
     )
     await audit_service.record_for(
         db=None,
@@ -1344,5 +1409,6 @@ async def compensate_delivery(
         "capability_id": compensation["capability_id"],
         "parameters": parameters,
         "state": "pending",
+        "state_revision": new_state_revision,
         "revision": revision,
     }

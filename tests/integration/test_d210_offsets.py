@@ -128,8 +128,8 @@ def _hundred_mb_rows(count: int, offset: int = 0) -> list[dict]:
 
 
 def _row_blob(handle, index: int) -> bytes:
-    """按索引取第 index 行的原始字节，再独立重编码一次（不信任句柄的读路径）。"""
-    return mat._row_bytes(handle.read_row(index))
+    """按索引取第 index 行，再独立重编码一次（不信任句柄的读路径）。"""
+    return mat._encode_row(handle.columns, handle.read_row(index))
 
 
 def _rows_digest_of_blobs(blobs) -> str:
@@ -148,9 +148,17 @@ def _rm(path: Path) -> None:
 
 
 def _copy_artifact(src: Path, dst: Path) -> str:
-    """复制一份产物到别处（原件不动），返回目标路径。"""
-    dst.write_bytes(Path(src).read_bytes())
+    """把整份产物目录复制到别处（原件不动），返回目标目录路径。"""
+    shutil.copytree(src, dst)
+    _make_writable(dst)
     return str(dst)
+
+
+def _make_writable(directory: Path) -> None:
+    """产物文件是 0444：动字节前先放开写位（Windows 也按只读属性拦写）。"""
+    for entry in Path(directory).iterdir():
+        os.chmod(entry, 0o666)
+    os.chmod(directory, 0o777)
 
 
 def _read_rows_via_cli(path: str, count: int | None = None, digits: bool = True) -> dict:
@@ -167,7 +175,7 @@ def _read_rows_via_cli(path: str, count: int | None = None, digits: bool = True)
         "first = last = None\n"
         "for position in range(handle.row_count):\n"
         "    row = handle.read_row(position)\n"
-        "    digest.update(mat._row_bytes(row))\n"
+        "    digest.update(mat._encode_row(handle.columns, row))\n"
         "    if position == 0:\n"
         "        first = row\n"
         "    last = row\n"
@@ -219,12 +227,25 @@ def test_row_offsets_hash_equivalence():
         try:
             n = handle.row_count
             assert n == len(rows)
-            magic, header_len, fmt, index_len, rows_len = mat._HEADER.unpack(
-                handle._mm[: mat._HEADER.size]
+            assert not mat.is_legacy_artifact(handle.mmap_path)
+            manifest = handle.manifest
+            assert manifest["format"] == mat.ARTIFACT_FORMAT
+            assert manifest["codec_version"] == mat.PAYLOAD_CODEC
+            assert os.path.basename(handle.rows_path) == mat.ROWS_FILE
+            assert os.path.basename(handle.offsets_path) == mat.OFFSETS_FILE
+            rows_len = os.path.getsize(handle.rows_path)
+            offsets_size = os.path.getsize(handle.offsets_path)
+            assert offsets_size == (n + 1) * mat._OFFSET.size, "偏移区必须是 (行数+1) 个 <Q>"
+            installed = set(os.listdir(handle.mmap_path))
+            assert installed == {entry["name"] for entry in manifest["files"]} | {
+                mat.MANIFEST_FILE
+            }, "产物目录里的文件必须正好是 manifest 登记的那些（不允许残留）"
+            assert {mat.ROWS_FILE, mat.OFFSETS_FILE, mat.META_FILE, mat.MANIFEST_FILE} <= installed
+            assert handle.artifact_bytes == sum(
+                os.path.getsize(os.path.join(handle.mmap_path, name)) for name in installed
             )
-            assert magic == mat.MAGIC and fmt == mat.ARTIFACT_FORMAT
-            assert index_len == n * mat._INDEX_RECORD.size
-            assert handle._rows_offset + rows_len == handle.artifact_bytes
+            assert not os.stat(handle.rows_path).st_mode & 0o222, "行区文件必须是只读产物"
+            assert not os.stat(handle.offsets_path).st_mode & 0o222, "偏移区文件必须是只读产物"
 
             # (1) 两个摘要口径各自成立：header.sha256 是源 payload 摘要，行区摘要是
             #     行字节（每行一段 pickle5）的摘要 —— 二者不是同一个数，不能互相顶替
@@ -233,27 +254,24 @@ def test_row_offsets_hash_equivalence():
             blobs = [_row_blob(handle, position) for position in range(n)]
             assert handle.rows_digest == _rows_digest_of_blobs(blobs)
             assert _rows_digest_of_blobs(blobs) == _rows_digest_of_blobs(
-                [mat._row_bytes(row) for row in rows]
+                [mat._encode_row(COLUMNS, row) for row in rows]
             ), "按索引切出的行字节必须等于同一批行独立重编码的字节"
 
-            # (2) 索引自洽：从 0 起、连续、首尾相接铺满行区，每段字节 == 该行
-            rec = mat._INDEX_RECORD
+            # (2) 偏移自洽：从 0 起、连续、首尾相接铺满行区，每段字节 == 该行
+            rec = mat._OFFSET
             cursor = 0
             for position in range(n):
-                offset, length = rec.unpack_from(
-                    handle._mm, handle._index_offset + position * rec.size
-                )
-                assert offset == cursor, f"第 {position} 行偏移不连续（{offset} != {cursor}）"
+                start = rec.unpack_from(handle._offsets, position * rec.size)[0]
+                end = rec.unpack_from(handle._offsets, (position + 1) * rec.size)[0]
+                length = int(end) - int(start)
+                assert int(start) == cursor, f"第 {position} 行偏移不连续（{start} != {cursor}）"
                 assert length > 0
-                segment = handle._mm[
-                    handle._rows_offset + offset : handle._rows_offset + offset + length
-                ]
-                assert bytes(segment) == blobs[position]
-                cursor += length
-            assert cursor == rows_len, "行区尾部存在索引没覆盖的字节"
+                assert handle._read_region(int(start), length) == blobs[position]
+                cursor = int(end)
+            assert cursor == rows_len, "行区尾部存在偏移区没覆盖的字节"
 
-            # (3) 索引区摘要 == header 登记值
-            index_blob = handle._mm[handle._index_offset : handle._rows_offset]
+            # (3) 偏移区摘要 == manifest 登记值（offsets.bin 整份）
+            index_blob = bytes(handle._offsets[: (n + 1) * rec.size])
             assert hashlib.sha256(index_blob).hexdigest() == handle.index_digest
 
             # (4) 随机访问与顺序扫描逐字节一致（含负行号）
@@ -287,7 +305,10 @@ def test_row_offsets_hash_equivalence():
                     part.close()
             assert part_digest.hexdigest() == handle.rows_digest, "不同切分粒度必须给出同一份行字节摘要"
 
-            # (6) columns 只进 header，不动行区；登记列漏掉实际列必须 fail closed
+            # (6) columns 冻结行数组的列序与槽位：追加登记列会让每行多一个 nil 槽位，
+            #     行区摘要必变（多文件布局不再有「列只进 header」的旧语义）；登记列漏掉
+            #     实际列必须 fail closed。这条是从「摘要相等」改成「摘要必变」，不是
+            #     放宽断言：行按列序编码，列序/槽位数变了行字节就必须变，相等反而是漏编码。
             renamed = mat.materialize(
                 str(payload),
                 resource_id="d210-hash-cols",
@@ -299,7 +320,10 @@ def test_row_offsets_hash_equivalence():
                 keep=True,
             )
             try:
-                assert renamed.rows_digest == handle.rows_digest, "columns 不该动行区字节"
+                assert renamed.row_count == n
+                assert renamed.rows_digest != handle.rows_digest, (
+                    "行数组按列序编码：多登记一列就多一个 nil 槽位，行区摘要必须变"
+                )
                 assert renamed.columns == (*COLUMNS, "extra")
                 assert renamed.column_types["extra"] == []
                 assert handle.columns == tuple(COLUMNS)
@@ -325,16 +349,15 @@ def test_row_offsets_hash_equivalence():
                 handle.read_row(-n - 1)
 
             # (8) 行区坏字节：整份校验拒绝；跳过校验也必须拒绝该行，不返回错行
-            broken = root / "broken.bin"
-            _copy_artifact(Path(handle.mmap_path), broken)
-            raw = bytearray(broken.read_bytes())
+            broken = Path(_copy_artifact(Path(handle.mmap_path), root / "broken.mmap"))
+            broken_rows = broken / mat.ROWS_FILE
+            raw = bytearray(broken_rows.read_bytes())
             victims = [0, n // 2, n - 1]
             for position in victims:
-                offset, length = rec.unpack_from(
-                    bytes(raw), handle._index_offset + position * rec.size
-                )
-                raw[handle._rows_offset + offset + length // 2] ^= 0xFF
-            broken.write_bytes(raw)
+                start = rec.unpack_from(handle._offsets, position * rec.size)[0]
+                end = rec.unpack_from(handle._offsets, (position + 1) * rec.size)[0]
+                raw[int(start) + (int(end) - int(start)) // 2] ^= 0xFF
+            broken_rows.write_bytes(raw)
             with pytest.raises(ApiError) as corrupt:
                 mat.open_artifact(str(broken), verify=True)
             assert corrupt.value.err == "common.internal_error"
@@ -351,12 +374,14 @@ def test_row_offsets_hash_equivalence():
                 unchecked.close()
 
             # (9) 截断 / 追加一个字节都必须拒绝（区域边界是硬校验）
-            shortened = Path(_copy_artifact(Path(handle.mmap_path), root / "short.bin"))
-            shortened.write_bytes(shortened.read_bytes()[:-1])
+            shortened = Path(_copy_artifact(Path(handle.mmap_path), root / "short.mmap"))
+            short_rows = shortened / mat.ROWS_FILE
+            short_rows.write_bytes(short_rows.read_bytes()[:-1])
             with pytest.raises(ApiError):
                 mat.open_artifact(str(shortened), verify=True)
-            grown = Path(_copy_artifact(Path(handle.mmap_path), root / "grown.bin"))
-            grown.write_bytes(grown.read_bytes() + b"x")
+            grown = Path(_copy_artifact(Path(handle.mmap_path), root / "grown.mmap"))
+            grown_rows = grown / mat.ROWS_FILE
+            grown_rows.write_bytes(grown_rows.read_bytes() + b"x")
             with pytest.raises(ApiError):
                 mat.open_artifact(str(grown), verify=True)
         finally:
@@ -380,18 +405,27 @@ CHILD_READER = (
     "rounds = 0\n"
     "for round_no in range(3):\n"
     "    for position in range(handle.row_count):\n"
-    "        blob = mat._row_bytes(handle.read_row(position))\n"
+    "        blob = mat._encode_row(handle.columns, handle.read_row(position))\n"
     "        if round_no == 0:\n"
     "            digest.update(blob)\n"
     "    rounds += 1\n"
     "    time.sleep(0.25)\n"
-    "stat = os.stat(path)\n"
-    "print(json.dumps({'same_path': handle.mmap_path == path,\n"
+    "same_path = os.path.abspath(handle.mmap_path) == os.path.abspath(path)\n"
+    "print(json.dumps({'same_path': same_path,\n"
     "                  'rows': handle.row_count, 'row_sha': digest.hexdigest(),\n"
-    "                  'digest': handle.digest, 'artifact_bytes': stat.st_size,\n"
+    "                  'digest': handle.digest, 'artifact_bytes': handle.artifact_bytes,\n"
     "                  'rounds': rounds}, ensure_ascii=False))\n"
     "handle.close()\n"
 )
+
+
+def _artifact_files(path: str) -> dict[str, bytes]:
+    """读出一份产物目录里全部文件的字节（测试侧回滚/篡改用）。"""
+    return {
+        entry.name: entry.read_bytes()
+        for entry in Path(path).iterdir()
+        if entry.is_file()
+    }
 
 
 def test_two_real_processes_map_same_artifact():
@@ -411,11 +445,14 @@ def test_two_real_processes_map_same_artifact():
         )
         try:
             path = handle.mmap_path
-            before = (os.stat(path).st_size, os.stat(path).st_mtime_ns)
+            before = (handle.artifact_bytes,) + tuple(
+                os.stat(os.path.join(path, name)).st_mtime_ns
+                for name in (mat.ROWS_FILE, mat.OFFSETS_FILE)
+            )
             parent_blobs = [_row_blob(handle, position) for position in range(handle.row_count)]
             parent_sha = _rows_digest_of_blobs(parent_blobs)
 
-            # 两个真进程同时映射同一份文件，各自完整读三轮
+            # 两个真进程同时映射同一份产物，各自完整读三轮
             procs = [
                 subprocess.Popen(
                     [sys.executable, "-c", CHILD_READER, path, str(payload), sha, str(size),
@@ -433,27 +470,30 @@ def test_two_real_processes_map_same_artifact():
             for proc, (out, err) in zip(procs, outputs):
                 assert proc.returncode == 0, f"子进程失败({proc.returncode})：{err[-2000:]}"
                 reported = json.loads(out.strip().splitlines()[-1])
-                assert reported["same_path"] is True, "子进程解析到了别的产物文件"
+                assert reported["same_path"] is True, "子进程解析到了别的产物目录"
                 assert reported["rows"] == handle.row_count
                 assert reported["row_sha"] == parent_sha, "子进程按偏移读出的行字节与父进程不一致"
                 assert reported["digest"] == sha
                 assert reported["artifact_bytes"] == before[0]
                 assert reported["rounds"] == 3
 
-            # 别的进程读过，文件没被改写、父句柄仍可读
-            after = (os.stat(path).st_size, os.stat(path).st_mtime_ns)
+            # 别的进程读过，产物没被改写、父句柄仍可读
+            after = (handle.artifact_bytes,) + tuple(
+                os.stat(os.path.join(path, name)).st_mtime_ns
+                for name in (mat.ROWS_FILE, mat.OFFSETS_FILE)
+            )
             assert after == before, "并发只读不该改动产物文件"
             assert _row_blob(handle, 0) == parent_blobs[0]
 
             # 方向 1：行区被改 → 整份校验必须拒绝
-            rec = mat._INDEX_RECORD
-            rolled = Path(_copy_artifact(Path(path), root / "rolled.bin"))
-            data = bytearray(rolled.read_bytes())
-            offset, length = rec.unpack_from(bytes(data), handle._index_offset)
-            data[handle._rows_offset + offset : handle._rows_offset + offset + length] = (
-                b"\x00" * length
-            )
-            rolled.write_bytes(data)
+            rec = mat._OFFSET
+            rolled = Path(_copy_artifact(Path(path), root / "rolled.mmap"))
+            rolled_rows = rolled / mat.ROWS_FILE
+            data = bytearray(rolled_rows.read_bytes())
+            start = rec.unpack_from(handle._offsets, 0)[0]
+            end = rec.unpack_from(handle._offsets, rec.size)[0]
+            data[int(start) : int(end)] = b"\x00" * (int(end) - int(start))
+            rolled_rows.write_bytes(data)
             with pytest.raises(ApiError):
                 mat.open_artifact(str(rolled), verify=True)
         finally:
@@ -474,14 +514,17 @@ def test_two_real_processes_map_same_artifact():
             keep=True,
         )
         try:
-            other_blob = Path(other.mmap_path).read_bytes()
+            other_files = _artifact_files(other.mmap_path)
         finally:
             other.close()
-        # 产物落盘后是只读的（0o444），覆盖字节要先放开写位——这一步本身就是
+        # 产物落盘后是只读的（文件 0o444），覆盖字节要先放开写位——这一步本身就是
         # 「产物只读」的证据，回滚场景里破坏者当然会这么做
-        assert not os.stat(path).st_mode & 0o222, "产物必须是只读的（0o444）"
-        os.chmod(path, 0o666)
-        Path(path).write_bytes(other_blob)
+        assert not os.stat(os.path.join(path, mat.ROWS_FILE)).st_mode & 0o222, (
+            "产物必须是只读的（0o444）"
+        )
+        _make_writable(Path(path))
+        for name, blob in other_files.items():
+            (Path(path) / name).write_bytes(blob)
         # 覆盖进来的是另一份**内部自洽**的产物：verify=True 只保证「文件没坏」，
         # 保不了「还是这一版」，所以必须由 materialize 自己比对登记摘要
         foreign = mat.open_artifact(path, verify=True, keep=True)
@@ -521,7 +564,7 @@ def test_two_real_processes_map_same_artifact():
 def test_windows_path_shapes_real_files(tmp_path, monkeypatch):
     rows = _bulk_rows(512)
     payload, sha, size = _payload(rows)
-    rows_sha = _rows_digest_of_blobs([mat._row_bytes(row) for row in rows])
+    rows_sha = _rows_digest_of_blobs([mat._encode_row(COLUMNS, row) for row in rows])
 
     # 3.1 空格 + 中文目录名（Windows 上由 os.fspath 直接落盘）
     spaced = tmp_path / "D 210 行偏移 证据" / "子 目录 v1"
@@ -545,13 +588,13 @@ def test_windows_path_shapes_real_files(tmp_path, monkeypatch):
         assert reported["row_sha"] == rows_sha
         assert reported["digest"] == sha
         assert child_path.stem
-        # 中文文件名的产物同样可被另一个解释器映射
-        unicode_named = spaced / "产物-甲 乙.bin"
+        # 中文目录名的产物同样可被另一个解释器映射
+        unicode_named = spaced / "产物-甲 乙.mmap"
         _copy_artifact(child_path, unicode_named)
         assert unicode_named.exists()
         via_unicode = _read_rows_via_cli(str(unicode_named), len(rows))
         assert via_unicode["row_sha"] == rows_sha
-        unicode_named.unlink()
+        _rm(unicode_named)
     finally:
         handle.close()
         mat.release_artifact(handle.mmap_path)
@@ -564,7 +607,7 @@ def test_windows_path_shapes_real_files(tmp_path, monkeypatch):
         deep = deep / "segments-0123456789"
     extended = "\\\\?\\" + str(deep)
     os.makedirs(extended, exist_ok=True)
-    long_path = Path(extended) / "artifact.bin"
+    long_path = Path(extended) / "artifact.mmap"
     assert len(str(long_path)) > 260, f"路径只有 {len(str(long_path))} 字符，没到 MAX_PATH 之外"
     real_artifact_path = mat.artifact_path
     monkeypatch.setattr(mat, "artifact_path", lambda **_kwargs: str(long_path))
@@ -581,19 +624,20 @@ def test_windows_path_shapes_real_files(tmp_path, monkeypatch):
         )
         try:
             assert long_handle.mmap_path == str(long_path)
-            assert long_path.exists()
+            assert long_path.is_dir()
+            assert os.path.basename(long_handle.rows_path) == mat.ROWS_FILE
             assert long_handle.row_count == len(rows)
             assert _read_rows_via_cli(str(long_path), len(rows))["row_sha"] == rows_sha
         finally:
             # 先关句柄再删：映射着的文件在 Windows 上删不掉（close 里的 unlink 会被吞）
             long_handle.close()
             mat.release_artifact(str(long_path))
-        # 只读产物要先放开写位，否则 unlink / rmtree 报 WinError 5
-        os.chmod(str(long_path), 0o666)
-        long_path.unlink()
+        # 只读产物要先放开写位，否则 rmtree 报 WinError 5
+        _make_writable(long_path)
+        shutil.rmtree(long_path)
         assert not long_path.exists()
-        # 同名路径被清成空文件：复用路径核验不过就必须重建，不能把空文件当这一版
-        long_path.write_bytes(b"")
+        # 同名路径被清成空目录：复用路径核验不过就必须重建，不能把空目录当这一版
+        long_path.mkdir()
         rebuilt = mat.materialize(
             str(payload),
             resource_id="d210-long",
@@ -608,10 +652,11 @@ def test_windows_path_shapes_real_files(tmp_path, monkeypatch):
             assert rebuilt.digest == sha
             assert rebuilt.row_count == len(rows)
             assert rebuilt.artifact_bytes > 0
+            assert os.path.isfile(os.path.join(str(long_path), mat.ROWS_FILE))
         finally:
             rebuilt.close()
             mat.release_artifact(str(long_path))
-        os.chmod(str(long_path), 0o666)
+        _make_writable(long_path)
     finally:
         monkeypatch.setattr(mat, "artifact_path", real_artifact_path)
         shutil.rmtree(extended, ignore_errors=True)

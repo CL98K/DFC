@@ -924,6 +924,16 @@ async def dispatch_stage_steps(
         decision = ctx.get("decision")
         if decision is None or not decision.admitted or decision.assignment is None:
             continue
+        if not ctx.get("stored"):
+            # R17：决议 CAS 落空 = 另一拍已经写过这一阶段的新修订（`record_decision` 返回空
+            # dict 让调用方重读重算）。这时本拍的 assignment 是**基于旧修订**算出来的，
+            # 拿它去授租会覆盖并发写者的结论，并把 step 领到别人已经重新布局的节点上。
+            log.info(
+                "stage admission CAS lost, skip leasing execution=%s stage=%s",
+                ctx["execution_id"],
+                ctx["stage_id"],
+            )
+            continue
         by_node: dict[str, list[str]] = {}
         for step_id, target in decision.assignment:
             by_node.setdefault(str(target), []).append(str(step_id))
@@ -969,7 +979,12 @@ async def dispatch_stage_steps(
                 break
             leases.append((target, len(step_ids), reservation, list(pointers)))
         if failed:
-            for _target, _slots, reservation, _pointers in leases:
+            for target, _slots, reservation, group in leases:
+                # R17：先把已经领走的 step 退回 pending，再撤预留。只撤预留的话，指针留在
+                # `dfc_exec_step` 里还是 `leased`，节点侧 running 计数也没还——step 要白等
+                # 租约到期被判 `lost` 才回到队列。
+                for pointer in group:
+                    await dispatch.requeue_step(db, pointer, node_id=target)
                 await release_stage(
                     db, reservation_id=reservation.id, generation=reservation.generation
                 )

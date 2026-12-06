@@ -453,6 +453,29 @@ def _columns_of(raw: Any) -> tuple[str, ...]:
     return tuple(names)
 
 
+def _artifact_ledger_disagreement(
+    summary: dict[str, Any], ledger: dict[str, Any]
+) -> str | None:
+    """产物与账目是否对得上：摘要/字节数之外，**行数与列**也要逐项一致。
+
+    摘要（`payload_sha256`）固定的是载荷原件，字节数固定的是长度；两者都不说明「落地
+    的产物就是账目里那一行」。产物 header 里的行数与列是物化时从载荷解出来的，账目里的
+    同名字段来自发布事务——两边各自漂移时，只比摘要与大小会把错配当作已验证。
+    审计 §2 R08 指的就是这一点。
+
+    返回 None 表示一致；否则返回客户可读的不一致说明（调用方翻成 `resource.refresh_failed`）。
+    """
+    ledger_rows = _int(ledger.get("row_count"), -1)
+    artifact_rows = _int(summary.get("row_count"), -1)
+    if ledger_rows != artifact_rows:
+        return f"产物行数（{artifact_rows}）与账目（{ledger_rows}）不一致"
+    ledger_columns = _columns_of(ledger.get("columns"))
+    artifact_columns = tuple(_text(item) for item in (summary.get("columns") or ()))
+    if ledger_columns != artifact_columns:
+        return "产物的列与账目记录的列不一致"
+    return None
+
+
 def _schema_columns(raw: Any) -> list[Any]:
     """`dfc_resource_version.columns` 的原始列表形态（保留元素结构，不做名字归一）。"""
     items: Any = raw
@@ -1258,6 +1281,11 @@ async def stage_target_set(
             raise ApiError("resource.refresh_failed", "目标材料账目缺失，暂不准备")
         if artifact_size >= 0 and artifact_size != ledger_size:
             raise ApiError("resource.refresh_failed", "目标材料大小与账目不一致，暂不准备")
+        disagreement = _artifact_ledger_disagreement(summary, ledger)
+        if disagreement is not None:
+            # `verified=True` 必须建立在产物与账目逐项对齐之上，不能只靠摘要+大小
+            # （审计 §2 R08）。对不上就暂不准备：错配的产物给出去，算子会读到别的版本。
+            raise ApiError("resource.refresh_failed", f"{disagreement}，暂不准备")
         total_size += ledger_size
         total_rows += ledger_rows
         indexes.append(

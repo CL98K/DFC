@@ -805,12 +805,20 @@ async def update(
         for key, value in parsed.items():
             await conn.execute(
                 "INSERT INTO dfc_setting(key, value, revision, updated_at, updated_by)"
-                " VALUES (%s, %s, 1, %s, %s)"
+                " VALUES (%s, %s, %s, %s, %s)"
                 " ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value,"
-                " revision = dfc_setting.revision + 1,"
+                " revision = EXCLUDED.revision,"
                 " updated_at = EXCLUDED.updated_at, updated_by = EXCLUDED.updated_by",
-                (key, _store_text(value), stamp, actor),
+                (key, _store_text(value), locked + 1, stamp, actor),
             )
+        # 整份 CAS 的版本号属于「组」而不是单键（审查 SYS01）：只给改动键 +1 时，
+        # 改的若不是当前最大行，组版本号（MAX）原地不动，旧 ETag 仍然有效，两次
+        # 不同键的改动会共享同一个版本号。这里把全部业务键推到同一个新版本，
+        # 使每次成功写入都严格推进组版本，`revision()`/ETag 与审计口径一致。
+        await conn.execute(
+            "UPDATE dfc_setting SET revision = %s WHERE key = ANY(%s)",
+            (locked + 1, list(BUSINESS_KEYS)),
+        )
         # 契约 §9.8（`:1312`）：`change_summary` 只允许白名单字段的脱敏 before/after 摘要。
         # 25 个设置键都不是秘密（无口令/token/DSN），值经 `masked_summary()` 的白名单与
         # `_leaks()` 兜底后才落库；设置项本身没有「秘密值」可泄露。

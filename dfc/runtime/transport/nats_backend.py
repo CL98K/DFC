@@ -57,6 +57,7 @@ from dfc.runtime.transport.protocol import (
     decode_headers,
     durable_name,
     encode_headers,
+    is_eof_message,
     stream_name,
     verify_backend_limit,
 )
@@ -735,7 +736,7 @@ class NatsBus:
                 },
             ) from last
         seq = int(getattr(ack, "seq", 0) or 0)
-        if str((headers or {}).get("kind", "")).upper() == "EOF":
+        if is_eof_message(headers):
             # 记录 EOF 的 stream 序号：eof() 判定要用它，且不能依赖「本进程还记得」。
             kv = await self._eof_kv(stream_name(execution_id))
             try:

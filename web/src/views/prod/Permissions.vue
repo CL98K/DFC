@@ -104,7 +104,7 @@
                     <div class="cell-sub mono">来源 {{ row.last_login_ip || '—' }}</div>
                   </template>
                 </el-table-column>
-                <el-table-column label="操作" width="150" fixed="right">
+                <el-table-column label="操作" align="left" width="150" fixed="right" class-name="col-ops">
                   <template #default="{ row }">
                     <div class="row-actions">
                       <el-button v-if="canWrite" link size="small" type="primary" @click="openUser(row)">编辑</el-button>
@@ -185,7 +185,7 @@
                 <el-table-column label="用户数" min-width="110" align="right">
                   <template #default="{ row }"><span class="num">{{ fmtInt(row.user_count) }}</span></template>
                 </el-table-column>
-                <el-table-column label="操作" width="150" fixed="right">
+                <el-table-column label="操作" width="150" fixed="right" align="left" class-name="col-ops">
                   <template #default="{ row }">
                     <div class="row-actions">
                       <!-- 内置角色只锁名称（标识与名称是契约里的稳定引用），说明/备注/颜色可改：
@@ -1007,12 +1007,14 @@ async function savePerm() {
   if (!targets.length) return
   permSaving.value = true
   permError.value = null
-  const revision = await permRevisionForWrite()
   const saved = []
   let failure = null
   for (const roleKey of targets) {
     const modules = normalizeModules(pending[roleKey])
     try {
+      // 每次写角色都要取「当前」revision：后端每成功写一个角色就 +1，
+      // 复用循环外那一份会让第二个角色必然 409，随后 loadPerm 又把剩余本地改动全清掉（F02）
+      const revision = await permRevisionForWrite()
       const res = await putRolePermissions(roleKey, { modules, expectedRevision: revision })
       if (res.revision != null) permRevision.value = res.revision
       else if (typeof revision === 'number') permRevision.value = revision + 1
@@ -1518,5 +1520,4 @@ onMounted(async () => {
   font-size: 11.5px;
   color: var(--dfc-text-2);
 }
-
 </style>

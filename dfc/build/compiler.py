@@ -55,6 +55,14 @@ from typing import Any, Iterable, Sequence
 
 from dfc.common import jsonx
 from dfc.runtime.connectors.base import MAX_CHUNK_BYTES, MAX_CHUNK_ROWS
+from dfc.runtime.io_adapter import (
+    PUBLIC_BAD_PARAM,
+    PUBLIC_BUDGET,
+    PUBLIC_UNSUPPORTED,
+    PUBLIC_VALUE_INVALID,
+    IoAdapterError,
+    io_wiring,
+)
 from dfc.runtime.operators.bridge import FROZEN_FORMAT, FrozenPackage, FrozenStep
 from dfc.runtime.operators.chain import compile_chain
 from dfc.runtime.operators.types import Field, Schema, TypeSpecError, parse_type
@@ -94,6 +102,16 @@ CHUNK_CONTRACT = {
 #: `spec` 里属于「前端展示/旧前端兼容」的键，编译时不当作算子参数。
 _DISPLAY_KEYS = ("note", "samples", "steps")
 
+#: I/O 声明的对外码 → 构建期 `CompileError.kind`（§4.2.1 矩阵）。
+#: 形状/映射是「改模型就能好」的 400（`bad_io_mapping`）；能力缺失 422 与预算 413
+#: 单列，便于前端区分「补能力」和「改小」两种处置，而不是一律当建模错。
+_COMPILE_IO_KIND = {
+    PUBLIC_BAD_PARAM: "bad_io_mapping",
+    PUBLIC_UNSUPPORTED: "io_unsupported",
+    PUBLIC_VALUE_INVALID: "io_value_invalid",
+    PUBLIC_BUDGET: "io_budget_exceeded",
+}
+
 
 class CompileError(ValueError):
     """编译期错误。`kind` 便于上层分类（建模错 vs 快照坏 vs 算子非法）。"""
@@ -102,6 +120,29 @@ class CompileError(ValueError):
         super().__init__(f"[{kind}] {message}")
         self.kind = kind
         self.message = message
+
+
+def _safe_rel_path(rel_path: str) -> None:
+    """冻结包内文件相对路径的 containment（B15，审计 §13 B15）。
+
+    `Compiled.write` 用 `root / rel_path` 落盘，而 `rel_path` 来自
+    `schema/{step_id}.json` 这类拼装；节点 id 只要带路径分隔符（或本身是 `..`）
+    就能把文件写到产物根目录之外。这里不信任任何上游校验，逐条拒绝：空路径、
+    绝对路径、Windows 盘符 / UNC、含 `..` 片段。编译期与落盘期共用同一份判定，
+    所以「模型能编译但写出去」这条路不会出现。
+    """
+    candidate = rel_path.strip()
+    if not candidate:
+        raise CompileError("bad_path", "冻结包里的文件路径不能为空")
+    if candidate.startswith(("/", "\\")) or (len(candidate) > 1 and candidate[1] == ":"):
+        raise CompileError(
+            "bad_path", f"冻结包文件路径 {rel_path!r} 是绝对路径，会写出产物根目录"
+        )
+    parts = candidate.replace("\\", "/").split("/")
+    if any(part in ("", "..") for part in parts):
+        raise CompileError(
+            "bad_path", f"冻结包文件路径 {rel_path!r} 含越界片段 `..`，会写出产物根目录"
+        )
 
 
 # ----------------------------------------------------------------------
@@ -1008,8 +1049,15 @@ class Compiled:
             json.dumps(manifest, ensure_ascii=False, indent=2, sort_keys=True), encoding="utf-8"
         )
         written.append(manifest_path)
+        resolved_root = target.resolve()
         for rel_path, payload in sorted(self.files.items()):
-            path = target / rel_path
+            _safe_rel_path(rel_path)
+            path = (target / rel_path).resolve()
+            if not path.is_relative_to(resolved_root):
+                raise CompileError(
+                    "bad_path",
+                    f"冻结包文件路径 {rel_path!r} 解析后落在产物根目录之外：{path}",
+                )
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_bytes(payload)
             written.append(path)
@@ -1061,10 +1109,22 @@ def compile_snapshot(
     version = target_version or snapshot.version or "v1"
     entry = _entry_schema(snapshot, schemas)
     exit_schema, exits = _exit_contract(output_drafts)
+    # §4.2.1：I/O 声明（structure/mapping）随包冻结，运行期只认冻结副本。
+    # 声明本身不合法就在这里拒：块已经从源库读出来了才发现映射坏了，副作用撤不回。
+    try:
+        wiring = io_wiring([snapshot.nodes[key].semantic() for key in sorted(snapshot.nodes)])
+    except IoAdapterError as exc:
+        # 构建期沿用 §4.2.1 的对外码矩阵：形状/映射是「不可发布」（bad_io_mapping），
+        # 能力缺失与预算超限各自单列，便于前端把它当 422 / 413 呈现而不是笼统的 400。
+        raise CompileError(
+            _COMPILE_IO_KIND.get(exc.public_code, "bad_io_mapping"),
+            f"I/O 声明不合（§4.2.1）：{exc.message}",
+        ) from None
     io_contract = {
         "entry": entry.to_json() if entry else [],
         "exit": exit_schema.to_json() if exit_schema else [],
         "exits": exits,
+        "io_wiring": wiring,
     }
     files: dict[str, bytes] = {
         "model/model.json": jsonx.canonical_bytes(snapshot.semantic()),
@@ -1072,7 +1132,17 @@ def compile_snapshot(
         "model/chunk_contract.json": jsonx.canonical_bytes(CHUNK_CONTRACT),
     }
     for step_id, frozen in frozen_steps.items():
-        files[f"schema/{step_id}.json"] = jsonx.canonical_bytes(frozen.to_json())
+        rel_path = f"schema/{step_id}.json"
+        # B15：step_id 直接进产物文件名，编译期就要拒绝越界，别等到写盘才发现。
+        try:
+            _safe_rel_path(rel_path)
+        except CompileError as exc:
+            raise CompileError(
+                "bad_path",
+                f"step {step_id!r} 的 id 拼出的产物文件名 {rel_path!r} 会写出产物根目录；"
+                "节点 id 不能含路径分隔符，也不能是 `.` 或 `..`",
+            ) from exc
+        files[rel_path] = jsonx.canonical_bytes(frozen.to_json())
     fingerprints = {
         "fp_source": fingerprint_source(snapshot, schemas),
         "fp_package": fingerprint_package(files),

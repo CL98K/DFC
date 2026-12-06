@@ -27,6 +27,7 @@ from __future__ import annotations
 import hashlib
 import io
 import json
+import shutil
 import tarfile
 import zipfile
 from pathlib import Path
@@ -78,6 +79,11 @@ def _make_artifact_tree(tmp_path: Path, os_name: str = "linux", arch: str = "amd
         (nats_root / bundled).write_text(
             "# 假源包里的薄启动器\n", encoding="utf-8"
         )
+    # §5.3-12/§5.3-21：意图预算模块也随源包下发（真实那份，install 要拿它落账）。
+    shutil.copyfile(
+        REPO_ROOT / "deploy" / "node-source" / "linux-amd64" / "dfc_budget.py",
+        nats_root / servicectl.BUDGET_SOURCE,
+    )
 
     (nats_root / "SHA256SUMS").write_text(f"{_sha256(asset.read_bytes())}  {name}\n", encoding="utf-8")
 
@@ -360,7 +366,11 @@ def test_main_artifact_verify_returns_4_on_tamper(tmp_path, capsys):
 # --------------------------------------------------------------------------- #
 
 
-def test_install_writes_layout_without_starting_anything(tmp_path, capsys, forbid_platform_commands):
+def test_install_writes_layout_without_registration_when_entries_missing(
+    tmp_path, capsys, forbid_platform_commands
+):
+    # §5.3-21：install = 注册+持久启用+启动，但随包固定入口缺失时 fail closed 不注册
+    # （造出来的假源包没有入口，正好命中这条路径）；不论哪条路径都不许起进程。
     cfg = _config(tmp_path)
     assert servicectl.cmd_install(cfg) == servicectl.EXIT_OK
 
@@ -385,6 +395,7 @@ def test_install_writes_layout_without_starting_anything(tmp_path, capsys, forbi
         "bin/dfc-worker",
         "py/dfc_report.py",
         "bin/dfc-report",
+        "py/dfc_budget.py",
     ]
     assert record["protected_contents"] == ["conf", "data"]
     assert len(record["instance_id"]) == 32
@@ -397,7 +408,8 @@ def test_install_writes_layout_without_starting_anything(tmp_path, capsys, forbi
     # 默认不启动：没有运行锁，也没有任何进程被登记
     assert list((root / "run").glob("*.lock")) == []
     out = capsys.readouterr().out
-    assert "只写文件，未注册、未启动" in out
+    # 入口缺失 ⇒ 不注册（否则留下一个起不来的服务），且明确说是哪几个入口
+    assert "服务注册：未注册（固定入口缺失：" in out
 
 
 def test_install_windows_layout_and_definitions(tmp_path, capsys, forbid_platform_commands):

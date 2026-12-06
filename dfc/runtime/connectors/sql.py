@@ -35,6 +35,7 @@ from typing import Any, Iterable, Iterator, Sequence
 from dfc.runtime.connectors.base import (
     CHUNK_KIND_DATA,
     MAX_SAMPLE_ROWS,
+    WORKER_QUERY_TIMEOUT,
     BaseConnector,
     Chunk,
     ColumnMeta,
@@ -100,6 +101,30 @@ class _CursorCtx:
     def __exit__(self, *_exc: Any) -> None:
         try:
             self._cursor.close()
+        except Exception:  # noqa: BLE001
+            pass
+
+
+@contextlib.contextmanager
+def _local_statement_timeout(conn: Any, milliseconds: int) -> Iterator[Any]:
+    """事务内收紧语句超时（PG 的 `SET LOCAL`：提交即还原，不污染后续读取预算）。"""
+    with conn.transaction():
+        with _CursorCtx(conn.cursor()) as cur:
+            cur.execute("SET LOCAL statement_timeout = %s", [milliseconds])
+        yield conn
+
+
+@contextlib.contextmanager
+def _session_statement_timeout(conn: Any, milliseconds: int) -> Iterator[Any]:
+    """会话级语句超时（MySQL 的 `max_execution_time`），退出时复位为 0（不限制）。"""
+    with _CursorCtx(conn.cursor()) as cur:
+        cur.execute("SET SESSION max_execution_time = %s", [milliseconds])
+    try:
+        yield conn
+    finally:
+        try:
+            with _CursorCtx(conn.cursor()) as cur:
+                cur.execute("SET SESSION max_execution_time = %s", [0])
         except Exception:  # noqa: BLE001
             pass
 
@@ -219,10 +244,20 @@ class SqlConnector(BaseConnector):
         return self._conn
 
     # -- 探测 --------------------------------------------------------------- #
+    def _probe_scope(self) -> Any:
+        """探测期间的语句超时作用域（默认不额外收紧）。
+
+        连接级超时按**读预算**设（`max(query_timeout, WORKER_QUERY_TIMEOUT)`），
+        探测预算更短（`query_timeout`，默认 10s）：下限大于预算等于探测永远等到
+        读预算才失败。子类在探测期间把语句超时收紧到探测预算、退出即还原，
+        读路径的预算不受影响（审计 O07）。
+        """
+        return contextlib.nullcontext()
+
     def probe(self) -> ProbeResult:
         started = time.monotonic()
         try:
-            with self._cursor() as cur:
+            with self._probe_scope(), self._cursor() as cur:
                 cur.execute("SELECT 1")
                 cur.fetchone()
                 latency = int((time.monotonic() - started) * 1000)
@@ -364,8 +399,19 @@ class SqlConnector(BaseConnector):
             raise ConnError("bad_request", "读取规格缺少表名或 SQL")
         conn = self._ensure_conn()
         block_rows, block_bytes = spec.limits()
-        order = [str(item) for item in (spec.order_by or [])]
-        if not order:
+        declared = [str(item) for item in (spec.order_by or [])]
+        order = list(declared)
+        if order:
+            # 声明的排序键不一定构成全序（非唯一列，或复合主键的一部分）：续读谓词
+            # `WHERE (a) > (x)` 会跳过 `a = x` 的其余行 —— 静默丢数据。主键里缺的列
+            # 按主键顺序补成 tie-breaker；主键本身唯一且非空，补完才是真全序
+            # （设计 §:87「排序分量必须唯一且非空」+ §3.6.6「可从任意块续读」）。
+            meta = self.describe_table(spec.schema, spec.table)
+            for column in meta.primary_key:
+                name = str(column)
+                if name not in order:
+                    order.append(name)
+        else:
             # 自动排序键只认主键：时间列 / 普通索引列有重复值，拿它们翻页会静默丢行；
             # 「唯一但可空」的列也不构成全序（设计 §:87「排序分量必须唯一且非空」）。
             meta = self.describe_table(spec.schema, spec.table)
@@ -387,6 +433,15 @@ class SqlConnector(BaseConnector):
         cursor_key = list(spec.start_after) if spec.start_after else None
         adapt_one = None
         projection = ", ".join(self._quote(column) for column in spec.columns) if spec.columns else "*"
+        if spec.columns:
+            # 游标列必须在投影里：`_key_of` 从块末行取位点，缺列会退化成 None，
+            # 下一页 `WHERE (id) > (NULL)` 读成空 —— 整段数据静默丢失。发 SQL 前就拒绝。
+            missing = [field for field in order if field not in {str(item) for item in spec.columns}]
+            if missing:
+                raise ConnError(
+                    "bad_request",
+                    f"投影缺少游标列 {', '.join(missing)}：keyset 分页要求排序列同时在读取列里",
+                )
         ordinal = 0
         started = time.monotonic()
         while True:
@@ -421,7 +476,7 @@ class SqlConnector(BaseConnector):
             cursor_key = _key_of(kept[-1], order)
             if len(records) < block_rows and not spilled:
                 break
-        yield self._eof(spec, started)
+        yield self._eof(spec, started, order)
 
     def _read_raw(self, spec: ReadSpec) -> Iterator[Chunk]:
         """raw 模式：一条 SELECT，服务端游标流式读，不加时间封口（§3.6.4）。"""
@@ -524,8 +579,8 @@ class SqlConnector(BaseConnector):
             rows=rows,
             partition_id=spec.partition_id,
             record_range={
-                "first": _key_of(rows[0], order_keys),
-                "last": _key_of(rows[-1], order_keys),
+                "first": _key_of(rows[0], order_keys, strict=False),
+                "last": _key_of(rows[-1], order_keys, strict=False),
                 "order_by": list(order_keys),
                 "rows": len(rows),
             },
@@ -534,7 +589,10 @@ class SqlConnector(BaseConnector):
             schema=spec.row_schema,
         ).seal(blob)
 
-    def _eof(self, spec: ReadSpec, started: float) -> Chunk:
+    def _eof(
+        self, spec: ReadSpec, started: float, order_by: Sequence[str] | None = None
+    ) -> Chunk:
+        """EOF 重建规格：续读用的排序列必须与实际分页一致（含补上的 tie-breaker）。"""
         return eof_chunk(
             chunk_id=f"{spec.partition_id}-eof",
             partition_id=spec.partition_id,
@@ -543,7 +601,7 @@ class SqlConnector(BaseConnector):
                 "table": spec.table,
                 "sql": spec.sql,
                 "columns": list(spec.columns or []),
-                "order_by": list(spec.order_by or []),
+                "order_by": list(spec.order_by or []) if order_by is None else list(order_by),
                 "elapsed_ms": int((time.monotonic() - started) * 1000),
                 "driver": self.db_type,
             },
@@ -687,12 +745,32 @@ def _row_values(row: Sequence[Any]) -> list[Any]:
     return [encode_value(value) for value in row]
 
 
-def _key_of(record: dict[str, Any], order_keys: Sequence[str]) -> list[Any]:
+def _key_of(
+    record: dict[str, Any], order_keys: Sequence[str], *, strict: bool = True
+) -> list[Any]:
+    """块末行的续读位点。
+
+    `strict=True`（续读位点）：缺列直接拒绝 —— 位点退化成 `None` 会让下一页
+    `WHERE (...) > (NULL)` 读成空、整段数据静默丢失。
+    `strict=False`（块头尾展示用 record_range）：raw 模式的 SQL 可能没选排序键，
+    这里只如实记 `None`，不改变读取结果。
+    """
     if not order_keys:
         return []
     from dfc.common.codec import encode_value
 
-    return [encode_value(record.get(field)) for field in order_keys]
+    keys: list[Any] = []
+    for field in order_keys:
+        if field not in record:
+            if not strict:
+                keys.append(None)
+                continue
+            raise ConnError(
+                "bad_request",
+                f"游标列 {field} 不在投影里：keyset 分页要求排序列同时在读取列里",
+            )
+        keys.append(encode_value(record[field]))
+    return keys
 
 
 def _update_targets(spec: WriteSpec, columns: Sequence[str]) -> list[str]:
@@ -799,7 +877,7 @@ class PostgresConnector(SqlConnector):
             user=str(cfg.get("user") or cfg.get("username") or ""),
             password=self.secret or None,
             connect_timeout=self.connect_timeout,
-            options=f"-c statement_timeout={int(max(self.query_timeout, 30) * 1000)}",
+            options=f"-c statement_timeout={int(max(self.query_timeout, WORKER_QUERY_TIMEOUT) * 1000)}",
             application_name="dfc-connector",
             autocommit=True,
         )
@@ -815,6 +893,13 @@ class PostgresConnector(SqlConnector):
         raw SQL 的抽取步骤一个块都读不出来（端到端实测踩到过）。
         """
         return conn.transaction()
+
+    def _probe_scope(self) -> Any:
+        """探测按探测预算计时：连接级 `statement_timeout` 是读预算（≥30s），
+        而探测预算 `query_timeout` 默认 10s —— 不收紧就等于探测等到 30s 才失败。"""
+        return _local_statement_timeout(
+            self._ensure_conn(), int(self.query_timeout * 1000)
+        )
 
     def _placeholder(self, index: int) -> str:
         # psycopg3 的 `execute(sql, params)` 只认位置占位符 `%s`（`%(name)s` 仅用于映射参数），
@@ -906,8 +991,8 @@ class MySQLConnector(SqlConnector):
             user=str(cfg.get("user") or cfg.get("username") or ""),
             password=self.secret or "",
             connect_timeout=self.connect_timeout,
-            read_timeout=max(self.query_timeout, 30),
-            write_timeout=max(self.query_timeout, 30),
+            read_timeout=max(self.query_timeout, WORKER_QUERY_TIMEOUT),
+            write_timeout=max(self.query_timeout, WORKER_QUERY_TIMEOUT),
             charset="utf8mb4",
             autocommit=True,
             cursorclass=pymysql.cursors.SSCursor,
@@ -918,6 +1003,14 @@ class MySQLConnector(SqlConnector):
 
     def _placeholder(self, index: int) -> str:
         return "%s"
+
+    def _probe_scope(self) -> Any:
+        """探测按探测预算计时：连接级 `read_timeout` 是读预算（≥30s），
+        探测预算 `query_timeout` 默认 10s；`max_execution_time` 是 MySQL 的服务端
+        语句上限（毫秒），退出时复位。"""
+        return _session_statement_timeout(
+            self._ensure_conn(), int(self.query_timeout * 1000)
+        )
 
     def _metadata_tables_sql(self, schema: str | None) -> tuple[str, list[Any]]:
         db = schema or self.config.get("db_name") or self.config.get("database") or ""

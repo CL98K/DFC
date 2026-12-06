@@ -250,7 +250,7 @@
                 <span v-else class="dim">—</span>
               </template>
             </el-table-column>
-            <el-table-column label="操作" width="76" fixed="right">
+            <el-table-column label="操作" align="left" width="76" fixed="right" class-name="col-ops">
               <template #default="{ row }">
                 <button type="button" class="link-btn" @click="openStepLogs(row)">日志</button>
               </template>
@@ -362,7 +362,7 @@
             <el-table-column label="提交时间" width="140">
               <template #default="{ row }"><span class="mono small">{{ fullTime(row.created_at) }}</span></template>
             </el-table-column>
-            <el-table-column label="操作" width="76" fixed="right">
+            <el-table-column label="操作" align="left" width="76" fixed="right" class-name="col-ops">
               <template #default="{ row }">
                 <button type="button" class="link-btn" @click="openChunkContent(row)">内容</button>
               </template>
@@ -567,7 +567,7 @@
 </template>
 
 <script setup>
-import { computed, onMounted, reactive, ref } from 'vue'
+import { computed, onMounted, reactive, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { ElMessage, ElMessageBox } from 'element-plus'
 
@@ -699,6 +699,9 @@ const logsTotal = ref(0)
 const logsLoading = ref(false)
 const logSteps = ref([])
 const follow = ref(true)
+// 日志只在首次进入某个执行时随详情加载一次；之后轮询不再重载，避免把用户
+// 正在看的日志/分页重置（F08）。用户点「刷新」或改过滤条件才重新拉 /logs。
+let logsForId = ''
 
 const logStepOptions = computed(() => {
   const names = new Set()
@@ -849,14 +852,19 @@ async function loadAll() {
     busPlacementRevision.value = data.bus_placement_revision ?? null
     brokerNodeId.value = data.broker_node_id || ''
 
-    const inlineLogs = Array.isArray(data.logs) ? data.logs : []
-    logs.value = inlineLogs
-    logsTotal.value = inlineLogs.length
-    logSteps.value = [...new Set(inlineLogs.map((l) => l.step).filter(Boolean))]
+    // 日志与详情分开加载：轮询只刷新头部/状态/步骤，不重载日志（否则会重置
+    // 用户正在看的日志与分页）。首次进入本次执行时随详情带一页日志。
+    if (logsForId !== id.value) {
+      logsForId = id.value
+      const inlineLogs = Array.isArray(data.logs) ? data.logs : []
+      logs.value = inlineLogs
+      logsTotal.value = inlineLogs.length
+      logSteps.value = [...new Set(inlineLogs.map((l) => l.step).filter(Boolean))]
+    }
     updatedAt.value = new Date().toLocaleTimeString('zh-CN', { hour12: false })
   } catch (e) {
     error.value = errInfo(e)
-    logs.value = []
+    // 轮询失败只报头部/步骤读取失败；日志列表保持原样，不被一次轮询清空
   } finally {
     loading.value = false
   }
@@ -864,6 +872,8 @@ async function loadAll() {
 
 function reload() {
   loadAll()
+  // 用户主动刷新：头部/步骤与当前分页的日志一起刷新（轮询不会走到这里）
+  loadLogs()
 }
 
 function goList() {
@@ -882,7 +892,7 @@ function scrollTo(sectionId) {
   }
 }
 
-const { degraded, hint } = useRealtime({
+const { degraded, hint, subscribe, unsubscribe } = useRealtime({
   topics: [`execution:${id.value}`],
   onSnapshot(topic, payload) {
     if (!payload) return
@@ -1077,6 +1087,29 @@ async function stop() {
     stopping.value = false
   }
 }
+
+// /executions/:id 之间跳转复用同一组件：订阅主题是按 setup 时的 id 定的，
+// 不重绑就会继续收旧执行的推送、并把旧详情留在页面上（F07）
+watch(id, (next, prev) => {
+  if (prev && prev !== next) unsubscribe([`execution:${prev}`])
+  if (next) subscribe([`execution:${next}`])
+  summary.value = {}
+  execObj.value = {}
+  steps.value = []
+  edges.value = []
+  releaseJson.value = null
+  logs.value = []
+  logsTotal.value = 0
+  logSteps.value = []
+  logFilter.page = 1
+  chunkStep.value = ''
+  chunkPage.value = 1
+  chunks.value = []
+  chunksTotal.value = 0
+  activeAnchor.value = 'sec-timeline'
+  updatedAt.value = ''
+  loadAll()
+})
 
 onMounted(loadAll)
 </script>

@@ -152,6 +152,29 @@ def _entry_key(entry: Mapping[str, Any]) -> str:
     return f"{entry.get('kind')}:{entry.get('ref')}"
 
 
+def _object_key(
+    entry: Mapping[str, Any], *, object_root: Path | None, catalog_root: Path
+) -> str:
+    """对象身份按**解析后**的真实路径算（审计 SYS10）。
+
+    manifest 里的 ``ref`` 是写死的字符串：``objects/a.bin`` 与
+    ``objects/sub/../a.bin``（或大小写不同的同一文件）指向同一份字节。删除侧
+    按 ``_resolve_path`` 解析后落刀，而「可删/共享」判定若按原始字符串做键，
+    两条写法不一致时保留代仍在引用的对象会被物理删除（真实丢备份）。
+    ``normcase`` 让 Windows 的大小写不敏感与分隔符差异也归一到同一个键。
+    """
+    kind = str(entry.get("kind") or "")
+    ref = str(entry.get("ref") or "")
+    base = Path(object_root) if object_root else Path(catalog_root)
+    raw = Path(ref)
+    target = raw if raw.is_absolute() else base / raw
+    try:
+        resolved = target.resolve(strict=False)
+    except OSError:  # pragma: no cover - 解析失败时退回未解析路径
+        resolved = target
+    return f"{kind}:{os.path.normcase(str(resolved))}"
+
+
 def fingerprint(catalog: Catalog) -> dict[str, Any]:
     """catalog 当前状态的 CAS 指纹：HEAD + 每代 state/usable 的 canonical hash。"""
     head = catalog.head() or {}
@@ -272,7 +295,9 @@ def plan(
             }
         )
 
-    # 共享引用：任何保留下来的代仍在引用的对象，不得随候选代删除
+    # 共享引用：任何保留下来的代仍在引用的对象，不得随候选代删除。
+    # 键按解析后的真实路径算（审计 SYS10）：同一文件的不同写法必须归一到同一条目。
+    catalog_root = _root(catalog)
     keep: dict[str, int] = {}
     for item in items:
         generation_id = str(item.get("generation_id") or "")
@@ -280,7 +305,8 @@ def plan(
             continue
         try:
             for entry in _entries(catalog, generation_id):
-                keep[_entry_key(entry)] = keep.get(_entry_key(entry), 0) + 1
+                shared_key = _object_key(entry, object_root=object_root, catalog_root=catalog_root)
+                keep[shared_key] = keep.get(shared_key, 0) + 1
         except Exception as exc:  # noqa: BLE001 - 读不到 manifest 时保守地不认定可删
             raise RetentionError(
                 f"保留代 {generation_id} 的 manifest 不可读，无法证明共享引用；拒绝出计划"
@@ -293,7 +319,7 @@ def plan(
         except Exception as exc:  # noqa: BLE001
             raise RetentionError(f"候选代 {row['generation_id']} 的 manifest 不可读：{exc}") from exc
         for entry in entries:
-            key = _entry_key(entry)
+            key = _object_key(entry, object_root=object_root, catalog_root=catalog_root)
             objects.append(
                 {
                     "generation_id": row["generation_id"],
@@ -957,15 +983,9 @@ def execute(
     if not root_arg and doc.get("object_root"):
         root_arg = Path(str(doc["object_root"]))
     plan_objects = [item for item in doc.get("objects") or [] if isinstance(item, Mapping)]
-    # 重新算「保留下来的代」的共享引用（不信任计划里的旧结论）
+    # 「保留下来的代」的共享引用在**取锁并复核之后**才算（审计 SYS10）：
+    # 账本可能在取锁前被其它进程改成「已有代引用该对象」，锁外算出的结论会过期。
     candidate_ids = {row["generation_id"] for row in doc.get("candidates") or []}
-    keep: dict[str, int] = {}
-    for item in catalog.list_generations():
-        generation_id = str(item.get("generation_id") or "")
-        if generation_id in candidate_ids:
-            continue
-        for entry in _entries(catalog, generation_id):
-            keep[_entry_key(entry)] = keep.get(_entry_key(entry), 0) + 1
 
     lock = _acquire_lock(catalog, actor=executor, dsn=dsn)
     lock_info = lock.describe() if isinstance(lock, CatalogLock) else {
@@ -989,6 +1009,15 @@ def execute(
                 "catalog 在等待清理锁期间已变化（锁内复核失败）：本批次作废，请重新 dry-run 并签发",
                 data={"expected": doc.get("fingerprint"), "current": locked["hash"]},
             )
+        # 锁内重算共享引用（不信任计划里的旧结论），键按解析后的真实路径（审计 SYS10）
+        keep: dict[str, int] = {}
+        for item in catalog.list_generations():
+            other_id = str(item.get("generation_id") or "")
+            if other_id in candidate_ids:
+                continue
+            for kept_entry in _entries(catalog, other_id):
+                shared_key = _object_key(kept_entry, object_root=root_arg, catalog_root=catalog_root)
+                keep[shared_key] = keep.get(shared_key, 0) + 1
         for row in doc.get("candidates") or []:
             generation_id = str(row.get("generation_id") or "")
             entry_result: dict[str, Any] = {"generation_id": generation_id, "objects": [], "state": "pending"}
@@ -1004,7 +1033,7 @@ def execute(
                 entries = _entries(catalog, generation_id)
                 failed = False
                 for entry in entries:
-                    key = _entry_key(entry)
+                    key = _object_key(entry, object_root=root_arg, catalog_root=catalog_root)
                     if keep.get(key, 0) > 0:
                         entry_result["objects"].append({"key": key, "action": "kept_shared"})
                         continue

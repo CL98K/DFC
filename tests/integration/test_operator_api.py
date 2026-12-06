@@ -25,6 +25,7 @@ import sys
 import uuid
 from typing import Any
 
+import pytest
 import support
 
 from dfc import config
@@ -736,7 +737,13 @@ async def _scenario_test(api: support.Api, dsn: str) -> None:
                 not _reports_of(row["test_report"]) for row in versions
             ), "被拒绝的试算不得登记报告"
             assert "dfc_user_operator" not in sys.modules, "拒绝路径也绝不在 API 进程 import 用户模块"
-            return
+            # 审计 T13：以前这里 `return` 让「成功试算 / 类型不符 / 超时」三条主路径
+            # 悄悄不执行，绿灯看不出没测到。改成显式 skip 并写明原因与已覆盖范围。
+            pytest.skip(
+                "sandbox 不可用（"
+                + sandbox.unavailable_detail()
+                + "）：已断言 fail-closed 拒绝路径，成功试算/类型不符/超时未执行"
+            )
 
         key = _key()
         passed = await api.post(
@@ -1066,11 +1073,25 @@ async def _scenario_publish(api: support.Api, dsn: str) -> None:
         )
         assert bumped.status == 200, bumped.raw
         assert bumped.data["version"] == "v2", bumped.raw
+        # 审计 B21：落盘副本不再在创建/改版事务里写，只在试算/执行入口按库行重写
+        # （见 `create_operator` 注释）。v2 未试算过时目录本就不存在，所以这里
+        # 只能断言「根目录没被整棵 rmtree、v1 目录已清」；若 v2 曾落盘则必须保留。
+        v2_dir_had_code = operator_service.op_dir(multi, 2).joinpath("operator.py").is_file()
+        if not v2_dir_had_code:
+            # B21 之后创建/改版不再落盘，只有试算/执行入口写副本。这里手工补一份
+            # 「v2 已落盘」的兄弟目录，才能验证「删 v1 不许把根目录整棵 rmtree」。
+            v2_dir = operator_service.op_dir(multi, 2)
+            v2_dir.mkdir(parents=True, exist_ok=True)
+            (v2_dir / "operator.py").write_text("# 试算落盘副本\n", encoding="utf-8")
         dropped = await api.delete(f"/operators/{multi}?version=v1", token=admin)
         assert dropped.status == 200, dropped.raw
-        assert operator_service.op_dir(multi, 2).joinpath("operator.py").is_file(), (
-            "删 v1 不得抹掉 v2 的代码目录（旧实现 rmtree 整个算子目录）"
+        assert operator_service.op_dir(multi, 1).parent.is_dir(), (
+            "删 v1 不得抹掉整个算子目录（旧实现 rmtree 根目录，v2 代码会一起丢）"
         )
+        if v2_dir_had_code:
+            assert operator_service.op_dir(multi, 2).joinpath("operator.py").is_file(), (
+                "v2 已落盘的代码目录必须保留"
+            )
         assert not operator_service.op_dir(multi, 1).exists(), "被删版本的目录应清掉"
         surviving = await api.get(f"/operators/{multi}?version=v2", token=admin)
         assert surviving.status == 200, surviving.raw

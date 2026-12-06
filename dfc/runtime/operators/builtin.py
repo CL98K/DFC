@@ -30,6 +30,14 @@ from dfc.runtime.operators.types import (
     parse_type,
 )
 
+# O09: ææ§è¡æ§ä¸ä¸æå±å¼æ `Expression.eval` çæ³¨å¥åæ°ã
+# æ¯è¡ç row_ordinal ä¸ field_id å¿é¡»éè¡ç»ï¼åä¸ execution çææè¡å±ç¨ä¸æ¡å­æµå°±ä¸æ¯å¯å¤ç°äºã
+def _eval_kwargs(evaltx, *, row_ordinal, field_id):
+    if evaltx is None:
+        return {}
+    return evaltx.context_kwargs(row_ordinal=row_ordinal, field_id=field_id)
+
+
 #: 行数效果（C.1）。冻结进定义，用来做上下游行数对账。
 SHAPE_ONE_TO_ONE = "one_to_one"
 SHAPE_FILTER = "filter"
@@ -164,7 +172,7 @@ class DirectOp(Operator):
             raise OperatorError("spec_invalid", f"direct.to={target!r} 与已有字段重名（同一 to 重复映射）")
         return self._finish(schema.with_field(Field(target, src.type, src.nullable, source=source)))
 
-    def run(self, rows, schema, *, lookup=None):
+    def run(self, rows, schema, *, lookup=None, evaltx=None):
         source = str(self.spec["from"])
         target = str(self.spec["to"])
         out = []
@@ -201,7 +209,7 @@ class ConstOp(Operator):
             schema.with_field(Field(target, spec_type, nullable=value is None, source="const"))
         )
 
-    def run(self, rows, schema, *, lookup=None):
+    def run(self, rows, schema, *, lookup=None, evaltx=None):
         target = str(self.spec["to"])
         value = self.spec["value"]
         out = []
@@ -248,14 +256,18 @@ class ExprOp(Operator):
             )
         )
 
-    def run(self, rows, schema, *, lookup=None):
+    def run(self, rows, schema, *, lookup=None, evaltx=None):
         target = self._target
         optional = bool(self.spec.get("optional", False))
         default = self.spec.get("default")
         out = []
-        for row in rows:
+        for index, row in enumerate(rows):
             try:
-                value = self.expr.eval(row, schema, lenient=True, lookup=lookup) if self.expr else UNDEFINED
+                value = (
+                    self.expr.eval(row, schema, lenient=True, lookup=lookup, **_eval_kwargs(evaltx, row_ordinal=index, field_id=target))
+                    if self.expr
+                    else UNDEFINED
+                )
             except ExprError as exc:
                 raise OperatorError(exc.kind, str(exc.message)) from exc
             if value is UNDEFINED or value is None:
@@ -297,11 +309,15 @@ class FilterOp(Operator):
         self.expr = expression
         return self._finish(schema)
 
-    def run(self, rows, schema, *, lookup=None):
+    def run(self, rows, schema, *, lookup=None, evaltx=None):
         out = []
-        for row in rows:
+        for index, row in enumerate(rows):
             try:
-                verdict = self.expr.eval(row, schema, lenient=True, lookup=lookup) if self.expr else UNDEFINED
+                verdict = (
+                    self.expr.eval(row, schema, lenient=True, lookup=lookup, **_eval_kwargs(evaltx, row_ordinal=index, field_id=""))
+                    if self.expr
+                    else UNDEFINED
+                )
             except ExprError as exc:
                 raise OperatorError(exc.kind, exc.message) from exc
             # C.2.5：undefined 视为假（丢行），不是错误。
@@ -325,7 +341,7 @@ class ExpandOp(Operator):
         element_type = parse_type(self.spec.get("element_type") or self.spec.get("type"), field=name)
         return self._finish(schema.with_field(Field(name, element_type, True), replace=True))
 
-    def run(self, rows, schema, *, lookup=None):
+    def run(self, rows, schema, *, lookup=None, evaltx=None):
         name = str(self.spec["field"])
         out = []
         for row in rows:
@@ -376,7 +392,7 @@ class AggregateOp(Operator):
         # many_to_one 的输出就是聚合结果本身：不许夹带非聚合字段（C.2.7）。
         return self._finish(Schema([Field(target, spec_type, True, source="aggregate")]))
 
-    def run(self, rows, schema, *, lookup=None):
+    def run(self, rows, schema, *, lookup=None, evaltx=None):
         func, name, target = self._func, self._field, self._target
         if func == "count":
             if name is None:
@@ -531,7 +547,7 @@ class LookupOp(Operator):
             )
         return self._finish(out)
 
-    def run(self, rows, schema, *, lookup=None):
+    def run(self, rows, schema, *, lookup=None, evaltx=None):
         if lookup is None:
             raise OperatorError("rejected", "lookup 需要注入维表解析器（算子本身不做 IO）")
         base = str(self.spec["base"])
@@ -652,16 +668,18 @@ class RouterOp(Operator):
         self.branch_hits: dict[str, int] = {}
         return self._finish(schema)
 
-    def run(self, rows, schema, *, lookup=None):
+    def run(self, rows, schema, *, lookup=None, evaltx=None):
         out = []
         hits: dict[str, int] = {branch["label"]: 0 for branch in self._branches}
-        for row in rows:
+        for index, row in enumerate(rows):
             chosen = None
             for branch in self._branches:
                 if branch["is_else"]:
                     chosen = branch
                     break
-                verdict = branch["expression"].eval(row, schema, lenient=True, lookup=lookup)
+                verdict = branch["expression"].eval(
+                    row, schema, lenient=True, lookup=lookup, **_eval_kwargs(evaltx, row_ordinal=index, field_id="")
+                )
                 if verdict is UNDEFINED or verdict is None or verdict is False:
                     continue
                 chosen = branch
@@ -670,7 +688,33 @@ class RouterOp(Operator):
                 raise OperatorError("runtime_error", "router 没有命中任何分支，且找不到 else")
             new_row = dict(row)
             for name, expression in chosen["overrides"].items():
-                new_row[name] = expression.eval(row, schema, lenient=True, lookup=lookup)
+                value = expression.eval(
+                    row, schema, lenient=True, lookup=lookup, **_eval_kwargs(evaltx, row_ordinal=index, field_id=name)
+                )
+                # O04：覆盖值必须符合目标列声明类型与空值声明。不校验的话，字符串会一路
+                # 写进 decimal/int 列，直到 sink 才炸（或被驱动悄悄转换），错误现场离这里很远。
+                # 与 aggregate（`:401-405`）同口径：只认声明类型，不做隐式转换。
+                if value is UNDEFINED:
+                    # 已声明列在本块行里缺列时表达式求值为 UNDEFINED。把它写进行里等于把
+                    # 「缺列」伪装成 null（`数织云DFC架构设计.md:5401`：缺列仍是结构错误）。
+                    raise OperatorError(
+                        "reference_error",
+                        f"router.map 的 {name!r} 覆盖表达式在本块行内取不到值（UNDEFINED）："
+                        f"缺列不是 null，不能写进行里",
+                    )
+                if value is None:
+                    # `:5485`「nullable 也须显式赋 null」的另一面：非 nullable 列不能赋 null。
+                    if not schema.get(name).nullable:
+                        raise OperatorError(
+                            "type_error",
+                            f"{name}: 列声明 nullable=False，不接受 null（只有 nullable 列可显式赋 null）",
+                        )
+                else:
+                    try:
+                        value = check_value(value, schema.get(name).type, field=name)
+                    except TypeSpecError as exc:
+                        raise OperatorError("type_error", str(exc)) from exc
+                new_row[name] = value
             hits[chosen["label"]] += 1
             out.append(new_row)
         for branch in self._branches:
@@ -700,7 +744,7 @@ class SelectOp(Operator):
         self._names = names
         return self._finish(schema.select(names))
 
-    def run(self, rows, schema, *, lookup=None):
+    def run(self, rows, schema, *, lookup=None, evaltx=None):
         return [{name: row.get(name) for name in self._names} for row in rows]
 
 
@@ -732,7 +776,7 @@ class RenameOp(Operator):
             fields.append(Field(new_name, item.type, item.nullable, item.optional, item.source))
         return self._finish(Schema(fields))
 
-    def run(self, rows, schema, *, lookup=None):
+    def run(self, rows, schema, *, lookup=None, evaltx=None):
         out = []
         for row in rows:
             new_row: dict[str, Any] = {}
@@ -768,7 +812,7 @@ class CastOp(Operator):
         fields = [Field(f.name, plan[f.name][1] if f.name in plan else f.type, f.nullable, f.optional, f.source) for f in schema.fields]
         return self._finish(Schema(fields))
 
-    def run(self, rows, schema, *, lookup=None):
+    def run(self, rows, schema, *, lookup=None, evaltx=None):
         out = []
         for row in rows:
             new_row = dict(row)
@@ -807,7 +851,7 @@ class UnionOp(Operator):
                     )
         return self._finish(schema)
 
-    def run(self, rows, schema, *, lookup=None):
+    def run(self, rows, schema, *, lookup=None, evaltx=None):
         return rows
 
 
@@ -863,7 +907,7 @@ class CleanseOp(Operator):
                 target_type = parse_type(action.get("type"), field=name)
         return self._finish(schema.with_field(Field(name, target_type, field.nullable, field.optional, field.source), replace=True))
 
-    def run(self, rows, schema, *, lookup=None):
+    def run(self, rows, schema, *, lookup=None, evaltx=None):
         out = []
         for row in rows:
             value = row.get(self._name)
