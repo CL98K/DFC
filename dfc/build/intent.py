@@ -188,10 +188,12 @@ async def claim(
     规则（都是幂等要求推出来的）：
 
     - 没有该行 → 插入 pending 并直接进入 running（`attempt = 1`），`claimed=True`。
-    - 已有行且已终态 → 不重做，`claimed=False`；调用方拿 `result_json` 当缓存用。
+    - 已有行且已成功 → 不重做，`claimed=False`；调用方拿 `result_json` 当缓存用。
     - 已有行在 running 且租约未过期 → 别人在构建，`claimed=False`。
     - 已有行在 running 但租约过期 → 接管，`attempt + 1`（旧 attempt 的结果以后会被拒收）。
-    - 已有行在 pending/失败 + 草稿变过 → 用新草稿接管，`attempt + 1`。
+    - 已有行在 pending → 同一份草稿续跑，草稿变过则换新草稿，`attempt + 1`。
+    - 已有行在 failed → **草稿变过**才用新草稿接管（`attempt + 1`）；草稿没变不自动重试
+      （确定性失败自动重试会变成无限循环，重试策略在调度侧而不是意图里）。
     """
     oid = intent_id(model_id, target_version)
     now = timeutil.utcnow()
@@ -238,16 +240,22 @@ async def claim(
         existing = BuildIntent.from_row(row)
         if existing.state == STATE_SUCCEEDED:
             return Claim(intent=existing, claimed=False, reason=REASON_DONE)
-        if existing.state == STATE_FAILED:
-            return Claim(intent=existing, claimed=False, reason=REASON_FAILED_EXISTS)
         if existing.state == STATE_RUNNING:
             valid = existing.lease_until is not None and existing.lease_until > now
             if valid:
                 return Claim(intent=existing, claimed=False, reason=REASON_RUNNING)
             reason = REASON_TAKEOVER
-        else:  # pending
+        else:  # pending 或 failed：同一份草稿就续跑，草稿变过就换新草稿接管
+            # failed 也是终态，但只要**草稿变过**就必须能用新草稿接管：否则用户改完草稿
+            # 再发布同一版本号时，这个版本号会永远停在 failed（B16）。
             same_draft = jsonx.canonical_digest(existing.snapshot_json) == jsonx.canonical_digest(snapshot)
-            reason = REASON_RESUME if same_draft else REASON_REVISION_CHANGED
+            if same_draft:
+                if existing.state == STATE_FAILED:
+                    # 草稿没变：确定性失败不自动重试，重试策略在调度侧，不在意图里。
+                    return Claim(intent=existing, claimed=False, reason=REASON_FAILED_EXISTS)
+                reason = REASON_RESUME
+            else:
+                reason = REASON_REVISION_CHANGED
 
         cur = await conn.execute(
             "UPDATE dfc_build_intent SET state = %s, attempt = attempt + 1, owner_instance_id = %s, "
@@ -298,9 +306,15 @@ async def finish(
 ) -> BuildIntent:
     """回填终态。
 
-    带 `attempt` 做围栏：租约过期被别人接管后，自己算出的结果**不能**覆盖新代际
-    （§6.3 旧 epoch 终态上报一律拒收）。这里抛 `IntentLost` 而不是静默忽略，让调用方
-    知道自己的成果作废了。
+    两道围栏（§6.3、B16）：
+
+    - `attempt`：租约过期被别人接管后，自己算出的结果**不能**覆盖新代际；
+    - `state = running`：终态只能由本代际写**一次**。若已回填过，晚到的上报不许把
+      `succeeded` 改写成 `failed`（反之亦然）——那会让同一个版本号的成功与失败互相覆盖，
+      下游按 `result_json` 做的幂等判断全部失效（对照 `heartbeat` 的 state fence）。
+
+    两道围栏都由条件 UPDATE 的 `RETURNING` 判定，不满足时抛 `IntentLost`（`kind="intent_lost"`）
+    而不是静默忽略，让调用方知道自己的成果作废了。
     """
     now = timeutil.utcnow()
     payload = {
@@ -309,25 +323,37 @@ async def finish(
         "error": error,
         **dict(result or {}),
     }
+    target = STATE_SUCCEEDED if ok else STATE_FAILED
     async with db.transaction() as conn:
-        if ok:
-            cur = await conn.execute(
-                "UPDATE dfc_build_intent SET state = %s, result_json = %s, lease_until = NULL, "
-                f"updated_at = %s WHERE id = %s AND attempt = %s RETURNING {_SELECT_COLUMNS}",
-                (STATE_SUCCEEDED, Jsonb(payload), now, intent.id, intent.attempt),
-            )
-        else:
-            # 失败也写终态：否则同一个版本号会永远卡在 running，谁也发不出去。
-            cur = await conn.execute(
-                "UPDATE dfc_build_intent SET state = %s, result_json = %s, lease_until = NULL, "
-                f"updated_at = %s WHERE id = %s AND attempt = %s RETURNING {_SELECT_COLUMNS}",
-                (STATE_FAILED, Jsonb(payload), now, intent.id, intent.attempt),
-            )
+        # 失败也要写终态：否则同一个版本号会永远卡在 running，谁也发不出去。
+        cur = await conn.execute(
+            "UPDATE dfc_build_intent SET state = %s, result_json = %s, lease_until = NULL, "
+            f"updated_at = %s WHERE id = %s AND attempt = %s AND state = %s RETURNING {_SELECT_COLUMNS}",
+            (target, Jsonb(payload), now, intent.id, intent.attempt, STATE_RUNNING),
+        )
         row = await cur.fetchone()
+        current = None
+        if row is None:  # 没打到行：读一次现状，好让错误信息说清是「被接管」还是「已回填过」
+            current = await _fetch_one(
+                conn, "SELECT state, attempt FROM dfc_build_intent WHERE id = %s", (intent.id,)
+            )
     if row is None:
+        if current is None:
+            raise IntentError(
+                "intent_lost", f"意图 {intent.id} 已不存在（attempt={intent.attempt}），本次构建结果作废"
+            )
+        state = str(current["state"])
+        attempt = int(current["attempt"] or 0)
+        if attempt != intent.attempt:
+            raise IntentError(
+                "intent_lost",
+                f"意图 {intent.id} 的 attempt={intent.attempt} 已被接管（当前 attempt={attempt}），"
+                "本次构建结果作废（§6.3 旧代际上报拒收）",
+            )
         raise IntentError(
             "intent_lost",
-            f"意图 {intent.id} 的 attempt={intent.attempt} 已被接管，本次构建结果作废（§6.3 旧代际上报拒收）",
+            f"意图 {intent.id} 的 attempt={intent.attempt} 已经回填过终态（state={state}），"
+            f"本次 {'成功' if ok else '失败'}上报被拒收：终态只能由本代际写一次（§6.3）",
         )
     return BuildIntent.from_row(row)
 

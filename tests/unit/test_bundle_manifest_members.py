@@ -7,7 +7,7 @@
    `artifact_sha256` == 同目录 `SHA256SUMS` 里那一行（契约 §9.6 的单一真相）；
 2. 包内组件齐全性：`MANIFEST.json` 的 `files[]` 与归档实际成员**集合完全相等**
    （缺一个、多一个都红），逐成员 size 与 sha256 与包内**实际字节**一致
-   （linux 9/9、windows 10/10）；
+   （linux 11/11、windows 12/12）；
 3. 执行器侧读包函数确实读的是这些字节：`executor._bundle_member_bytes()` 取出的两个
    启动器 == 归档内成员 == 工作目录里同名的源文件；`executor.bundle_members()` 的投送
    清单包含 `node-source/<artifact>` 原包与官方校验和。
@@ -37,14 +37,15 @@ import pytest
 from dfc import config
 from dfc.services.node import bootstrap, executor
 
-#: (os, arch, 成员数)。成员数是判据里的硬数字：linux 10、windows 11。
+#: (os, arch, 成员数)。成员数是判据里的硬数字：linux 11、windows 12。
 #: 2026-11-30：task-209 给三平台各加了一个固定 `dfc_preflight.py`（启动前只读预检，
 #: 见 `deploy/README.md` 与 `dfc/cli/reporter.py` 的 environment_check），`gen_manifest.py`
 #: 已重建 MANIFEST.json/SHA256SUMS，归档成员数因此各 +1（原 9/9/10 已成过时数字）。
+#: 2026-12-06：WinSW 三服务支持需要卸载脚本，windows 包新增 `uninstall.cmd`，归档与清单同为 12 项（linux 仍 11 项）。
 PLATFORMS = [
     pytest.param("linux", "amd64", 11, id="linux-amd64"),
     pytest.param("linux", "arm64", 11, id="linux-arm64"),
-    pytest.param("windows", "amd64", 11, id="windows-amd64"),
+    pytest.param("windows", "amd64", 12, id="windows-amd64"),
 ]
 
 #: 判据要求包内必须能落位的两个启动器（`executor.BUNDLE_MEMBER_FILES` 的独立复述）。

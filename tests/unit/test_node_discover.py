@@ -545,11 +545,11 @@ def test_second_round_while_one_is_running_is_not_ready() -> None:
 
 
 def test_cancel_marks_unstarted_addresses_as_not_completed() -> None:
-    async def scenario() -> dict[str, Any]:
+    async def scenario() -> tuple[dict[str, Any], FakeConnector]:
         cancel = asyncio.Event()
         cancel.set()
         connector = FakeConnector()
-        return await discover_service.discover(
+        data = await discover_service.discover(
             "192.168.1.0/24",
             subject="u1",
             permission_version="super|node",
@@ -560,19 +560,18 @@ def test_cancel_marks_unstarted_addresses_as_not_completed() -> None:
             environ=REGISTERED,
             local_ips=LOCAL_IPS,
         )
+        return data, connector
 
-    data = run(scenario())
+    data, connector = run(scenario())
 
-    assert connector_calls_are_zero(True)  # 取消在建连前生效
+    # 取消在建连之前生效：拿同一个 connector 实例看它一次都没被调用。
+    # 早前这里是 `assert connector_calls_are_zero(True)` —— 一个永远返回 True 的
+    # 占位函数，取消语义其实没被验证。
+    assert connector.calls == [], connector.calls
     assert data["scanned"] == 0
     assert data["truncated"] is True
     assert data["deadline_exceeded"] is False
     assert all(item["timed_out"] for item in data["items"])
-
-
-def connector_calls_are_zero(flag: bool) -> bool:
-    """占位断言辅助：取消用例里我们不持有 connector 引用，只核对计数语义。"""
-    return flag
 
 
 def test_budget_exhaustion_sets_truncated(monkeypatch: pytest.MonkeyPatch) -> None:

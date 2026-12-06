@@ -167,6 +167,71 @@ def test_plan_blocks_released_generation_held_by_reference(tmp_path: Path) -> No
     assert any(row["generation_id"] == old and "持有" in row["reason"] for row in result["blockers"])
 
 
+
+# ---------------------------------------------------------------------------
+# 1b. 共享引用按真实路径判定（审计 SYS10）
+# ---------------------------------------------------------------------------
+def _aliased_ref(rig: "Rig", target: Path) -> str:
+    """同一个文件的另一种写法（带 ``..`` 段），``Path.resolve`` 后才等价。
+
+    审计 SYS10：保留代之间的共享引用按 manifest 里**原始** ``kind:ref`` 字符串
+    做键，而删除时按解析后的真实路径落刀。两条不同写法指向同一文件时，保留代
+    仍在引用，候选代的对象却会被判「可删」并被物理删除。
+    """
+    alias_dir = rig.objects / "sub"
+    alias_dir.mkdir(exist_ok=True)
+    alias = str(alias_dir / ".." / target.name)
+    assert alias != str(target)
+    assert Path(alias).resolve() == target.resolve()
+    return alias
+
+
+def test_plan_keeps_object_shared_through_aliased_ref(tmp_path: Path) -> None:
+    rig = Rig(tmp_path)
+    shared = rig.object("aliased.bin", b"shared-bytes")
+    alias = _aliased_ref(rig, shared)
+    old = rig.released(files=[shared])
+    kept = rig.generation(files=[Path(alias)], days_old=5)
+    head = rig.generation(files=[rig.object("head.bin")])
+    rig.catalog.promote(head)
+
+    result = plan(rig.catalog)
+
+    assert _plan_candidates(result) == [old]
+    assert kept not in _plan_candidates(result)
+    rows = [row for row in result["objects"] if row["ref"] == str(shared)]
+    assert rows, result["objects"]
+    assert rows[0]["deletable"] is False, "保留代仍在引用（换了写法）的对象不得判可删"
+    assert rows[0]["shared_by"] >= 1
+    assert result["summary"]["deletable_objects"] == 0
+
+
+def test_execute_never_deletes_object_referenced_through_alias(tmp_path: Path) -> None:
+    rig = Rig(tmp_path)
+    shared = rig.object("aliased.bin", b"shared-bytes")
+    alias = _aliased_ref(rig, shared)
+    old = rig.released(files=[shared])
+    rig.generation(files=[Path(alias)], days_old=5)
+    head = rig.generation(files=[rig.object("head.bin")])
+    rig.catalog.promote(head)
+
+    result = plan(rig.catalog)
+    approval = approve(rig.catalog, result["plan_id"], approver="alice", superuser=True)
+    record = execute(
+        rig.catalog,
+        result["plan_id"],
+        approval_id=approval["approval_id"],
+        executor="bob",
+        reviewer="carol",
+        object_root=rig.objects,
+    )
+
+    assert shared.exists(), "保留代仍引用的对象被物理删除（真实丢备份）"
+    entry = [row for row in record["results"] if row["generation_id"] == old]
+    assert entry, record["results"]
+    assert all(item["action"] == "kept_shared" for item in entry[0]["objects"]), entry[0]["objects"]
+
+
 # ---------------------------------------------------------------------------
 # 2. 签发 / 四眼 / CAS
 # ---------------------------------------------------------------------------

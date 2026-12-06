@@ -309,7 +309,12 @@ async function syncMeta() {
   }
 }
 
+/** 会话代际（F18）：切节点/收尾时自增，作废在途的建会话请求 */
+let startGen = 0
+
 function teardownSocket() {
+  // 旧节点的 createNodeTerminalSession 可能还没返回：代际一变，它的响应就不许再开 socket
+  startGen++
   window.clearTimeout(authTimer)
   const ws = socket
   socket = null
@@ -401,16 +406,19 @@ async function start() {
   lastSeq.value = 0
   lastAckSeq.value = 0
   phase.value = 'creating'
+  const gen = ++startGen
   let created = null
   try {
     created = await createNodeTerminalSession(id, {
       expectedControlRevision: props.node?.control_revision,
     })
   } catch (e) {
+    if (gen !== startGen) return
     error.value = errInfo(e)
     phase.value = 'failed'
     return
   }
+  if (gen !== startGen) return
   if (!created || !created.session_id) {
     error.value = errInfo({ message: '服务端没有返回会话编号' })
     phase.value = 'failed'
@@ -419,6 +427,7 @@ async function start() {
   session.value = created
   if (created.notice) notice.value = String(created.notice)
   const url = nodeTerminalWsUrl(created.ws_path || `/api/v1/node-terminal/${created.session_id}`)
+  if (gen !== startGen) return
   if (!url) {
     error.value = errInfo({ message: '无法推导帧通道地址' })
     phase.value = 'failed'

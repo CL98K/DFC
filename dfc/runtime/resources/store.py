@@ -475,6 +475,7 @@ async def materialize_version(
     version_no: int | None = None,
     directory: str | None = None,
     keep: bool = False,
+    index_specs: Any = None,
 ) -> Any:
     """把一个**冻结版本**落成本机只读 mmap 句柄（§3.2.4「父进程校验后原子生成只读 mmap」）。
 
@@ -522,4 +523,5 @@ async def materialize_version(
         columns=_columns_list(version.columns),
         directory=directory,
         keep=keep,
+        index_specs=index_specs,
     )

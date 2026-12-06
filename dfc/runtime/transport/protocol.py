@@ -26,6 +26,13 @@ from typing import Any, AsyncIterator, Protocol, Sequence, runtime_checkable
 #: subject 根段（§8.4：`dfc.exec.<execution_id>.<step_id>.<edge_id>`）。
 SUBJECT_ROOT = "dfc.exec"
 
+#: step 输出边的名字。设计冻结的是 subject **形状**（`dfc.exec.<exec>.<step>.<edge>`，
+#: `接口契约.md:1279`），而 `StepPlan` 没有 edge_id、一条 step 只有一个输出边，所以边名
+#: 固定成 `out`：`dfc.exec.<exec>.<step>.out`，下游按「上游 step 的 out 边」订阅。
+#: 放在协议层而不是各调用点写字面量：放置期（`worker/placement.py`）要把它写进计划、
+#: 运行期（`step/runner.py`）要拿它发布，拼错一次就是「发了没人订阅」（R11）。
+OUTPUT_EDGE = "out"
+
 #: 单个 subject 段允许的字符集。NATS 用 `.` 分隔 token，空白与 `*`/`>` 是通配符，
 #: 一旦混进 user 输入就会把「某一个边」变成「所有边」，所以这里先夹死。
 _SEGMENT_RE = re.compile(r"^[A-Za-z0-9_-]+$")
@@ -263,6 +270,31 @@ def decode_headers(headers: dict[str, Any] | None) -> dict[str, Any]:
         except (TypeError, ValueError):
             decoded[key] = value
     return decoded
+
+
+#: 信封里「块类型」的 wire 键，与 `dfc/runtime/step/runner.py` 的 `HDR_KIND` 同值。
+#: 在这里再写一份而不是 import 执行面模块：`protocol` 是执行面与后端的公共依赖，
+#: 反向 import `runner` 会成环（§2.4 依赖方向）。
+CHUNK_KIND_HEADER = "chunk_kind"
+#: 历史上的同义键：早期消息写 `kind`。只读兼容，新消息一律写 `chunk_kind`。
+_LEGACY_KIND_HEADER = "kind"
+
+
+def is_eof_message(headers: dict[str, Any] | None) -> bool:
+    """这条消息是不是 EOF 控制消息（§8.2.4：EOF 是独立控制消息）。
+
+    为什么要有这个函数：发布侧把块类型写在 `chunk_kind`，而两个后端曾各自读 `kind`，
+    于是 EOF 序号永远登记不上 —— `follow=True` 的消费循环永不结束、`eof()` 永远为假
+    （审查 R10）。判据只留一处，后端不再各写一遍字符串比较。
+    """
+    if not headers:
+        return False
+    raw = headers.get(CHUNK_KIND_HEADER)
+    if raw is None:
+        raw = headers.get(_LEGACY_KIND_HEADER)
+    if raw is None:
+        return False
+    return str(raw).strip().upper() == "EOF"
 
 
 # --- wire 预算（冻结值、真实字节数、启动/发布核验）---------------------------

@@ -31,7 +31,7 @@ from psycopg.conninfo import conninfo_to_dict
 
 import support
 
-from dfc.common import jsonx
+from dfc.common import jsonx, rowschema
 from dfc.runtime.connectors.base import MAX_CHUNK_BYTES
 from dfc.runtime.step import (
     ChunkLimits,
@@ -330,6 +330,11 @@ Z215_SRC = "z215_src"
 Z215_DST = "z215_dst"
 Z215_ROWS = 12
 
+def _io_tree(fields):
+    """input_schema 走现行 io-tree 合同（structure + mapping），旧 fields 已被拒绝。"""
+    return {"structure": support.io_structure(fields), "mapping": support.io_mapping(fields)}
+
+
 
 def _ds(dsn: str) -> dict[str, Any]:
     info = conninfo_to_dict(dsn)
@@ -394,6 +399,15 @@ def test_filter_dropping_every_row_writes_complete_fact(api_db):
                 "block_bytes": MAX_CHUNK_BYTES,
                 "block_latency_ms": 1000,
                 "partition_id": "__single__",
+                # 源块的行 schema 只能来自发布快照冻结的 `read_spec.row_schema`
+                # （§6.3.3）：封块要绑定的行 schema 是封闭联合，缺了就明确失败。
+                "row_schema": rowschema.RowSchema.from_platform_schema(
+                    [
+                        {"name": "id", "type": "int", "nullable": False},
+                        {"name": "name", "type": "string", "nullable": False},
+                        {"name": "amount", "type": "decimal(12,2)", "nullable": False},
+                    ]
+                ).document,
             },
             source_version={"driver": "postgresql"},
             plan_hash="deadbeef",
@@ -402,15 +416,15 @@ def test_filter_dropping_every_row_writes_complete_fact(api_db):
             execution_id=EXEC,
             step_id=STEP,
             operators=[{"op": "filter", "expr": "$.id > 999999"}],
-            input_schema={
-                "fields": [
+            input_schema=_io_tree(
+                [
                     {"name": "id", "type": "int"},
                     {"name": "name", "type": "string"},
                     # 类型必须显式给到精度/标度：封块要绑定的行 schema 是封闭联合
                     # （§6.3.3），`decimal` 不带精度无法定案，只能明确报错。
                     {"name": "amount", "type": "decimal(12,2)"},
                 ]
-            },
+            ),
         ),
         sink=SinkPlan(
             execution_id=EXEC,

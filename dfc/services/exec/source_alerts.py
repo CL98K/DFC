@@ -29,6 +29,7 @@
 from __future__ import annotations
 
 import json
+import logging
 import time
 from typing import Any, Iterable, Mapping, Sequence
 
@@ -37,9 +38,13 @@ from dfc.services.flow import nodata as nodata_service
 from dfc.services.system import alerts as alerts_service
 
 NoDataPlan = nodata_service.NoDataPlan
+NoDataPlanNote = nodata_service.NoDataPlanNote
+NoDataPlanSet = nodata_service.NoDataPlanSet
 NoDataTiming = nodata_service.NoDataTiming
 ShardObservation = nodata_service.ShardObservation
 SourceObservation = nodata_service.SourceObservation
+
+log = logging.getLogger(__name__)
 
 #: 告警标题（`dfc_alert.title`）：契约只要求可读，不用枚举值
 ALERT_TITLE = "数据源长时间没有新数据"
@@ -328,12 +333,15 @@ class SourceNoDataMonitor:
         workspace_id: str | None = None,
         flow_id: str | None = None,
         trace_id: str | None = None,
+        notes: Sequence[NoDataPlanNote] = (),
     ) -> None:
         self.execution_id = str(execution_id or "")
         self.plans = list(plans)
         self.workspace_id = workspace_id
         self.flow_id = flow_id
         self.trace_id = trace_id
+        #: 不产监测计划的冻结 source 及其原因（拒绝项见 `refusals`），审计用。
+        self.notes = tuple(notes)
         self.timings: dict[str, NoDataTiming] = {}
         self._seen_rows: dict[str, int] = {}
 
@@ -344,17 +352,34 @@ class SourceNoDataMonitor:
         snapshot: Mapping[str, Any],
         **kwargs: Any,
     ) -> "SourceNoDataMonitor":
-        return cls(execution_id, nodata_service.plans_from_snapshot(snapshot), **kwargs)
+        """按冻结快照建监测器：只收通过运行期资格门禁的计划。"""
+        plan_set = nodata_service.frozen_plan_set(snapshot)
+        return cls(
+            execution_id,
+            plan_set.plans,
+            notes=plan_set.notes,
+            **kwargs,
+        )
 
     @classmethod
     async def load(cls, db: Any, execution_id: str, **kwargs: Any) -> "SourceNoDataMonitor":
-        """按 execution 读**冻结**快照里的计划（不回读草稿，契约 §9.4）。"""
-        plans = await no_data_adapter.load_plans(db, execution_id)
-        return cls(execution_id, plans, **kwargs)
+        """按 execution 读**冻结**快照里的计划（不回读草稿，契约 §9.4）。
+
+        资格按冻结的源类型/读取模式/可信空轮询能力判定，不回查当前数据源类型；
+        当前授权撤销仍生效（适配层查 `dfc_workspace_reference`）。拒绝原因进
+        `notes` 并在取计划时落审计日志，不会静默退化成永久 unknown。
+        """
+        plan_set = await no_data_adapter.load_plan_set(db, execution_id)
+        return cls(execution_id, plan_set.plans, notes=plan_set.notes, **kwargs)
 
     @property
     def enabled(self) -> bool:
         return bool(self.plans)
+
+    @property
+    def refusals(self) -> tuple[NoDataPlanNote, ...]:
+        """被拒绝（材料缺失/矛盾、历史非法启用、授权撤销…）的冻结 source。"""
+        return tuple(note for note in self.notes if note.refused)
 
     async def observe(self, db: Any, *, now: float | None = None) -> dict[str, SourceObservation]:
         observations, self._seen_rows = await observe_steps(
@@ -467,8 +492,11 @@ async def tick_execution_monitors(
     这是运行期唯一入口，一行就能挂到调度的一拍里（`dfc/cli/scheduler.py` 在
     `dispatch.finalize_ready_executions` 之后调它即可）。语义：
 
-    - 首次见到某个执行：按**冻结快照**建监测器（`SourceNoDataMonitor.load`）；
-      快照里没有 `no_data_alert` 的执行不进登记表，每拍只多一次快照读；
+    - 首次见到某个执行：按**冻结快照**建监测器（`SourceNoDataMonitor.load`），
+      资格按冻结的源类型/读取模式/可信空轮询能力判定；快照里没有 `no_data_alert`
+      的执行不进登记表，每拍只多一次快照读。被拒绝的冻结 source（材料缺失/矛盾、
+      历史非法启用、授权撤销）不产计划，原因已在 `load_plan_set` 落审计日志；
+      这类执行仍进登记表，以便结束时把可能的陈旧 active 告警收口；
     - 已在登记表里的执行：`tick` 推进计时，到阈值建告警、数据恢复收口；
     - 本次没再出现（已终态 / 已被停止）的执行：`close` 按 `monitoring_ended`
       收口并移出登记表，避免「执行结束了、告警还挂着」。
@@ -498,7 +526,7 @@ async def tick_execution_monitors(
                 flow_id=row.get("flow_id"),
                 trace_id=row.get("trace_id"),
             )
-            if not monitor.enabled:
+            if not monitor.enabled and not monitor.refusals:
                 continue
             _MONITORS[execution_id] = monitor
         events.extend(await monitor.tick(db, now=now))

@@ -58,7 +58,15 @@ RESOLUTION = "10s"
 # 填充物
 # --------------------------------------------------------------------------- #
 class _StubDb:
-    """只验证「链序」的用例里，`StepRunner` 的 db 只要不为 None。"""
+    """只验证「链序」的用例里，`StepRunner` 的 db 只要不为 None。
+
+    `confirm_source_chunk` 返回 False 时 runner 会再查一次账本状态（R13：区分「已经确认过」
+    与「根本没 prepare 过」），所以这里要给一个「账本里没有这一行」的答复——这正是
+    `test_pg_confirm_failure_is_bus_gap_and_no_checkpoint` 要模拟的场景。
+    """
+
+    async def fetch_value(self, sql, params=()):
+        return None
 
 
 class _FakeBus:
@@ -410,8 +418,20 @@ def test_lost_puback_is_unknown_and_not_replayed(monkeypatch) -> None:
 # --------------------------------------------------------------------------- #
 # 5) 真 broker：重投同 msg_id 被 JetStream 去重合并
 # --------------------------------------------------------------------------- #
-def _nats_url() -> str | None:
+def _nats_url_setting() -> str | None:
+    """只读配置，不做任何网络 I/O —— collection 阶段的 skipif 只能用它。
+
+    早前 ``@pytest.mark.skipif(_nats_url() is None, ...)`` 直接在装饰器里建 TCP
+    连接：pytest 收集这个文件时就会去拨真实 NATS（没配也拨 127.0.0.1:4222），
+    既污染收集阶段，又把「端口上碰巧有别的东西」当成 broker 可用。
+    """
     url = os.environ.get("DFC_NATS_URL")
+    return url or None
+
+
+def _nats_url() -> str | None:
+    """真连一次确认可达；不可达返回 None。只在用例体内调用（不做收集期 I/O）。"""
+    url = _nats_url_setting()
     if not url:
         return None
     parts = urlsplit(url.split(",")[0])
@@ -425,11 +445,19 @@ def _nats_url() -> str | None:
 
 
 @pytest.mark.skipif(
-    _nats_url() is None,
-    reason="未设置可达的 DFC_NATS_URL（真 NATS/JetStream 端到端只在有 broker 时跑）",
+    _nats_url_setting() is None,
+    reason="未设置 DFC_NATS_URL（真 NATS/JetStream 端到端只在配置了 broker 的机器上跑）",
 )
 def test_nats_redelivery_same_msg_id_is_deduplicated(monkeypatch) -> None:
     from dfc.runtime.transport.nats_backend import NatsBus
+
+    # 配了却连不上 = 环境配置错了，不能静默 skip：直接失败，让错误暴露出来
+    # （审计口径：「配置错误亦可能 skip」是不可接受的假绿）。
+    if _nats_url() is None:
+        pytest.fail(
+            f"DFC_NATS_URL={_nats_url_setting()!r} 已配置但 broker 不可达："
+            "真 broker 用例不能当跳过处理"
+        )
 
     execution_id = "exe_wire_nats"
     subject = subject_for(execution_id, STEP_ID, EDGE_ID)

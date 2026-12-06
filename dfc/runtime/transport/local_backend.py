@@ -54,6 +54,7 @@ from dfc.runtime.transport.protocol import (
     decode_headers,
     durable_name,
     encode_headers,
+    is_eof_message,
     stream_name,
     subject_for,  # noqa: F401  （对外复用，避免调用方自己拼 subject）
 )
@@ -407,7 +408,7 @@ class LocalBus:
                 except (OSError, ValueError):
                     continue
                 headers = decode_headers(record.get("headers") or {})
-                if str(headers.get("kind", "")).upper() == "EOF":
+                if is_eof_message(headers):
                     self._eof_cache[key] = int(record.get("seq", 0) or 0)
                     break
         return self._eof_cache.get(key)

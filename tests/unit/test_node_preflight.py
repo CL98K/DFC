@@ -56,11 +56,17 @@ def _target(os_name: str = "linux", transport: str = "ssh", **overrides: Any) ->
 
 
 def _pin_resolved(monkeypatch: pytest.MonkeyPatch, value: Any, *, calls: list[Any] | None = None):
-    """把「目标机上解析真实路径」这一步换成固定返回值，并记录是否被调用。"""
+    """把「目标机上解析真实路径」这一步换成固定返回值，并记录每次调用的参数。
+
+    `value` 是 dict 时按 `path` 查表（未登记的路径原样返回）：§5.3-26 之后受保护目录也要
+    在目标机上解析，这里要能分别给出「安装目录」和「每条受保护目录」的结果并锁住顺序。
+    """
 
     async def fake(**kwargs: Any) -> Any:
         if calls is not None:
             calls.append(kwargs)
+        if isinstance(value, dict):
+            return value.get(kwargs["path"], kwargs["path"])
         return value
 
     monkeypatch.setattr(executor, "_resolve_target_path", fake)
@@ -476,24 +482,24 @@ def test_preflight_passes_when_resolved_dir_is_identical_and_clear_of_protected(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     calls: list[Any] = []
-    _pin_resolved(monkeypatch, INSTALL_DIR, calls=calls)
+    _pin_resolved(monkeypatch, {INSTALL_DIR: INSTALL_DIR, DATA_DIR: DATA_DIR}, calls=calls)
     monkeypatch.setenv("DFC_NODE_PROTECTED_PATHS", json.dumps({NODE_ID: [DATA_DIR]}))
 
     _run_preflight(_install_operation(), {"install_dir": INSTALL_DIR}, target=_target())
 
-    assert len(calls) == 1
-    assert calls[0]["path"] == INSTALL_DIR
+    # 先核安装目录，再逐条核受保护目录（§5.3-26：两侧都按目标机真实路径比较）
+    assert [call["path"] for call in calls] == [INSTALL_DIR, DATA_DIR]
 
 
 def test_preflight_passes_when_only_the_trailing_slash_differs(monkeypatch: pytest.MonkeyPatch) -> None:
-    _pin_resolved(monkeypatch, "/opt/dfc/nats/")
+    _pin_resolved(monkeypatch, {INSTALL_DIR: "/opt/dfc/nats/", DATA_DIR: DATA_DIR})
     monkeypatch.setenv("DFC_NODE_PROTECTED_PATHS", json.dumps({NODE_ID: [DATA_DIR]}))
 
     _run_preflight(_install_operation(), {"install_dir": INSTALL_DIR}, target=_target())
 
 
 def test_preflight_windows_target_compares_case_insensitively(monkeypatch: pytest.MonkeyPatch) -> None:
-    _pin_resolved(monkeypatch, "c:/dfc/nats")
+    _pin_resolved(monkeypatch, {WINDOWS_INSTALL_DIR: "c:/dfc/nats", "C:\\DFC\\data": "C:\\DFC\\data"})
     monkeypatch.setenv("DFC_NODE_PROTECTED_PATHS", json.dumps({NODE_ID: ["C:\\DFC\\data"]}))
 
     _run_preflight(

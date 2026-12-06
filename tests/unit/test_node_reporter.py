@@ -183,6 +183,10 @@ def test_collect_snapshot_selects_only_managed_processes(monkeypatch, tmp_path) 
     _add_process(root, 41, "python3.11", ppid=1, cmdline=["python3.11", "-m", "http.server"])
     _add_process(root, 50, "nats-server", ppid=1, cmdline=["/usr/bin/nats-server", "-c", "/etc/nats.conf"])
 
+    # §9.6 CPU 唯一口径：百分比来自相邻两次有效采样的累计差，首样只建基线，
+    # 整份快照记 `quality=unknown`（这是设计行为，不是失败），下一轮才有数
+    monkeypatch.setattr(reporter, "_PROCESS_CPU_SAMPLER", reporter._ProcessCpuSampler())
+    assert _collect(root)[1:] == ("unknown", "cpu_first_sample")
     rows, quality, reason = _collect(root)
 
     assert quality == "good" and reason is None
@@ -200,7 +204,9 @@ def test_collect_snapshot_selects_only_managed_processes(monkeypatch, tmp_path) 
     # 行字段严格对齐接收端落库列；命令行/环境之类只用于识别，绝不进 payload
     for row in rows:
         assert isinstance(row["pid"], int) and row["pid"] > 0
-        assert isinstance(row["cpu_pct"], int) and row["cpu_pct"] >= 0
+        # §9.6：单逻辑核等价百分比要保留小数（0.1% 精度），不再取整成 int
+        assert isinstance(row["cpu_pct"], (int, float)) and not isinstance(row["cpu_pct"], bool)
+        assert row["cpu_pct"] >= 0
         assert isinstance(row["mem_mb"], int) and row["mem_mb"] >= 0
         assert isinstance(row["uptime_s"], int) and row["uptime_s"] == 500
     assert not (_all_keys(rows) & {"argv", "cmdline", "env", "cwd", "exe", "command"})
@@ -215,6 +221,10 @@ def test_collect_snapshot_rejects_whole_sample_over_limit(monkeypatch, tmp_path)
     small = _fake_proc(tmp_path / "small")
     for pid in (101, 102, 103):
         _add_process(small, pid, "dfc-worker", ppid=1)
+    # §9.6：超上限在算 CPU 之前就整份拒绝，所以先正常采一轮把基线建起来，
+    # 下面的「恰好等于上限」才是 good 而不是首样的 unknown
+    monkeypatch.setattr(reporter, "_PROCESS_CPU_SAMPLER", reporter._ProcessCpuSampler())
+    assert _collect(small)[1:] == ("unknown", "cpu_first_sample")
     assert _collect(small, max_processes=2) == (None, "unknown", "too_many_processes")
     # 恰好等于上限不算超限
     assert _collect(small, max_processes=3)[1:] == ("good", None)
@@ -283,10 +293,10 @@ def test_build_report_omits_processes_unless_quality_good() -> None:
 
 
 def test_run_omits_processes_when_collection_fails(monkeypatch) -> None:
-    sent: list[dict] = []
+    sent: list[tuple[str, dict]] = []
 
     def fake_post(url, token, payload, timeout):
-        sent.append(payload)
+        sent.append((url, payload))
         return 202, {"accepted": True}
 
     monkeypatch.setattr(reporter, "_post", fake_post)
@@ -295,8 +305,14 @@ def test_run_omits_processes_when_collection_fails(monkeypatch) -> None:
         api_url="http://127.0.0.1:1", node_id="n1", token="t", interval=0, once=True
     )
     assert code == 0
-    assert len(sent) == 1
-    assert "processes" not in sent[0]  # 采集失败 → 不带该字段，而不是空数组
+    # 一轮上报 = 一次报告 + 一次独立心跳（接口契约 §9.13.0：报告不推进 heartbeat_at，
+    # 心跳走自己的通道与自己的周期），两条请求各自只发一次。
+    reports = [body for url, body in sent if url.endswith("/reports")]
+    beats = [body for url, body in sent if url.endswith("/heartbeat")]
+    assert len(reports) == 1, sent
+    assert len(beats) == 1, sent
+    assert "processes" not in reports[0]  # 采集失败 → 不带该字段，而不是空数组
+    assert "processes" not in beats[0], "心跳体只带心跳字段"
 
     monkeypatch.setattr(
         reporter, "_collect_for_report", lambda: ([{"pid": 7, "name": "dfc-worker"}], "good", None)
@@ -305,7 +321,8 @@ def test_run_omits_processes_when_collection_fails(monkeypatch) -> None:
     assert reporter.run(
         api_url="http://127.0.0.1:1", node_id="n1", token="t", interval=0, once=True
     ) == 0
-    assert sent[0]["processes"] == [{"pid": 7, "name": "dfc-worker"}]
+    reports = [body for url, body in sent if url.endswith("/reports")]
+    assert reports and reports[0]["processes"] == [{"pid": 7, "name": "dfc-worker"}]
 
 
 # --------------------------------------------------------------------------- #

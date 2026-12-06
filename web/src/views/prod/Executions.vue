@@ -194,7 +194,7 @@
               </template>
             </el-table-column>
 
-            <el-table-column label="操作" width="104" fixed="right" class-name="nowrap">
+            <el-table-column label="操作" align="left" width="104" fixed="right" class-name="nowrap col-ops">
               <template #default="{ row }">
                 <div class="row-actions">
                   <router-link :to="`/executions/${encodeURIComponent(row.id)}`" class="link small">
@@ -249,8 +249,8 @@
             :total="total"
             layout="sizes, prev, pager, next"
             size="small"
-            @current-change="load"
-            @size-change="reload"
+            @current-change="onPageChange"
+            @size-change="onSizeChange"
           />
         </div>
       </div>
@@ -335,6 +335,23 @@ function setStatus(key) {
 function clearFilters() {
   query.status = ''
   query.flow = ''
+  query.page = 1
+  load()
+}
+
+// 分页控件是单向绑定的（:current-page 跟着 query.page）：处理器必须把页码写回 query，
+// 否则点第 2 页会被 :current-page 立刻拽回第 1 页、请求也还是第 1 页（F09）
+function onPageChange(page) {
+  const next = Number(page) || 1
+  if (next === query.page) return
+  query.page = next
+  load()
+}
+
+function onSizeChange(size) {
+  const next = Number(size) || 10
+  if (next === query.size) return
+  query.size = next
   query.page = 1
   load()
 }

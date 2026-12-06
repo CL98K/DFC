@@ -131,6 +131,24 @@ function Write-JsonFile([string]$Path, $Object) {
     Move-Item -LiteralPath $tmp -Destination $Path -Force
 }
 
+function Write-ComponentsFile($Components) {
+    # 残留清单要能自证身份：只记 pid，pid 被复用时停机会把别人的进程当成自己的残留
+    # 直接杀掉（审计 D01）。启动时刻与 pid 一起落盘，停机时先核对再动手。
+    $record = [ordered]@{}
+    foreach ($name in @('worker', 'nats', 'report')) {
+        $proc = $Components[$name]
+        if ($null -eq $proc) {
+            $record["${name}_pid"] = $null
+            $record["${name}_start"] = $null
+            continue
+        }
+        $record["${name}_pid"] = $proc.Id
+        $identity = Get-ProcessIdentity -ProcessId $proc.Id
+        $record["${name}_start"] = if ($null -eq $identity) { $null } else { $identity.StartTime }
+    }
+    Write-JsonFile -Path $ComponentsFile -Object $record
+}
+
 function Get-PythonCommand {
     if ($env:DFC_PYTHON) { return $env:DFC_PYTHON }
     foreach ($candidate in @('python.exe', 'python3.exe', 'py.exe')) {
@@ -231,11 +249,7 @@ function Start-Node {
                 root      = $Root
                 command   = 'start.cmd'
             })
-        Write-JsonFile -Path $ComponentsFile -Object ([ordered]@{
-                worker_pid = $components['worker'].Id
-                nats_pid   = $components['nats'].Id
-                report_pid = $components['report'].Id
-            })
+        Write-ComponentsFile $components
         Write-Log "监管已建立：root=$Root pid=$PID mutex=$MutexName"
 
         $restarts = @{ nats = 0; worker = 0 }
@@ -272,11 +286,7 @@ function Start-Node {
                     Write-Log "worker 已退出，第 $($restarts['worker']) 次有界退避重启（pid $($workerProc.Id)）"
                 }
             }
-            Write-JsonFile -Path $ComponentsFile -Object ([ordered]@{
-                    worker_pid = $components['worker'].Id
-                    nats_pid   = $components['nats'].Id
-                    report_pid = $components['report'].Id
-                })
+            Write-ComponentsFile $components
         }
 
         # 固定顺序：worker → NATS（含子树）→ report
@@ -344,9 +354,21 @@ function Stop-Node {
         foreach ($name in @('worker', 'nats', 'report')) {
             $pidValue = $components."${name}_pid"
             if (-not $pidValue) { continue }
+            $expectedStart = $components."${name}_start"
             $current = Get-ProcessIdentity -ProcessId ([int]$pidValue)
             if ($null -eq $current) { continue }
-            Write-Log "残留 $name（pid $pidValue）仍在运行，按固定顺序终止"
+            # 只核 pid 会把复用同一 pid 的无关进程当残留杀掉（审计 D01）：没有启动时刻就不动手。
+            if (-not $expectedStart) {
+                Write-Log "错误：残留记录里的 $name（pid $pidValue）没有启动时刻，无法确认是不是原进程；未终止，请人工核对"
+                $failed = $true
+                continue
+            }
+            if ($current.StartTime -ne $expectedStart) {
+                Write-Log "错误：pid $pidValue 现在属于别的进程（启动时刻 $($current.StartTime) ≠ 记录 $expectedStart），原 $name 已不在；未终止该进程"
+                $failed = $true
+                continue
+            }
+            Write-Log "残留 $name（pid $pidValue，启动时刻已核对）仍在运行，按固定顺序终止"
             Stop-ProcessTree -ProcessId ([int]$pidValue)
             if (Wait-ProcessGone -ProcessId ([int]$pidValue) -ExpectedStart $current.StartTime -Limit $TimeoutSec) {
                 Write-Log "残留 $name 已确认退出"
@@ -410,11 +432,22 @@ function Uninstall-Node {
         if (-not $rel -or $rel -isnot [string]) {
             Stop-Fail "安装记录里有非法路径 $rel；停止处理以免误删" 1
         }
-        $normalizedRel = $rel.Replace('\\', '/')
-        if ([System.IO.Path]::IsPathRooted($rel) -or ($normalizedRel.Split('/') -contains '..')) {
+        # 按字符本身判定，不看显示转义：`..\..\Windows` 里的单反斜线不会被
+        # `Replace('\\','/')` 拆开，`Split('/')` 也就看不到 `..`（审计 D02）。
+        $normalizedRel = $rel -replace '\\', '/'
+        $segments = @($normalizedRel.Split('/', [System.StringSplitOptions]::RemoveEmptyEntries))
+        $escapes = $false
+        foreach ($segment in $segments) {
+            if ($segment -eq '..') { $escapes = $true }
+        }
+        if ([System.IO.Path]::IsPathRooted($rel) -or $escapes -or $normalizedRel.StartsWith('/') -or $segments.Count -eq 0) {
             Stop-Fail "安装记录里的路径 $rel 不在安装目录内；停止处理以免误删" 1
         }
-        $target = Join-Path $Root ($normalizedRel.Replace('/', '\'))
+        $relative = $segments -join '\'
+        $target = [System.IO.Path]::GetFullPath((Join-Path $Root $relative))
+        if (-not $target.StartsWith($Root + '\', [System.StringComparison]::OrdinalIgnoreCase)) {
+            Stop-Fail "安装记录里的路径 $rel 解析后落在安装目录之外（$target）；停止处理以免误删" 1
+        }
         if (Test-Path -LiteralPath $target -PathType Container) {
             Stop-Fail "安装记录里的 $rel 是一个目录；本入口不做递归删除，请人工确认后处理" 1
         }

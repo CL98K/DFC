@@ -25,7 +25,9 @@
 * 已发布/历史快照：`dfc_asset_snapshot.snapshot_json -> 'nodes'`（`asset_kind='model'`；
   `publish.py:352-364` 冻结同一份节点投影）。
 
-只读：只执行 SELECT。退出码 0 = 零命中，1 = 有命中，2 = 扫描本身失败。
+只读：只执行 SELECT。退出码 0 = 零命中且全部可扫，1 = 有命中，
+2 = 扫描本身失败**或扫描不完整**（有 spec/快照不是可解析 JSON、快照 nodes 不是数组）。
+0 只有在「每条 spec 与快照都真的判定过」时才成立：坏数据被跳过时给 2，不把跳过当零命中（审计 D09）。
 """
 
 from __future__ import annotations
@@ -140,6 +142,7 @@ def scan(
         "snapshot_nodes": 0,
         "deleted_models": 0,
         "unparsable_specs": 0,
+        "structure_unknown": 0,
         "draft_table_missing": 0,
         "snapshot_table_missing": 0,
     }
@@ -197,9 +200,13 @@ def scan(
         cur.execute(SNAPSHOT_SQL)
         for snapshot_id, asset_kind, kind, asset_id, version, snapshot_json in cur.fetchall():
             stats["snapshot_graphs"] += 1
-            snapshot = _parse_spec_checked(snapshot_json)[0]
+            snapshot, snapshot_ok = _parse_spec_checked(snapshot_json)
+            if not snapshot_ok:
+                # 快照整体不可解析：原本 [0] 丢掉了 ok，坏 JSON 静默当成空快照（审计 D09）
+                stats["unparsable_specs"] += 1
             nodes = snapshot.get("nodes")
             if not isinstance(nodes, list):
+                stats["structure_unknown"] += 1
                 continue
             for node in nodes:
                 if not isinstance(node, dict):
@@ -357,6 +364,15 @@ def peer_lines(peers: list[dict[str, Any]]) -> list[str]:
     return lines
 
 
+def exit_code(hits: list[dict[str, str]], stats: dict[str, int]) -> int:
+    """0 = 零命中且全部扫到；1 = 有命中；2 = 扫描不完整（无法证明零命中）。"""
+    if hits:
+        return 1
+    if stats.get("unparsable_specs", 0) or stats.get("structure_unknown", 0):
+        return 2
+    return 0
+
+
 def render(
     *,
     dsn_info: dict[str, Any],
@@ -404,7 +420,8 @@ def render(
     add(f"  模型快照数（已发布/历史）     : {stats['snapshot_graphs']}")
     add(f"  快照节点数                    : {stats['snapshot_nodes']}")
     add(f"  总图数（草稿+快照）           : {total_graphs}")
-    add(f"  spec_json 非 JSON 对象条数    : {stats['unparsable_specs']}")
+    add(f"  spec/快照非 JSON 对象条数     : {stats['unparsable_specs']}")
+    add(f"  快照 nodes 结构不可读条数     : {stats['structure_unknown']}")
     add(f"  命中节点数                    : {len(hits)}")
     add("")
     add("命中样例")
@@ -421,7 +438,13 @@ def render(
     lines.extend(self_lines)
     add("")
     add("结论")
-    if len(hits) == 0 and total_graphs == 0:
+    unscannable = stats["unparsable_specs"] + stats["structure_unknown"]
+    if len(hits) == 0 and unscannable:
+        add(f"  INCONCLUSIVE（无法证明）：{stats['unparsable_specs']} 条 spec/快照不是可解析的 JSON 对象、"
+            f"{stats['structure_unknown']} 条快照的 nodes 不是数组；"
+            "这些节点/图根本没被旧键判定过，不能据此宣称「历史旧键图不存在」（审计 D09）。")
+        add("  先修复数据源或换可解析的库重跑；本报告的零命中不构成证据。")
+    elif len(hits) == 0 and total_graphs == 0:
         add("  PASS（零命中），但为**空集上的平凡结论**：库内没有任何模型图，"
             "扫描 0 张图，不能据此证明历史旧键图不存在。")
         add("  要得到有意义的「历史图零命中」，需在有模型数据的库上重跑本脚本（--dbname <库>）。")
@@ -432,7 +455,7 @@ def render(
     for line in extra:
         add(line)
     add("")
-    add(f"exit code   : {'0' if not hits else '1'}")
+    add(f"exit code   : {exit_code(hits, stats)}")
     return "\n".join(lines) + "\n"
 
 
@@ -509,7 +532,7 @@ def main(argv: list[str] | None = None) -> int:
         with open(args.out, "w", encoding="utf-8", newline="\n") as fh:
             fh.write(report)
     sys.stdout.write(report)
-    return 0 if not hits else 1
+    return exit_code(hits, stats)
 
 
 if __name__ == "__main__":

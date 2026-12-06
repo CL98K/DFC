@@ -4,8 +4,10 @@
 
 - `:1415`：`dfc-node` 是控制面单实例「报告接收与状态协调服务，**不是节点守护进程**」，
   不探测端口、不扫描主机、不采集本机进程；
-- `:1424-1428`：节点主动上报；只有**合格**报告推进 `heartbeat_at`（时钟偏差 >60 s 的
-  报告只确认防重放游标，绝不续活）；页面/WS/总线采样/扫描都不续活；
+- `:1424-1428` 与 `接口契约 §9.13.0`（定稿 83）：报告推进采样时间与状态，**但
+  `heartbeat_at` 只由独立心跳通道推进**——「普通 reports 永不推进 `heartbeat_at` 或
+  续租」；时钟偏差 >60 s 的报告只确认防重放游标，绝不续活；页面/WS/总线采样/扫描
+  都不续活；
 - `:1487-1494`：状态转换 `pending→online`（首次合格报告）、`online→lost`（距最后有效
   心跳满 180 秒）、`lost→online`（独立有效心跳恢复）；
 - `:1054-1063`（心跳与失联）：心跳周期 60 s、失联阈值 180 s；判据是「PG 中最后有效心跳
@@ -228,9 +230,10 @@ def _age(dsn: str, node_id: str) -> float:
 
 
 # --------------------------------------------------------------------------- #
-# ① 合格报告：pending → online，并前移 heartbeat_at
+# ① 合格报告：pending → online；heartbeat_at 不推进（§9.13.0）
 # --------------------------------------------------------------------------- #
-def test_good_report_promotes_pending_and_advances_heartbeat(api_db: str) -> None:
+def test_good_report_promotes_pending_without_advancing_heartbeat(api_db: str) -> None:
+    """合格报告把 `pending` 拉成 `online` 并写采样；心跳列留给独立心跳通道（§9.13.0）。"""
     _seed_node(api_db, "coord-pending")
     identity = _seed_identity(api_db, "coord-pending", "node-coord-pending")
     before = _node(api_db, "coord-pending")
@@ -245,7 +248,9 @@ def test_good_report_promotes_pending_and_advances_heartbeat(api_db: str) -> Non
     assert receipt["quality_reason"] is None
     after = _node(api_db, "coord-pending")
     assert after["status"] == "online", "首个合格报告必须把 pending 节点拉成 online（:1487-1494）"
-    assert after["heartbeat_at"] is not None, "合格报告必须推进 heartbeat_at（:1428）"
+    assert after["heartbeat_at"] is None, (
+        "报告不得推进 heartbeat_at（接口契约 §9.13.0「普通 reports 永不推进 heartbeat_at 或续租」）"
+    )
     assert after["sampled_at"] is not None
     assert after["cpu_logical_cores"] == 8
     # 首个合格报告按 cpu_cores 初始化配额一次（quota_source=cpu_default、revision=0 → 写入）
@@ -352,7 +357,9 @@ def test_good_report_restores_lost_node_online(api_db: str) -> None:
     node = _node(api_db, "coord-revive")
     assert node["status"] == "online", "合格报告必须把失联节点拉回 online（:1494）"
     assert node["last_error"] is None
-    assert _age(api_db, "coord-revive") < 60, "心跳已按本次接收时间前移"
+    assert _age(api_db, "coord-revive") >= 300, (
+        "报告不得续活心跳：独立心跳断掉后该节点必须仍在 300 s 年龄上（§9.13.0）"
+    )
 
 
 def test_clock_skewed_report_does_not_restore_lost_node(api_db: str) -> None:

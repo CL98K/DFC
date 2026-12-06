@@ -590,6 +590,17 @@ async def confirm_source_chunk(
     return bool(result)
 
 
+async def source_chunk_state(
+    store: RemoteStore, *, plan_id: str, partition_id: str, chunk_id: str
+) -> Any:
+    """远端版 `store.source_chunk_state`：某块的账本状态（R13）。"""
+    result = await store.store_call(
+        "source_chunk_state",
+        {"plan_id": plan_id, "partition_id": partition_id, "chunk_id": chunk_id},
+    )
+    return None if result is None else str(result)
+
+
 async def source_publish_checkpoint(store: RemoteStore, *, plan_id: str) -> Any:
     """远端版 `store.source_publish_checkpoint`：连续确认前缀（checkpoint）。"""
     return await store.store_call(

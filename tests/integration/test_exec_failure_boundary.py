@@ -373,8 +373,20 @@ def _sink_plan() -> SinkPlan:
 
 
 def test_sink_write_timeout_fails_step_without_retry(monkeypatch) -> None:
-    """sink 写挂住：超时即判本步失败（`network`），不再重试，并放弃那条 sink 线程。"""
+    """sink 写挂住：超时判本步失败且**结果未知**（`unknown`，不可重试），并放弃那条 sink 线程。
+
+    R18：超时不等于没写 —— 那条线程可能已经在目标端提交了这批行，所以错误类型从可重试的
+    `network` 改成不可重试的 `unknown`，账本显式停在 BLOCKED_UNKNOWN（设计 A.1.5.4），
+    外层不得再重放同一块。
+    """
     monkeypatch.setattr(runner, "SINK_WRITE_TIMEOUT_SECONDS", 0.05)
+
+    recorded: list[dict] = []
+
+    async def _record(db, **kwargs):  # noqa: ANN001, ANN003
+        recorded.append(kwargs)
+
+    monkeypatch.setattr(runner.store, "record_sink_effect", _record)
 
     class _HangingWorker:
         def __init__(self) -> None:
@@ -398,9 +410,13 @@ def test_sink_write_timeout_fails_step_without_retry(monkeypatch) -> None:
             await runner_obj._write_sink(
                 worker, _Sink(), SimpleNamespace(chunk_id="c1", row_count=1), ChunkLimits()
             )
-        assert caught.value.kind == "network"
-        assert caught.value.retryable is True
+        assert caught.value.kind == "unknown"
+        assert caught.value.retryable is False
         assert "写目标超时" in caught.value.message
+        # 账本留一条「结果未知」，而不是什么都不记（否则事后无法按幂等键对账）
+        assert len(recorded) == 1
+        assert recorded[0]["state"] == runner.store.EFFECT_BLOCKED_UNKNOWN
+        assert ("__single__", "c1") in runner_obj._unknown_effects
         # 已经等到超时，不再重试：写入只被调过一次
         assert worker.calls == 1
         # 线程可能还卡在写里，收尾不能再对它做 close（会跟着一起挂）

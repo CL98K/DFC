@@ -103,6 +103,8 @@ async def publish_package(
     package_ref: str,
     built_by: str | None = None,
     when: str | None = None,
+    intent_id: str | None = None,
+    attempt: int | None = None,
 ) -> None:
     """§4.14 第 ⑤ 步「写库」：`dfc_package` 落一行，`dfc_model_version` 推进到 ``built``。
 
@@ -120,6 +122,11 @@ async def publish_package(
     ``built|grayscale|released|failed``。这里刚落盘的包就是 ``built``（可被流程引用），
     灰度/发布态由后续发布动作推进；**不能写成自定义词**，否则
     `dfc/services/flow/flow.py::_package_info` 的对账检查会把可用包判成不可用。
+
+    R16：给了 `intent_id` + `attempt` 时，本事务的第一条语句就是**意图围栏**
+    （`WHERE id = %s AND attempt = %s AND state = 'running'`）。围栏与包/版本/模型头
+    的写入在同一个事务里：被接管（`attempt` 递增）就整笔回滚并抛 `intent_lost`。
+    只在写库前查一次 `lost` 事件是不够的——检查与写入之间随时可能被接管（§6.3）。
     """
     import json
 
@@ -129,6 +136,17 @@ async def publish_package(
     manifest = compiled.to_json()
     fingerprints = dict(compiled.fingerprints or {})
     async with db.transaction() as conn:
+        if intent_id is not None and attempt is not None:
+            cursor = await conn.execute(
+                "UPDATE dfc_build_intent SET updated_at = %s"
+                " WHERE id = %s AND attempt = %s AND state = %s",
+                (stamp, intent_id, int(attempt), intent_mod.STATE_RUNNING),
+            )
+            if cursor.rowcount != 1:
+                raise IntentError(
+                    "intent_lost",
+                    f"意图 {intent_id} 的 attempt={attempt} 已不是当前代际，构建结果作废（§6.3）",
+                )
         await conn.execute(
             "INSERT INTO dfc_package (model_id, version, status, package_ref, manifest_json,"
             "                         fp_source, fp_package, fp_env, built_at, built_by)"
@@ -176,13 +194,39 @@ async def publish_package(
         )
 
 
-async def fail_version(db: Any, *, model_id: str, version: str, reason: str) -> None:
-    """构建失败：版本推进到 failed 并写清原因（否则模型永远发不出去，且没人知道为什么）。"""
-    await db.execute(
-        "UPDATE dfc_model_version SET status = 'failed', fail_reason = %s"
-        " WHERE model_id = %s AND version = %s",
-        (reason[:2000], model_id, version),
-    )
+async def fail_version(
+    db: Any,
+    *,
+    model_id: str,
+    version: str,
+    reason: str,
+    intent_id: str | None = None,
+    attempt: int | None = None,
+) -> bool:
+    """构建失败：版本推进到 failed 并写清原因（否则模型永远发不出去，且没人知道为什么）。
+
+    R16：给了 `intent_id` + `attempt` 时先过意图围栏（同一事务）。被接管后再把版本写成
+    `failed` 会盖掉新代际正在建的这一版，所以围栏落空就放弃写入并返回 `False`。
+    """
+    async with db.transaction() as conn:
+        if intent_id is not None and attempt is not None:
+            cursor = await conn.execute(
+                "UPDATE dfc_build_intent SET updated_at = %s WHERE id = %s AND attempt = %s",
+                (timeutil.utcnow(), intent_id, int(attempt)),
+            )
+            if cursor.rowcount != 1:
+                log.info(
+                    "构建失败态被围栏挡下：意图 %s 的 attempt=%s 已被接管（§6.3）",
+                    intent_id,
+                    attempt,
+                )
+                return False
+        await conn.execute(
+            "UPDATE dfc_model_version SET status = 'failed', fail_reason = %s"
+            " WHERE model_id = %s AND version = %s",
+            (reason[:2000], model_id, version),
+        )
+    return True
 
 
 async def _build_and_publish(
@@ -194,6 +238,7 @@ async def _build_and_publish(
     version: str,
     owner_instance_id: str,
     root: Path,
+    attempt: int = 0,
     when: str | None = None,
 ) -> ConsumeResult:
     """落盘 + 写库（构建本身已由 `compiler` 在事务外完成）。
@@ -213,6 +258,8 @@ async def _build_and_publish(
         package_ref=package_ref,
         built_by=owner_instance_id,
         when=when,
+        intent_id=intent_id,
+        attempt=attempt,
     )
     return ConsumeResult(
         intent_id=intent_id,
@@ -319,6 +366,7 @@ async def consume_once(
                 version=version,
                 owner_instance_id=owner_instance_id,
                 root=package_root(root),
+                attempt=intent.attempt,
                 when=when,
             )
             await finish(
@@ -339,7 +387,14 @@ async def consume_once(
             except IntentError:
                 # 代际已经丢了，再写也写不进去；这正是围栏想要的效果（§6.3）
                 pass
-            await fail_version(db, model_id=model_id, version=version, reason=str(exc))
+            await fail_version(
+                db,
+                model_id=model_id,
+                version=version,
+                reason=str(exc),
+                intent_id=intent.id,
+                attempt=intent.attempt,
+            )
             results.append(
                 ConsumeResult(
                     intent_id=intent.id,
@@ -353,7 +408,14 @@ async def consume_once(
         except Exception as exc:  # noqa: BLE001 - 编译错误要落到版本 fail_reason 上
             detail = f"{type(exc).__name__}: {exc}"
             await finish(db, intent, ok=False, error=detail)
-            await fail_version(db, model_id=model_id, version=version, reason=detail)
+            await fail_version(
+                db,
+                model_id=model_id,
+                version=version,
+                reason=detail,
+                intent_id=intent.id,
+                attempt=intent.attempt,
+            )
             results.append(
                 ConsumeResult(
                     intent_id=intent.id,

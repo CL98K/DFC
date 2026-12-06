@@ -399,3 +399,40 @@ def test_catalog_requires_read_permission(api_db: str) -> None:
         assert (await api.get("/settings/catalog", token=auditor)).status == 403
 
     _run(api_db, scenario)
+
+# --------------------------------------------------------------------------- #
+# 7. 组版本严格推进：连续改不同键也要各 +1，旧 ETag 不得借「MAX 未变」复活
+#    （审查报告 SYS01）
+# --------------------------------------------------------------------------- #
+def test_every_write_advances_group_revision(api_db: str) -> None:
+    async def scenario(api: support.Api) -> None:
+        token = await api.ready_token()
+
+        before = await api.get("/settings", token=token)
+        assert before.status == 200, before.raw
+        start = int(before.data["revision"])
+
+        first = await _put_settings(api, token, {"gc_batch_rows": 4321})
+        assert first.status == 200, first.raw
+        assert int(first.data["revision"]) == start + 1
+
+        # 改另一个键：若只给「改动键」+1，MAX 仍是 start+1，组版本就不会动
+        second = await _put_settings(api, token, {"gc_batch_pause_ms": 9})
+        assert second.status == 200, second.raw
+        assert int(second.data["revision"]) == start + 2
+        assert second.data["etag"] == f'"setting-{start + 2}"'
+
+        after = await api.get("/settings", token=token)
+        assert int(after.data["revision"]) == start + 2
+
+        # 用第一次写入后的 ETag 再写，必须 409（期间内容已被第二次写入改过）
+        stale = await api.put(
+            "/settings",
+            token=token,
+            body={"gc_batch_rows": 4322},
+            headers={"If-Match": first.data["etag"]},
+        )
+        assert stale.status == 409, stale.raw
+        assert stale.err == "setting.version_conflict"
+
+    _run(api_db, scenario)

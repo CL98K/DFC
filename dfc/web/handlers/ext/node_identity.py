@@ -61,6 +61,7 @@ from dfc.common.ids import new_trace_id
 from dfc.common.paging import LOG_PAGE_SIZE, parse_paging
 from dfc.services import idempotency
 from dfc.services.node import coordinator as coordinator_service
+from dfc.services.node import heartbeat_ingest
 from dfc.services.node import identity as identity_service
 from dfc.web.handlers import replay_guards
 from dfc.web.handlers.base import ApiHandler
@@ -305,6 +306,27 @@ class InternalNodeReportHandler(_MachineHandler):
         self.write_json(payload, status=status)
 
 
+class InternalNodeHeartbeatHandler(_MachineHandler):
+    """`POST /api/v1/internal/nodes/{id}/heartbeat`：独立节点心跳（定稿 83 / §9.13.0）。
+
+    与 `.../reports` 并列但**互不代替**：报告链停摆时心跳仍要能推进（反之亦然，
+    普通 reports 永不推进 `heartbeat_at`）。202 `{node_id,principal_id,boot_id,
+    heartbeat_seq,received_at,accepted}`；同序号同内容重放 200 回原回执且不推进任何时间；
+    同序号异体 409 `node.report_conflict`；序号回退或 boot 已封闭 409
+    `node.report_out_of_order`；发送时间偏差 > 60s → 400 `common.bad_param`
+    （`data.reason="clock_skew"`，不写游标）；身份/密钥代次不符 403 `identity.invalid`。
+    """
+
+    async def post(self, node_id: str) -> None:
+        identity = await self.node_identity(node_id)
+        body = self.body_json()
+        async with self.db.transaction() as conn:
+            status, payload = await heartbeat_ingest.accept_heartbeat(
+                conn, node_id, identity, body
+            )
+        self.write_json(payload, status=status)
+
+
 class InternalNodeTaskHeartbeatHandler(_MachineHandler):
     """`POST /api/v1/internal/nodes/{id}/tasks/{task}/heartbeat`：任务心跳 + 租约代次校验。
 
@@ -355,6 +377,12 @@ ROUTES = [
     (
         API_PREFIX + r"/internal/nodes/([^/]+)/reports",
         InternalNodeReportHandler,
+    ),
+    (
+        # 独立节点心跳（定稿 83）：与 `.../tasks/{task}/heartbeat`（任务租约心跳）
+        # 是两条通道，模式不重叠，_collect 的重复注册守卫不会误报。
+        API_PREFIX + r"/internal/nodes/([^/]+)/heartbeat",
+        InternalNodeHeartbeatHandler,
     ),
     (
         API_PREFIX + r"/internal/nodes/([^/]+)/tasks/([^/]+)/heartbeat",

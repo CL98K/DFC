@@ -19,6 +19,8 @@
 
 from __future__ import annotations
 
+from typing import Iterator
+
 import pytest
 import psycopg
 
@@ -32,10 +34,114 @@ ALERT_WRITE_SIG = (
 )
 
 
-@pytest.fixture
-def monitor_role(migrated_dsn: str) -> str:
-    """确保 `dfc_monitor` 存在且收敛到「无 dfc_alert 表权限、仅函数 EXECUTE」。"""
+def _snapshot_monitor_acl(dsn: str) -> dict[str, object]:
+    """快照 `dfc_monitor` 在 public 下的显式授权，外加 PUBLIC 对告警函数的 EXECUTE。
 
+    审计 T11：旧夹具 REVOKE/GRANT 完不还原，跑完把测试库的全局 ACL 改掉，后面的用例
+    与共享实例都跟着漂。这里只快照**本夹具会动的那些权限**（`dfc_monitor` 的
+    schema/表/函数授权、PUBLIC 对告警函数的 EXECUTE），不动别人的授权，收尾时按快照
+    逐项还原，再重新快照比对。
+    """
+
+    snap: dict[str, object] = {
+        "role_exists": False,
+        "schema": frozenset(),
+        "tables": {},
+        "functions": {},
+        "public_execute": False,
+    }
+    with psycopg.connect(dsn, autocommit=True) as conn:
+        row = conn.execute("SELECT oid FROM pg_roles WHERE rolname = 'dfc_monitor'").fetchone()
+        snap["role_exists"] = row is not None
+        if row is not None:
+            role_oid = row[0]
+            snap["schema"] = frozenset(
+                item[0]
+                for item in conn.execute(
+                    "SELECT a.privilege_type FROM pg_namespace n"
+                    " CROSS JOIN LATERAL aclexplode("
+                    "coalesce(n.nspacl, acldefault('n', n.nspowner))) a"
+                    " WHERE n.nspname = 'public' AND a.grantee = %s",
+                    (role_oid,),
+                )
+            )
+            tables: dict[str, frozenset] = {}
+            for obj, priv in conn.execute(
+                "SELECT quote_ident(n.nspname) || '.' || quote_ident(c.relname),"
+                " a.privilege_type FROM pg_class c"
+                " JOIN pg_namespace n ON n.oid = c.relnamespace"
+                " CROSS JOIN LATERAL aclexplode(coalesce(c.relacl, acldefault("
+                "CASE WHEN c.relkind = 'S' THEN 's'::\"char\" ELSE 'r'::\"char\" END, c.relowner))) a"
+                " WHERE n.nspname = 'public' AND a.grantee = %s",
+                (role_oid,),
+            ):
+                tables.setdefault(obj, set()).add(priv)
+            snap["tables"] = {obj: frozenset(privs) for obj, privs in tables.items()}
+            functions: dict[str, frozenset] = {}
+            for obj, priv in conn.execute(
+                "SELECT quote_ident(n.nspname) || '.' || quote_ident(p.proname) || '('"
+                " || pg_get_function_identity_arguments(p.oid) || ')', a.privilege_type"
+                " FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace"
+                " CROSS JOIN LATERAL aclexplode("
+                "coalesce(p.proacl, acldefault('f', p.proowner))) a"
+                " WHERE n.nspname = 'public' AND a.grantee = %s",
+                (role_oid,),
+            ):
+                functions.setdefault(obj, set()).add(priv)
+            snap["functions"] = {obj: frozenset(privs) for obj, privs in functions.items()}
+        snap["public_execute"] = bool(
+            conn.execute(
+                "SELECT EXISTS (SELECT 1 FROM pg_proc p"
+                " CROSS JOIN LATERAL aclexplode("
+                "coalesce(p.proacl, acldefault('f', p.proowner))) a"
+                " WHERE p.oid = %s::regprocedure AND a.grantee = 0"
+                " AND a.privilege_type = 'EXECUTE')",
+                (ALERT_WRITE_SIG,),
+            ).fetchone()[0]
+        )
+    return snap
+
+
+def _restore_monitor_acl(dsn: str, baseline: dict[str, object]) -> None:
+    """把 `dfc_monitor` 与 PUBLIC 的授权按基线逐项还原（只碰本夹具动过的权限）。"""
+
+    current = _snapshot_monitor_acl(dsn)
+    with psycopg.connect(dsn, autocommit=True) as conn:
+        # 角色本身不删：同库上可能还有别的用例并行引用它；角色零授权时行为等价于不存在。
+        if current["schema"] != baseline["schema"]:
+            conn.execute("REVOKE ALL ON SCHEMA public FROM dfc_monitor")
+            for priv in sorted(baseline["schema"]):
+                conn.execute(f"GRANT {priv} ON SCHEMA public TO dfc_monitor")
+        for obj in sorted(set(current["tables"]) | set(baseline["tables"])):
+            want = baseline["tables"].get(obj, frozenset())
+            if current["tables"].get(obj, frozenset()) == want:
+                continue
+            conn.execute(f"REVOKE ALL ON TABLE {obj} FROM dfc_monitor")
+            for priv in sorted(want):
+                conn.execute(f"GRANT {priv} ON TABLE {obj} TO dfc_monitor")
+        for obj in sorted(set(current["functions"]) | set(baseline["functions"])):
+            want = baseline["functions"].get(obj, frozenset())
+            if current["functions"].get(obj, frozenset()) == want:
+                continue
+            conn.execute(f"REVOKE ALL ON FUNCTION {obj} FROM dfc_monitor")
+            for priv in sorted(want):
+                conn.execute(f"GRANT {priv} ON FUNCTION {obj} TO dfc_monitor")
+        if current["public_execute"] != baseline["public_execute"]:
+            if baseline["public_execute"]:
+                conn.execute(f"GRANT ALL ON FUNCTION {ALERT_WRITE_SIG} TO PUBLIC")
+            else:
+                conn.execute(f"REVOKE ALL ON FUNCTION {ALERT_WRITE_SIG} FROM PUBLIC")
+
+
+@pytest.fixture
+def monitor_role(migrated_dsn: str) -> Iterator[str]:
+    """确保 `dfc_monitor` 存在且收敛到「无 dfc_alert 表权限、仅函数 EXECUTE」。
+
+    收尾（finally）按基线还原全局 ACL 并断言还原后的快照与基线逐项相等——审计 T11
+    要求的不只是「还原」，还要证明确实回到了基线。
+    """
+
+    baseline = _snapshot_monitor_acl(migrated_dsn)
     with psycopg.connect(migrated_dsn, autocommit=True) as conn:
         conn.execute(
             "DO $$ BEGIN"
@@ -54,7 +160,11 @@ def monitor_role(migrated_dsn: str) -> str:
         # 测试库上 `migrated_dsn` 只在 manifest 变化时才重建对象，数据会跨用例残留；
         # 与 conftest 的 `_truncate_all` 同一口径，先清空告警表再断言「唯一段」。
         conn.execute("TRUNCATE public.dfc_alert CASCADE")
-    return migrated_dsn
+    try:
+        yield migrated_dsn
+    finally:
+        _restore_monitor_acl(migrated_dsn, baseline)
+        assert _snapshot_monitor_acl(migrated_dsn) == baseline, "收尾未把全局 ACL 还原到基线"
 
 
 def _platform_rows(dsn: str) -> list[tuple]:

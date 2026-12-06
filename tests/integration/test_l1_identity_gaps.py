@@ -2,8 +2,9 @@
 
 对应 `docs/design/接口契约.md` §9.7 / §9.9：
 
-1. 登录限速必须按 5 分钟滑窗 + 两个维度统计（:1271）：同账号 5 次、同 IP 20 次；
-   窗口之外的旧失败不能再把人挡在外面。
+1. 登录限速必须按 5 分钟滑窗 + 两个维度统计（:1271）：同账号 5 次、同 IP 20 次，
+   且锁定**持续 15 分钟**——连击滑出那 5 分钟计数窗后仍要拦（审计 S02）；
+   超出 15 分钟锁定窗口的旧失败则不能再把人挡在外面。
 2. 角色颜色走受控枚举（:1287）：非预设值 400，且文案里不许出现错误码/字段名。
 3. 内置角色只锁 `key`/`name`（:1283/:1287）：描述、备注、颜色可改。
 4. `GET /permissions` 的 `roles` 按 `key` 字典升序（:1335）。
@@ -118,13 +119,22 @@ def _ago(minutes: int) -> datetime:
 async def _rate_limit_account(api: support.Api, db: Database) -> None:
     await api.ready_token()  # 先把超管跑一遍，确认用例本身能登录
 
-    # 窗口外的旧失败（6 分钟前）不参与计数：旧实现只取「自上次成功后最近 limit 条」，
-    # 会把这 5 条算进去、拿第 5 条的时间 +15 分钟当锁定期 → 误锁 429/401。
+    # 锁定窗口（15 分钟）之外的旧失败不参与计数：只取「最近的失败」而不限下界，
+    # 会拿很久以前的失败 +15 分钟当锁定期 → 误锁。
     for _ in range(5):
-        await _attempt(db, account="gap_stale_acct", ip="10.7.7.7", ts=_ago(6))
+        await _attempt(db, account="gap_stale_acct", ip="10.7.7.7", ts=_ago(20))
     stale = await api.login("gap_stale_acct", "wrong-password")
     assert stale.status == 401, stale.raw
     assert stale.err == "auth.bad_credentials", stale.raw
+
+    # 契约 :1401 是「5 分钟内连续 5 次失败 → 锁定 15 分钟」：6 分钟前的这批连击仍在
+    # 锁定期内，不能因为那 5 分钟计数窗滑过就提前解锁（审计 S02）。
+    for _ in range(5):
+        await _attempt(db, account="gap_locked_acct", ip="10.7.7.8", ts=_ago(6))
+    held = await api.login("gap_locked_acct", "wrong-password")
+    assert held.status == 401, held.raw
+    assert held.err == "auth.rate_limited", held.raw
+    assert "15 分钟" in (held.message or ""), held.raw
 
     # 同账号 5 分钟内 5 次失败：前 5 次仍是「账号或口令错误」（不泄露账号是否存在），
     # 第 6 次才被限速拦住。
@@ -150,12 +160,20 @@ def test_login_rate_limit_account_window(api_db: str) -> None:
 async def _rate_limit_ip(api: support.Api, db: Database) -> None:
     await api.ready_token()
 
-    # 同一 IP 6 分钟前的 20 条失败已经出窗：不能因此把任何人挡在门外。
+    # 同一 IP 20 分钟前的 20 条失败已经超出锁定窗口：不能因此把任何人挡在门外。
     for index in range(20):
-        await _attempt(db, account=f"gap_old_ip_{index}", ip="127.0.0.1", ts=_ago(6))
+        await _attempt(db, account=f"gap_old_ip_{index}", ip="127.0.0.1", ts=_ago(20))
     fresh = await api.login("gap_after_window", "wrong-password")
     assert fresh.status == 401, fresh.raw
     assert fresh.err == "auth.bad_credentials", fresh.raw
+
+    # 但 6 分钟前的 20 条连击仍在 15 分钟锁定期内（审计 S02：不能滑出 5 分钟窗就解锁）。
+    await db.execute("DELETE FROM dfc_login_attempt WHERE account LIKE %s", ("gap_%",))
+    for index in range(20):
+        await _attempt(db, account=f"gap_held_ip_{index}", ip="127.0.0.1", ts=_ago(6))
+    held = await api.login("gap_after_burst", "wrong-password")
+    assert held.status == 401, held.raw
+    assert held.err == "auth.rate_limited", held.raw
 
     # 上面为验证窗口造了历史记录，先从零数：同一 IP 5 分钟内 20 个不同账号各失败一次
     # → 第 21 个请求（IP 维度超限）被限速，前 20 次仍是「账号或口令错误」。

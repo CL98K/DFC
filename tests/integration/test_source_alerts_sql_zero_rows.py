@@ -1,27 +1,34 @@
-"""SQL 内存源「零行 / 失败回滚」→ source_alerts → 父情况收口（D-115 集成）。
+"""冻结 SQL 源：运行期拒绝无数据监测计划 + 真实 SQL 零行/失败回滚不伪造告警（集成）。
 
 合同依据（先读的外部口径）：
+- `docs/design/数织云DFC架构设计.md:944`（§5.3.1「源节点无数据预警」）—— 只有持续读取
+  且适配器具备**可信空轮询**观测能力的源可启用；监测资格按**执行冻结**的源类型 / 读取
+  模式 / idle capability 判定，不回查当前数据源类型；运行期必须再核冻结资格，材料缺失、
+  矛盾或历史非法启用须**明确拒绝该计划并保留安全原因**，不猜 Kafka、不用当前类型修复
+  旧快照，也不制造「永久 unknown」的合法监测计划；合法冻结的 SQL/有限批源不产生监测计划。
+- `docs/design/测试与验收.md:341`（W-SOURCE-IDLE-GATE）—— 合法冻结 SQL/finite 零监测
+  计划；非法或缺失冻结资格明确拒绝并留原因。
 - `docs/design/接口契约.md:2000` / `:2024` —— `source.no_data` 的唯一 active 键是
-  ``(execution_id, resource_id, type='source.no_data')``，`step_id` 只进 detail；
-  收口只认「有新记录到达」（`data_resumed`）与「监测结束」（`monitoring_ended`）。
-- `docs/design/可观测性.md:210` —— 告警必须来自真实观测；PG 不可用不得假报。
-- `docs/design/未决项.md:57` —— 成功空读要成为「空」的证据，前提是全部分片已分配、
-  健康、事实新鲜、未暂停、未背压；缺观测一律 unknown。
+  ``(execution_id, resource_id, type='source.no_data')``，收口只认「有新记录到达」
+  （`data_resumed`）与「监测结束」（`monitoring_ended`）。
 
-本文件验证「**零观测不平行**」：
+本文件验证「零观测不平行」在**按冻结资格**口径下的形态：
 
-1. 真实 SQL 源（本库内的内存表）读到 0 行时，connector 只产出 EOF 块、总
-   ``row_count == 0``，并且**不产生** ``read_facts``（SQL 是批式源，没有逐分区轮询
-   事实）；执行账本照实记 ``rows=0``，但 ``observe_steps`` 只能得到 unknown ——
-   一条 ``source.no_data`` 都不许落库。
-2. 执行失败回滚：陈旧 epoch 的进度事件在事务里先插 IPC 收据、再更新 step 计数时
-   撞上 ``StaleEpoch``，整个事务回滚 —— 该 event_seq 的收据不存在、``dfc_exec_step.rev``
-   不变；回滚掉的零观测不参与后续判定，也不会把父 source 情况收口。
-3. 正例去重：同一 source 两次「不同 event_seq 的 0 行」只维护一条 active 告警，
-   id 与 revision 都不新增（按 source 去重，不是按 step/事件）。
+1. 冻结快照里的源是 `postgresql`（真实 SQL 批式 connector，从不产生 `read_facts`）且
+   历史配置启用了 `no_data_alert` —— 运行期计划集**为空**，拒绝原因
+   ``frozen_illegal_enable`` 落在 ``NoDataPlanSet.notes`` 并写
+   ``dfc.services.exec.no_data`` 的 WARNING 审计日志：既不是静默跳过，也不是制造一条
+   「永久 unknown」的合法监测计划。
+   - 即便手工喂一条「全部分片已分配、健康、未暂停、未背压、事实新鲜」的可信空轮询观测，
+     ``tick`` 也不得落任何 ``source.no_data`` 行 —— 资格看冻结，不看观测有多完美。
+2. 真实 SQL 源零行：connector 只产 EOF、``row_count == 0``、且**不产生** ``read_facts``；
+   执行账本照实记 ``rows=0``。
+3. 执行失败回滚：陈旧 epoch 的进度事件在事务里先插 IPC 收据、再更新 step 计数时撞上
+   ``StaleEpoch``，整个事务回滚 —— 该 event_seq 的收据不存在、``dfc_exec_step.rev`` 不变。
 
-另外断言：单分片读取失败（``records=None``）是 unknown，已开的 active 告警不被
-「子信号错误」收口；只有真实来数（``records>0``）才收口为 ``data_resumed``。
+Kafka 冻结源的告警生命周期（宽限 → active → 按 source 去重 → unknown 不收口 → 来数收口）
+在 ``tests/integration/test_source_alerts_frozen_gate.py``：同口径下只有可信连续源可监测，
+SQL 源拿不到计划，所以生命周期覆盖搬到了那份用例里。
 
 降级说明（为什么不走端到端 HTTP / 真调度）：
 
@@ -31,15 +38,15 @@
   ``/api/v1/alerts``。本用例仍用 ``support.running_api`` 起真实 app 并断言
   ``/readyz`` 200（同一库、同一密钥环），告警状态直接断言服务层写入的真实
   ``dfc_alert`` 行。
-- SQL 批式 connector 从不设置 ``read_facts``（``BaseConnector.read_facts`` 默认
-  None，只有 kafka connector 赋值），所以「SQL 源零行」在生产里只能表现为
-  ``rows=0`` + 无事实 = unknown；本用例因此分三段都用生产代码：
-  (a) 真实 ``PostgresConnector.read_chunks`` 读空表，证明零行且无事实；
-  (b) 真实 ``WorkerSupervisor._persist_event`` 把进度/事实落库（含真实事务回滚）；
-  (c) 真实 ``SourceNoDataMonitor.load/observe/tick`` 从库里读出来判定并写告警。
+- 三段都用生产代码：(a) 真实 ``PostgresConnector.read_chunks`` 读空表，证明零行且无事实；
+  (b) 真实 ``WorkerSupervisor._persist_event`` 把进度落库（含真实事务回滚）；
+  (c) 真实 ``no_data.load_plan_set`` / ``SourceNoDataMonitor.load/tick`` 走冻结资格门禁
+  并做判定。
 """
 
 from __future__ import annotations
+
+import logging
 
 import psycopg
 from psycopg.conninfo import conninfo_to_dict
@@ -50,7 +57,9 @@ from dfc.runtime.connectors.base import ConnError, ReadSpec
 from dfc.runtime.connectors.sql import PostgresConnector
 from dfc.runtime.step.plan import StepPlan
 from dfc.runtime.worker.supervisor import StaleEpoch, WorkerSupervisor
+from dfc.services.exec import no_data as no_data_adapter
 from dfc.services.exec.source_alerts import SourceNoDataMonitor
+from dfc.services.flow import nodata as nodata_service
 from dfc.store.pg import Database
 
 EXECUTION_ID = "exe_sqlq"
@@ -74,7 +83,8 @@ SNAPSHOT = {
             "role": "extract",
             "resource_id": RESOURCE_ID,
             "step_ids": ["s1", "s1b"],
-            # 真实 SQL 批式源（`dfc/runtime/connectors/sql.py`）。
+            # 真实 SQL 批式源（`dfc/runtime/connectors/sql.py`）：读到头即结束，
+            # 没有可信空轮询能力 —— 冻结下来的类型就是 `postgresql`。
             "datasource_type": "postgresql",
             "read": {
                 "ds_id": "ds_sqlq",
@@ -241,6 +251,7 @@ def _event(seq: int, *, read_facts: list[dict] | None = None) -> dict:
 
 
 def _fact(*, records: int | None = 0, poll_ok: bool = True, observed_at: float) -> dict:
+    """一条真实的逐分区读取事实（kafka connector 上报的形状）。"""
     return {
         "partition": "0",
         "assigned": True,
@@ -252,15 +263,30 @@ def _fact(*, records: int | None = 0, poll_ok: bool = True, observed_at: float) 
     }
 
 
+def _empty_poll_observation():
+    """一条「完美」的可信空轮询观测：分片已分配、健康、无积压、未暂停、事实新鲜。"""
+    shard = nodata_service.ShardObservation(partition_id="0", records=0)
+    return nodata_service.SourceObservation(shards=(shard,), observed_at=T0 + 1_000)
+
+
 # ---------------------------------------------------------------------------
 # 用例
 # ---------------------------------------------------------------------------
 
 
-def test_sql_zero_rows_and_rollback_never_fabricate_alert(api_db: str) -> None:
-    """零行/失败回滚 → unknown；父 source 只被「真实来数」收口。"""
+def test_frozen_sql_source_is_refused_and_never_monitored(api_db: str, caplog) -> None:
+    """冻结 SQL + 历史启用 → 明确拒绝（带原因、留审计日志），零计划零告警。"""
+    # 0) 纯函数层：冻结资格门禁本身就必须拒绝，而不是「按计划形状」放行。
+    refused = nodata_service.frozen_plan_set(SNAPSHOT)
+    assert refused.plans == (), "冻结 SQL 源不得产生无数据监测计划"
+    assert [note.reason for note in refused.refusals] == [
+        nodata_service.REJECT_ILLEGAL_ENABLE
+    ], refused.notes
+
     _read_empty_sql_source(api_db)
     _seed(api_db)
+
+    caplog.set_level(logging.WARNING, logger=no_data_adapter.__name__)
 
     async def _main() -> None:
         async with support.running_api(api_db) as api:
@@ -270,10 +296,42 @@ def test_sql_zero_rows_and_rollback_never_fabricate_alert(api_db: str) -> None:
 
             async with Database(api_db) as db:
                 supervisor = WorkerSupervisor(db, api_db, backend_seconds=5.0)
+
+                # 1) 运行期走真实发布快照：拒绝原因必须可读，不能静默变成永久 unknown。
+                plan_set = await no_data_adapter.load_plan_set(db, EXECUTION_ID)
+                assert plan_set.plans == (), "合法冻结的 SQL/有限批源不产生监测计划"
+                assert len(plan_set.refusals) == 1, plan_set.notes
+                note = plan_set.refusals[0]
+                assert note.reason == nodata_service.REJECT_ILLEGAL_ENABLE
+                assert note.refused is True
+                assert note.resource_id == RESOURCE_ID
+                assert note.step_id == "s1"
+                assert note.datasource_type == "postgresql", "原因里要留冻结的类型，便于审计"
+                assert "postgresql" in note.detail
+                assert "连续" in note.detail or "continuous" in note.detail
+                assert await no_data_adapter.load_plans(db, EXECUTION_ID) == []
+
                 monitor = await SourceNoDataMonitor.load(
                     db, EXECUTION_ID, workspace_id=WORKSPACE_ID, trace_id=f"trace-{EXECUTION_ID}"
                 )
-                assert monitor.enabled, "快照里的 no_data_alert 必须被冻进执行计划"
+                assert monitor.enabled is False
+                assert monitor.plans == []
+                assert [note.reason for note in monitor.refusals] == [
+                    nodata_service.REJECT_ILLEGAL_ENABLE
+                ]
+
+                # 2) 审计落点：拒绝必须留 WARNING 日志（执行 id / 资源 / 原因 / 冻结类型）。
+                refusals_logged = [
+                    record.getMessage()
+                    for record in caplog.records
+                    if record.levelno == logging.WARNING
+                    and nodata_service.REJECT_ILLEGAL_ENABLE in record.getMessage()
+                ]
+                assert refusals_logged, "被拒绝的监测计划必须落审计日志"
+                line = refusals_logged[-1]
+                assert EXECUTION_ID in line
+                assert RESOURCE_ID in line
+                assert "postgresql" in line
 
                 async def _persist(step_id: str, seq: int, *, facts=None, epoch: int = 0):
                     await supervisor._persist_event(
@@ -282,57 +340,23 @@ def test_sql_zero_rows_and_rollback_never_fabricate_alert(api_db: str) -> None:
                         counters={"blocks_in": 0, "blocks_out": 0, "rows": 0},
                     )
 
-                # (1) 真实 SQL 零行：账本记 rows=0，但没有读取事实 → 不许告警。
+                # 3) 真实 SQL 零行：账本记 rows=0，但没有读取事实。
                 for step_id in ("s1", "s1b"):
                     await _persist(step_id, 1, facts=None)
                 counters = await _step_counters(db, "s1")
                 assert int(counters["rows"]) == 0, "SQL 零行必须如实记在 step 账本里"
                 assert counters["rev"] == 1
 
-                await monitor.tick(db, now=T0 + 80)
+                # 4) 观测再完美也不许造告警：零计划 → 零事实，永久 unknown 也不许有。
+                events = await monitor.tick(db, {RESOURCE_ID: _empty_poll_observation()}, now=T0 + 1_000)
+                assert events == [], events
                 assert await _alerts(db, EXECUTION_ID) == [], (
-                    "零观测（无读取事实）不得凭空造出 source.no_data 告警"
+                    "冻结 SQL 源不得因「成功空读」造出 source.no_data 告警"
                 )
 
-                # (2) 同一 source 的「成功空读」两次（不同 event_seq）→ 只一条 active，按 source 去重。
-                await _persist(
-                    "s1", 2, facts=[_fact(records=0, observed_at=T0 + 80)]
-                )
-                await _persist(
-                    "s1b", 2, facts=[_fact(records=0, observed_at=T0 + 80)]
-                )
-                await monitor.tick(db, now=T0 + 90)
-                assert await _alerts(db, EXECUTION_ID) == [], (
-                    f"启动宽限内不得告警（grace={GRACE_SEC}s）"
-                )
-                await monitor.tick(db, now=T0 + 160)
-                opened = await _alerts(db, EXECUTION_ID)
-                assert len(opened) == 1, opened
-                alert_id = opened[0]["id"]
-                revision = int(opened[0]["revision"])
-                assert opened[0]["condition_state"] == "active"
-                assert opened[0]["level"] == "critical"
-                assert opened[0]["resolution_reason"] is None
-                evidence = opened[0]["evidence_json"]
-                assert evidence["resource_id"] == RESOURCE_ID
-                assert evidence["execution_id"] == EXECUTION_ID
-
-                await _persist(
-                    "s1", 3, facts=[_fact(records=0, observed_at=T0 + 161)]
-                )
-                await _persist(
-                    "s1b", 3, facts=[_fact(records=0, observed_at=T0 + 161)]
-                )
-                await monitor.tick(db, now=T0 + 170)
-                again = await _alerts(db, EXECUTION_ID)
-                assert len(again) == 1, "同一 source 的重复 0 行不得新增告警行"
-                assert again[0]["id"] == alert_id
-                assert int(again[0]["revision"]) == revision, (
-                    "仍在空读、告警已开：不得再写一次（revision 不变）"
-                )
-
-                # (3) 失败回滚：陈旧 epoch 的事件整事务回滚，零观测不得与已提交观测平行。
-                with_facts = [_fact(records=0, observed_at=T0 + 170)]
+                # 5) 失败回滚：陈旧 epoch 的事件整事务回滚，零观测不得与已提交观测平行。
+                await _persist("s1", 2, facts=None)
+                with_facts = [_fact(records=0, observed_at=T0 + 1_000)]
                 stale_plan = StepPlan(execution_id=EXECUTION_ID, step_id="s1", epoch=7)
                 try:
                     await supervisor._persist_event(
@@ -349,42 +373,15 @@ def test_sql_zero_rows_and_rollback_never_fabricate_alert(api_db: str) -> None:
                     "回滚后该 event_seq 的 IPC 收据不得残留"
                 )
                 counters = await _step_counters(db, "s1")
-                assert int(counters["rev"]) == 3, "回滚后 step 计数与 rev 不得前进"
+                assert int(counters["rev"]) == 2, "回滚后 step 计数与 rev 不得前进"
                 assert int(counters["rows"]) == 0, "回滚不得改出非零行数"
 
-                await monitor.tick(db, now=T0 + 175)
-                after_rollback = await _alerts(db, EXECUTION_ID)
-                assert len(after_rollback) == 1 and after_rollback[0]["id"] == alert_id, (
-                    "回滚掉的零观测既不许开新告警，也不许把已有告警收口"
-                )
-
-                # (4) 子信号失败 → unknown，父情况不被错误收口。
-                await _persist(
-                    "s1",
-                    10,
-                    facts=[_fact(records=None, poll_ok=False, observed_at=T0 + 180)],
-                )
-                await monitor.tick(db, now=T0 + 185)
-                failed = await _alerts(db, EXECUTION_ID)
-                assert len(failed) == 1 and failed[0]["id"] == alert_id
-                assert failed[0]["condition_state"] == "active"
-                assert failed[0]["resolved_at"] is None
-                assert failed[0]["resolution_reason"] is None
-
-                # (5) 真实来数才收口：data_resumed，且是同一行。
-                await _persist(
-                    "s1", 11, facts=[_fact(records=5, observed_at=T0 + 190)]
-                )
-                await monitor.tick(db, now=T0 + 191)
-                resumed = await _alerts(db, EXECUTION_ID)
-                assert len(resumed) == 1 and resumed[0]["id"] == alert_id
-                assert resumed[0]["condition_state"] == "resolved"
-                assert resumed[0]["resolution_reason"] == "data_resumed"
-                assert resumed[0]["resolved_at"] is not None
-
-                # 库内 event_seq 单调：回滚点不留下「平行」的观测。
                 seqs = await _committed_seqs(db, "s1")
-                assert seqs == [1, 2, 3, 10, 11], seqs
+                assert seqs == [1, 2], seqs
                 assert seqs == sorted(seqs)
+
+                # 6) 监测器仍不因「库里出现了观测」而复活。
+                assert await monitor.tick(db, now=T0 + 2_000) == []
+                assert await _alerts(db, EXECUTION_ID) == []
 
     support.run(_main)

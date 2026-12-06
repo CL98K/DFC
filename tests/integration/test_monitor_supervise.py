@@ -150,10 +150,15 @@ class _Launcher:
         self.monkeypatch.setenv("DFC_SHIM_SEQ", seq)
         self.monkeypatch.setenv("DFC_SHIM_HOLD", ",".join(hold))
         self.monkeypatch.setenv("DFC_SHIM_STATE", str(self.tmp_path / "runs.txt"))
+        role_dir = self.tmp_path / "roles"
+        role_dir.mkdir(exist_ok=True)
+        for role in roles:
+            (role_dir / f"dfc-{role}.env").write_text("DFC_ENV=test\nDFC_DB_DSN=dbname=shim_test\n", encoding="utf-8")
         return monitor.Supervisor(
             node_id="node-supervise-test",
             roles=roles,
             python=self.launcher,
+            role_env_dir=str(role_dir),
             clock=clock,
             max_failures=max_failures,
             stable_seconds=stable_seconds,

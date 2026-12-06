@@ -69,7 +69,7 @@ def collect(*, interval: float = 10.0) -> list[dict[str, Any]] | None:
     if not bus_factory.bus_configured():
         return None
     kind = bus_factory.bus_kind()
-    window_end, window_start = _window(interval)
+    window_start, window_end = _window(interval)
     try:
         if kind == "nats":
             return _nats_observations(window_start, window_end)
@@ -86,17 +86,20 @@ class BusSampleError(RuntimeError):
 
 
 def _window(interval: float) -> tuple[str, str]:
-    """把「最近一个 interval」对齐成整桶，保证 `window_end > window_start`。
+    """把「最近一个 interval」对齐成整桶，按 `(window_start, window_end)` 返回。
 
     服务端按 `(execution_id, leg, resolution, sample_time)` 归并，桶不齐会让同一
     秒里出现重叠窗口，因此这里主动向下取整到 interval 的整数倍。
+
+    顺序固定为「起点在前、终点在后」：`bus_ingest.normalize_broker_observations`
+    要求 `window_start < window_end`，返回反了会让整批样本被判为不合法。
     """
     now = timeutil.utcnow()
     span = max(1.0, float(interval))
     epoch = now.timestamp()
     end = now - timedelta(seconds=(epoch % span))
     start = end - timedelta(seconds=span)
-    return timeutil.fmt(end), timeutil.fmt(start)
+    return timeutil.fmt(start), timeutil.fmt(end)
 
 
 def _now_text(at: Any) -> str:
@@ -322,7 +325,8 @@ def _offset_of(path: Path) -> int:
 # ---------------------------------------------------------------- nats 后端
 
 
-def _nats_observations(window_end: str, window_start: str) -> list[dict[str, Any]]:
+def _nats_observations(window_start: str, window_end: str) -> list[dict[str, Any]]:
+    """形参顺序与 `_local_observations`、与 `_window` 的返回值一致：起点在前。"""
     return asyncio.run(_nats_observations_async(window_start, window_end))
 
 

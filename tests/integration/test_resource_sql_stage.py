@@ -25,7 +25,8 @@ from __future__ import annotations
 
 import json
 import os
-from typing import Any
+import uuid
+from typing import Any, Iterator
 
 import pytest
 import support
@@ -40,6 +41,10 @@ from dfc.store.pg import Database
 
 #: 第二个数据库：同一个 PG 实例、独立库名，用来证明两份来源互不串味。
 SECOND_DB = "dfc_ru_sql1_b"
+
+#: 来源表名带本次运行独占后缀：只 DROP 自己建的表，不在共用测试库里抢固定名（审计 T09）。
+_SUFFIX = f"{os.getpid()}_{uuid.uuid4().hex[:8]}"
+SRC_TABLE = f"src_a_{_SUFFIX}"
 
 
 def _test_db_name() -> str:
@@ -62,7 +67,7 @@ SECOND_ROWS = [
     {"code": 8, "name": "eta"},
 ]
 
-SQL_MAIN = "SELECT code, name FROM src_a ORDER BY code"
+SQL_MAIN = f"SELECT code, name FROM {SRC_TABLE} ORDER BY code"
 
 #: 资源字典的列定义（刷新定版要按它冻结行 schema，§6.3.3）。
 #: 字段名必须等于**来源列名**：connector 交出来的行是按结果集列名做键的，而
@@ -74,7 +79,7 @@ DRAFT_SCHEMA = {
     ],
     "codec_version": 1,
 }
-#: `src_a.code` 是主键，字典的唯一键就取它。
+#: 来源表 `code` 列是主键，字典的唯一键就取它。
 DRAFT_UNIQUE_KEY = ["code"]
 
 
@@ -128,13 +133,30 @@ def _create_source_table(db_name: str, rows: list[dict[str, Any]]) -> None:
     _ensure_database(db_name)
     with psycopg.connect(**_conninfo(db_name)) as conn:
         with conn.cursor() as cursor:
-            cursor.execute("DROP TABLE IF EXISTS src_a")
-            cursor.execute("CREATE TABLE src_a (code INTEGER PRIMARY KEY, name TEXT NOT NULL)")
+            cursor.execute(f"DROP TABLE IF EXISTS {SRC_TABLE}")
+            cursor.execute(
+                f"CREATE TABLE {SRC_TABLE} (code INTEGER PRIMARY KEY, name TEXT NOT NULL)"
+            )
             for row in rows:
                 cursor.execute(
-                    "INSERT INTO src_a (code, name) VALUES (%s, %s)", (row["code"], row["name"])
+                    f"INSERT INTO {SRC_TABLE} (code, name) VALUES (%s, %s)",
+                    (row["code"], row["name"]),
                 )
         conn.commit()
+
+
+@pytest.fixture(scope="module", autouse=True)
+def _drop_source_tables_after_run() -> Iterator[None]:
+    """收尾删掉本次运行独占的来源表（名字带后缀，删掉的只可能是本测试建的）。"""
+    yield
+    import psycopg
+
+    for db_name in {_test_db_name(), SECOND_DB}:
+        try:
+            with psycopg.connect(**_conninfo(db_name), autocommit=True) as conn:
+                conn.execute(f"DROP TABLE IF EXISTS {SRC_TABLE}")
+        except Exception:  # noqa: BLE001 - 收尾尽力而为，不改变用例结论
+            pass
 
 
 async def _seed_datasource(dsn: str, ds_id: str, *, name: str, db_name: str) -> str:
@@ -353,9 +375,9 @@ def test_write_statement_is_rejected_before_any_query_runs(api_db: str) -> None:
         try:
             # 三道闸各撞一次：不以 SELECT/WITH 开头、多语句、含写/管理关键字。
             for bad, hint in (
-                ("DELETE FROM src_a", "只允许单条只读查询（SELECT / WITH）"),
-                ("SELECT 1; DELETE FROM src_a", "只允许单条只读查询"),
-                ("SELECT * FROM src_a FOR UPDATE", "查询里不能包含写操作或管理语句"),
+                (f"DELETE FROM {SRC_TABLE}", "只允许单条只读查询（SELECT / WITH）"),
+                (f"SELECT 1; DELETE FROM {SRC_TABLE}", "只允许单条只读查询"),
+                (f"SELECT * FROM {SRC_TABLE} FOR UPDATE", "查询里不能包含写操作或管理语句"),
             ):
                 with pytest.raises(ApiError) as caught:
                     await sources_service.normalize_source(
@@ -371,7 +393,7 @@ def test_write_statement_is_rejected_before_any_query_runs(api_db: str) -> None:
             await database.close()
 
         # 表还在、行数没变：拒绝发生在执行之前，而不是执行后才报错。
-        rows = await _fetch_all(api_db, "SELECT code FROM src_a ORDER BY code")
+        rows = await _fetch_all(api_db, f"SELECT code FROM {SRC_TABLE} ORDER BY code")
         assert [row["code"] for row in rows] == [1, 2, 3], rows
 
     support.run(scenario)

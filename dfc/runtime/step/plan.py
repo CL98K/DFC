@@ -18,7 +18,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from typing import Any
+from typing import Any, Mapping
 
 from dfc.runtime.connectors.base import (
     DEFAULT_BLOCK_LATENCY_MS,
@@ -231,11 +231,32 @@ class TransformPlan:
         为什么需要这一步：`plan_to_json` 写的是 JSON，而算子层要的是 `Schema` 对象；
         直接把 dict 交给 `compile_chain` 会在 `schema.require()` 上抛 AttributeError
         （附录 C.1：算子链编译必须先有入边类型声明）。
+
+        三种声明都认：`Schema.to_json()` 的裸列表、`{"fields": [...]}`、以及模型
+        发布期的 `{"structure": <dfc-io-tree-v1 table>, "mapping": ...}`（§4.2.1）。
+        表分支的列顺序即结构里的字段顺序；json 分支在计划层没有列概念，交给
+        `mapping` 的逐记录绑定，这里返回空表让算子链按空入边编译。
         """
         raw = self.input_schema
         if isinstance(raw, list):
             return [dict(item) for item in raw if isinstance(item, dict)]
-        if isinstance(raw, dict):
+        if isinstance(raw, Mapping):
+            structure = raw.get("structure")
+            if isinstance(structure, Mapping):
+                if str(structure.get("kind") or "") != "table":
+                    return []
+                declared = structure.get("fields")
+                if isinstance(declared, list):
+                    return [
+                        {
+                            "name": item.get("name"),
+                            "type": item.get("type"),
+                            "nullable": item.get("nullable", True),
+                        }
+                        for item in declared
+                        if isinstance(item, Mapping) and item.get("name")
+                    ]
+                return []
             fields = raw.get("fields")
             if isinstance(fields, list):
                 return [dict(item) for item in fields if isinstance(item, dict)]
@@ -339,6 +360,20 @@ class StepPlan:
     #: 由编排侧（placement）产出，`write_plan` 不根据落盘清单改写它；老计划没有该键时为
     #: None，运行侧据此把「非 extract 却没有冻结上游」当失败封闭，不回退去读源。
     upstream: dict[str, Any] | None = None
+    #: 冻结快照里本步**已声明**的输出边（总线 subject，形状见
+    #: `dfc/runtime/transport/protocol.py:96 subject_for(execution_id, step_id, "out")`）。
+    #: R11：变换产物原来只写 sink + 账本、不上总线，下游只能回退成 PG 直读；这里明确
+    #: 「本步声明要发哪几条边」，运行期**只发这些边、不按下游需要推断补边**（lead m01365）。
+    #: 空 = 旧计划或未声明（装载步骤恒为空），保持既有「落库即已发布」形态。
+    #: 入口校验（放置期）保证「声明了却没冻结边」与「有冻结边却没声明」都直接拒绝。
+    output_edges: list[str] = field(default_factory=list)
+    #: 冻结执行上下文（设计 `数织云DFC架构设计.md:712`，`dfc-eval-context-v1`）：
+    #: `{"version":1,"clock_ms":<UTC epoch ms>,"seed_hex":<CSPRNG 32B 小写十六进制>,"rng_algorithm":"hmac-sha256-counter-v1"}`。
+    #: 由执行受理侧随执行身份原子持久化、经冻结链路下发；运行期**只能原样复用**，
+    #: 不得按墙钟或行内容重新生成（重启/接管/自动重试都要复现同一序列）。
+    #: None = 旧计划或受理侧尚未持久化：只能走非重放默认，并如实标 `fallback`。
+    eval_context: dict[str, Any] | None = None
+
     #: 派发期注入（**不落计划文件**）：本 step 的数据块必须经数据总线传输。
     #: 父进程 provision 成功后才置真；`DFC_BUS` 未显式设置的单机开发/测试保持
     #: False，继续走「落库即已发布」的直连账本老路。

@@ -412,6 +412,29 @@ PUBLISH_FIELDS = [
     {"name": "qty", "business_name": "数量", "type": "int"},
 ]
 
+#: 模型 I/O 合同（契约 :955-995）：`input`/`output` 声明 `{structure, mapping}`。
+#: table 结构的列名同时是 mapping 的来源列名（`bindings[].column`），必须一一对应；
+#: `record_path` 为根 `[]` 表示「一行对应一条记录」。
+IO_TREE_VERSION = "dfc-io-tree-v1"
+
+
+def io_structure(fields) -> dict:
+    """把字段声明包成 `structure`（table 分支，标量列）。"""
+    return {"version": IO_TREE_VERSION, "kind": "table", "fields": [dict(item) for item in fields]}
+
+
+def io_mapping(fields) -> dict:
+    """与 :func:`io_structure` 配套的 `mapping`：第 i 列取记录的第 i 个位置。"""
+    return {
+        "cardinality": "many",
+        "record_path": [],
+        "bindings": [
+            {"column": item["name"], "path": [{"index": index}]}
+            for index, item in enumerate(fields)
+        ],
+    }
+
+
 #: `input` 节点带的一份测试样例。
 PUBLISH_SAMPLES = [
     {"order_id": "A-1", "amount": "12.5", "qty": 2},
@@ -448,7 +471,8 @@ def publish_nodes(prefix="n", *, operator_id=None, operator_spec=None,
             "title": "接入",
             "sub": "订单结构",
             "spec": {
-                "fields": [dict(item) for item in PUBLISH_FIELDS],
+                "structure": io_structure(PUBLISH_FIELDS),
+                "mapping": io_mapping(PUBLISH_FIELDS),
                 "samples": [dict(item) for item in PUBLISH_SAMPLES],
             },
             **_publish_geometry(1),
@@ -466,7 +490,10 @@ def publish_nodes(prefix="n", *, operator_id=None, operator_spec=None,
             "type": "output",
             "title": "写出",
             "sub": "dwd_orders",
-            "spec": {"fields": [dict(item) for item in PUBLISH_FIELDS]},
+            "spec": {
+                "structure": io_structure(PUBLISH_FIELDS),
+                "mapping": io_mapping(PUBLISH_FIELDS),
+            },
             **_publish_geometry(3),
         },
         {

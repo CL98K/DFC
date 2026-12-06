@@ -53,6 +53,16 @@ REVOKE_REASON_LABELS = {
 #: 撤销行保留期：过期后由 `cleanup_expired` 物理删除（审计窗口，不是会话有效期）
 SESSION_REVOKED_RETENTION = timedelta(days=7)
 
+#: 允许持有会话的账号状态（与 `dfc_user.status` 取值一致）
+USER_STATUS_ACTIVE = "active"
+
+
+def _rowcount(result: Any) -> int:
+    """受影响行数：`Database.execute` 返回 int，事务内 `conn.execute` 返回游标。"""
+    if isinstance(result, int):
+        return result
+    return int(getattr(result, "rowcount", 0) or 0)
+
 
 def revoke_reason_label(reason: str | None) -> str | None:
     """撤销原因码的可读文案；空值返回 ``None``（= 从未撤销）。"""
@@ -156,6 +166,10 @@ async def issue(db, account: str, ip: str | None, ua: str | None) -> tuple[str, 
 
     `expires_at` 仍是控制面格式的绝对期限串（登录响应与旧读方用）；库内同时写
     `absolute_expires_at` / `idle_expires_at` 两列 TIMESTAMPTZ，签发时两期相同起点。
+
+    账号状态在**同一条语句**里复核（审计 S01）：`status` 取自插入时的
+    `dfc_user` 行，禁用事务若先提交，这里就插不进任何行；不再依赖调用方
+    早先读到的那份状态，避免「已禁用账号在途登录仍签出会话」。
     """
     token = TOKEN_PREFIX + secrets.token_urlsafe(32)
     token_hash = digest_token(token)
@@ -172,15 +186,13 @@ async def issue(db, account: str, ip: str | None, ua: str | None) -> tuple[str, 
             "      OR (revoked_at IS NOT NULL AND revoked_at <= %s))",
             (account, now, idle_cutoff, now - SESSION_REVOKED_RETENTION),
         )
-        await conn.execute(
+        inserted = await conn.execute(
             "INSERT INTO dfc_session(token_hash, account, user_id, created_at, last_seen_at,"
             " expires_at, ip, ua, absolute_expires_at, idle_expires_at)"
-            " VALUES (%s, %s, (SELECT id FROM dfc_user WHERE account = %s),"
-            "         %s, %s, %s, %s, %s, %s, %s)",
+            " SELECT %s, u.account, u.id, %s, %s, %s, %s, %s, %s, %s"
+            "   FROM dfc_user u WHERE u.account = %s AND u.status = %s",
             (
                 token_hash,
-                account,
-                account,
                 created_at,
                 created_at,
                 absolute_expires_at,
@@ -188,8 +200,13 @@ async def issue(db, account: str, ip: str | None, ua: str | None) -> tuple[str, 
                 (ua or "")[:400],
                 absolute_expires_at,
                 idle_expires_at,
+                account,
+                USER_STATUS_ACTIVE,
             ),
         )
+        if _rowcount(inserted) != 1:
+            # 没有可用的启用账号：禁用/删除已经提交，或账号根本不存在。
+            raise ApiError("auth.account_disabled", "账号已禁用，请联系管理员")
         # 只保留最近 5 个有效会话；被挤掉的标记为 superseded 而不是删行（撤销原因可读）
         await conn.execute(
             "UPDATE dfc_session SET revoked_at = %s, revoke_reason = %s"
@@ -218,6 +235,11 @@ async def resolve(db, token: str) -> dict[str, Any] | None:
         return None
     if row["revoked_at"] is not None:
         # 已撤销（退出、被顶掉、管理员撤销、口令变更）——不重复改写撤销瞬时
+        return None
+    if str(row["status"] or "") != USER_STATUS_ACTIVE:
+        # 账号已禁用/删除，但撤销会话与在途请求竞争（审计 S01）：读到即失效，
+        # 顺手按 `account_disabled` 留痕，供运维排查「禁用后仍有流量」。
+        await revoke(db, token_hash, REVOKE_ACCOUNT_DISABLED)
         return None
     now = timeutil.now()
     # 新列为权威；旧行（0035 之前签发、未回填）回落到 TEXT 列的语义
@@ -344,18 +366,23 @@ async def check_rate_limit(db, account: str, ip: str | None) -> None:
     """超过阈值抛 401 `auth.rate_limited`。
 
     契约 §9.9.2:1271 是**双维度滑窗**：同一账号 5 分钟内失败 5 次、同一 IP 5 分钟内
-    失败 20 次，即锁定 15 分钟。计数口径 =「`LOGIN_WINDOW`（5 分钟）窗口内、且在
-    该维度最近一次成功登录之后」的失败条数：
+    失败 20 次，即锁定 15 分钟。计数口径 =「`LOGIN_LOCK`（15 分钟）内、且在该维度
+    最近一次成功登录之后」的失败条数，再按「这批失败是否落在 `LOGIN_WINDOW`（5 分钟）
+    之内」判定是否构成连击：
 
-    * 窗口保证很久以前的失败不会永久累积；
-    * `id > 最近一次成功` 让成功登录后重新起算（旧实现的口径，保留以免刚登录成功的
-      账号被历史失败连坐）。
+    * 取 15 分钟而不是 5 分钟，是为了让锁定期真的能持续 15 分钟（审计 S02：
+      旧实现只取 5 分钟，那批失败滑出窗口后立刻再数不满阈值，锁定被提前解除）；
+    * 触发阈值要求这 `limit` 条失败横跨的时间不超过 5 分钟 —— 契约说的是「5 分钟内
+      连续 N 次失败」，分散在 15 分钟里的 N 次失败不构成连击；
+    * `id > 最近一次成功` 让成功登录后重新起算（旧口径，保留以免刚登录成功的账号
+      被历史失败连坐）。
 
-    锁定时长从「触发阈值的那次失败」起算 15 分钟（`rows[limit - 1]` 是窗口内最近
-    `limit` 条里最早的一条），因此锁定期内继续失败不会把锁定时间无限后推。
+    锁定期从「窗口内最近一次失败」起算 15 分钟：比按触发那条起算更严（不会因为
+    继续失败把锁无限后推，因为每次只取 15 分钟内的失败），也保证锁定至少持续到
+    「最后一次失败 + 15 分钟」。
     """
     now = timeutil.now()
-    since = now - timeutil.LOGIN_WINDOW
+    since = now - timeutil.LOGIN_LOCK
     checks = [("account", account, timeutil.LOGIN_MAX_PER_ACCOUNT)]
     if ip:
         checks.append(("ip", ip, timeutil.LOGIN_MAX_PER_IP))
@@ -364,8 +391,11 @@ async def check_rate_limit(db, account: str, ip: str | None) -> None:
             rows = await _recent_failures(conn, column, value, limit, since=since)
             if len(rows) < limit:
                 continue
-            trigger = timeutil.parse(rows[limit - 1]["ts"])
-            if now < trigger + timeutil.LOGIN_LOCK:
+            stamps = [timeutil.parse(row["ts"]) for row in rows[:limit]]
+            newest = max(stamps)
+            if newest - min(stamps) > timeutil.LOGIN_WINDOW:
+                continue  # 失败分散在 15 分钟里，没有形成 5 分钟内的连击
+            if now < newest + timeutil.LOGIN_LOCK:
                 raise ApiError("auth.rate_limited", "登录失败次数过多，请 15 分钟后再试")
 
 
