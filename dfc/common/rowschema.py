@@ -262,6 +262,38 @@ def _count_fields(fields: Iterable[Mapping[str, Any]]) -> int:
     return total
 
 
+def _check_field_uniqueness(fields: Sequence[Mapping[str, Any]]) -> None:
+    """唯一性：`field_id` 全局唯一；`name` 在同一个 object 作用域内唯一。
+
+    审计 C01：只在顶层查重时，嵌套 `object` 里两个同名成员会在解码时按 name 建
+    dict 互相覆盖（`_decode_value`），行值静默丢列。
+    """
+
+    ids: set[str] = set()
+    stack: list[Sequence[Mapping[str, Any]]] = [fields]
+    while stack:
+        scope = stack.pop()
+        seen: set[str] = set()
+        for item in scope:
+            field_id = str(item["field_id"])
+            if field_id in ids:
+                raise _fail("rowschema.schema_invalid", "字段 field_id 必须唯一")
+            ids.add(field_id)
+            name = str(item["name"])
+            if name in seen:
+                raise _fail(
+                    "rowschema.schema_invalid", f"同一对象内的字段 name 必须唯一（重复 {name}）"
+                )
+            seen.add(name)
+            kind = item["type"]["kind"]
+            if kind == "object":
+                stack.append(item["type"]["fields"])
+            elif kind == "list":
+                element = item["type"]["element"]["type"]
+                if element["kind"] == "object":
+                    stack.append(element["fields"])
+
+
 # --------------------------------------------------------------------------- #
 # 行 schema：S 的构造 + JCS 摘要
 # --------------------------------------------------------------------------- #
@@ -284,12 +316,7 @@ class RowSchema:
             raise _fail("rowschema.schema_invalid", "行 schema 至少要有一个字段")
         if _count_fields(fields) > MAX_FIELD_COUNT:
             raise _fail("rowschema.schema_invalid", f"字段总数超过 {MAX_FIELD_COUNT}")
-        ids = [item["field_id"] for item in fields]
-        names = [item["name"] for item in fields]
-        if len(set(ids)) != len(ids):
-            raise _fail("rowschema.schema_invalid", "字段 field_id 必须唯一")
-        if len(set(names)) != len(names):
-            raise _fail("rowschema.schema_invalid", "字段 name 必须唯一")
+        _check_field_uniqueness(fields)
         key = tuple(str(item) for item in (self.unique_key or ()))
         if len(set(key)) != len(key):
             raise _fail("rowschema.schema_invalid", "unique_key 不能重复")

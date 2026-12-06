@@ -40,12 +40,14 @@ from dfc.runtime.connectors.base import (
     payload_sha256,
 )
 from dfc.runtime.operators import OperatorChain, compile_chain
+from dfc.runtime.operators.expr import EvalExecution
 from dfc.runtime.operators.builtin import OperatorError
 from dfc.runtime.step import store
 from dfc.runtime.step.connectors import build_connector
 from dfc.runtime.step.resource_input import StepInputs, open_step_inputs
 from dfc.runtime.step.plan import ChunkLimits, SourcePlan, StepPlan, load_limits
 from dfc.runtime.transport.protocol import (
+    OUTPUT_EDGE,
     Bus,
     TransportError,
     decode_headers,
@@ -69,10 +71,11 @@ MAX_RETRIES = len(RETRY_BACKOFF_SECONDS)
 #: （D-229 sink 超时，task-143）。60 秒远大于正常单批写入，又远小于失联判定量级。
 SINK_WRITE_TIMEOUT_SECONDS = 60.0
 
-#: 步骤输出边的名字。设计冻结的是 subject **形状**（`dfc.exec.<exec>.<step>.<edge>`，
-#: `接口契约.md:1279`），而 `StepPlan` 里没有 edge_id、一条 step 只有一个输出边，
-#: 所以边名固定成 `out`：`dfc.exec.<exec>.<step>.out`。下游按「上游 step 的 out 边」订阅。
-OUTPUT_EDGE = "out"
+#: R18：目标标识里绝不能出现的键（凭据只走 `SinkPlan.secret`，不进收据/幂等键）。
+_SECRET_KEYS = frozenset({"secret", "password", "passwd", "token", "access_key"})
+
+#: 步骤输出边的名字：定义在 `dfc/runtime/transport/protocol.py`（放置期与运行期必须
+#: 拼出同一个名字，见该处注释）。这里保留同名模块属性，`runner.OUTPUT_EDGE` 照旧可用。
 
 #: 块消息头（值由 `transport.encode_headers` 做 JSON 编码）。消费侧只信这些头：
 #: 载荷可以重解码，业务键（执行/步/分区/块号）解错就是另一条边了。
@@ -370,12 +373,21 @@ class _BusInputs:
         execution_id: str,
         upstream_step_id: str,
         step_id: str,
+        row_schema: Any = None,
     ) -> None:
         self.bus = bus
         self.execution_id = execution_id
         self.upstream_step_id = upstream_step_id
         self.step_id = step_id
-        self.subject = subject_for(execution_id, upstream_step_id, OUTPUT_EDGE)
+        # 载荷解码必须用**冻结**的行 schema（§6.3.3）：总线只送字节，列序/类型全在
+        # 计划里冻结。缺了它 `_decode` 会在 `decode_payload` 前就 AttributeError，
+        # 或者退化成按样本猜列（附录 D.3 明令禁止）。
+        self.row_schema = row_schema
+        # 没有上游入边时不拼 subject：`subject_for` 会拒绝空段，而纯 sink step 本来就
+        # 没有可消费的边（`empty()` 立刻 EOF），不该为了拼个名字先抛 bad_subject。
+        self.subject = (
+            subject_for(execution_id, upstream_step_id, OUTPUT_EDGE) if upstream_step_id else ""
+        )
         self.group = durable_name(step_id, OUTPUT_EDGE)
         self.consumed = 0
         self.last_seq = 0
@@ -491,6 +503,7 @@ class StepRunner:
         on_progress: Callable[[dict[str, Any]], None] | None = None,
         bus: Bus | None = None,
         require_bus: bool = False,
+        lookup_resolver: Callable[..., Any] | None = None,
     ) -> None:
         self.db = db
         self.plan = plan
@@ -501,8 +514,15 @@ class StepRunner:
         #: 的 fail-closed 开关：没拿到总线时拒绝以「落库即已发布」的方式跑下去。
         self.bus = bus
         self.require_bus = bool(require_bus)
+        #: R19：注入给 `lookup` 算子的维表解析器（`(base, table, key) -> [row]`）。
+        #: 算子不做 IO（C.2.4.3），所以解析器只能由上层给；没给而 step 里又有 lookup
+        #: 时，`_compile_chain` 开跑前就明确失败——不能把「没解析器」当「维表为空」。
+        self.lookup_resolver = lookup_resolver
         #: 本 step 输出边的总线序号（发布腿 checkpoint），供收尾日志/诊断使用。
         self.published_seq: int = 0
+        #: 最近一次源侧「连续确认前缀」（`store.source_publish_checkpoint` 的返回值）。
+        #: 只有前缀连续才算进度，所以它不能由 `published_seq` 推出来（R13）。
+        self.publish_checkpoint: dict[str, Any] = {}
         self._limits = limits
         self.retry_backoff = tuple(retry_backoff)
         self._sleep = sleep
@@ -526,6 +546,11 @@ class StepRunner:
         self.inputs: StepInputs | None = None
         #: 写 sink 超时后就放弃这个 sink 线程：它可能还卡在写里，close 会跟着挂住。
         self._sink_abandoned = False
+        #: R18：已判「提交结果未知」的块（`partition_id`, `chunk_id`）。写目标超时后目标端可能
+        #: 已经提交了这批行，账本只能显式停在 BLOCKED_UNKNOWN（设计 A.1.5.4 / §6.3.5）；
+        #: 此后的同一块**不得**再提交、也**不得**记 SUCCEEDED——换 key 重写等于把一次副作用
+        #: 做成两次（审计 R18：`runner.py:1045-1085` 超时弃线程但线程仍可能完成）。
+        self._unknown_effects: set[tuple[str, str]] = set()
         #: A05：transform/load 的输入是本次执行的**上游冻结块**（`数据源块切分设计.md:19`），
         #: 由 `_open_frozen_inputs` 打开；提取阶段（有 `plan.source`）为 None。
         self._frozen: _FrozenInputs | _BusInputs | None = None
@@ -646,8 +671,13 @@ class StepRunner:
                         idempotency_key=self._effect_key(out),
                         attempt=self.plan.attempt,
                         epoch=self.plan.epoch,
-                        target_receipt={"rows": out.row_count, "bytes": out.bytes, "cost_ms": cost},
+                        # R18：收据必须指认「写到哪个目标」，否则事后无法证明这行效果发往
+                        # 何处、也无法按目标对账（审计 `runner.py:651-663`）。
+                        target_receipt=self._sink_effect_receipt(out, cost),
                     )
+                # R11：sink 落定之后才发布——总线上的块必须先在账本里有效果收据。
+                if outputs and self.plan.transform is not None:
+                    await self._publish_output_blocks(outputs)
                 last_offset = dict(chunk.record_range or {})
                 # 进度以「已消费的输入块」为粒度上报：0 输出块（变换后 0 行）也必须报一次，
                 # 所以这里只能用输入块 id，不能用循环变量 out（输出为空时 out 未绑定，
@@ -660,6 +690,10 @@ class StepRunner:
                     bytes_out=bytes_out,
                     read_facts=self._current_read_facts(),
                 )
+            # R11：输入全部消费完，先在本步已声明输出边上收官（EOF），再记「取块结束」。
+            # 少这一条下游永远等不到边界；顺序也不能反——日志说结束之前，边必须是完整的。
+            if self.plan.transform is not None:
+                await self._publish_output_eof()
             await store.record_log(
                 self.db,
                 execution_id=self.plan.execution_id,
@@ -756,6 +790,18 @@ class StepRunner:
     # -- 打开连接 ------------------------------------------------------------ #
     async def _open_source(self, limits: ChunkLimits) -> tuple[_SyncWorker, Any, Any]:
         plan: SourcePlan = self.plan.source  # type: ignore[assignment]
+        spec = plan.build_read_spec(limits)
+        if getattr(spec, "row_schema", None) is None:
+            # R09：源块的行 schema 只能来自发布快照冻结的 `read_spec.row_schema`
+            # （§6.3.3；`dfc/services/exec/chunks.py` 的 `_source_row_schema` 把它当唯一
+            # 权威）。放置期不按样本推断，运行期也不拿下游变换的入边声明顶替——那样读
+            # 出来的块在账本里没有 schema，下游/恢复读回时只能被当成「缺 schema 隔离」。
+            # 所以缺就明确失败，要求先冻结（不从样本自动 extract，也不补空）。
+            raise ConnError(
+                "encoding",
+                f"源计划 {plan.plan_id} 缺少冻结行 schema（read_spec.row_schema）："
+                "§6.3.3 要求源块的行 schema 随计划冻结，运行期不按样本或下游声明推断",
+            )
         connector = build_connector(plan.ds_type)
         worker = _SyncWorker("dfc-step-source")
         await call_with_retry(
@@ -768,12 +814,6 @@ class StepRunner:
             sleep=self._sleep,
             on_retry=self._on_retry("连接源库"),
         )
-        spec = plan.build_read_spec(limits)
-        if getattr(spec, "row_schema", None) is None:
-            # 计划里没冻结 `read_spec.row_schema` 时，用本步骤声明的入边行 schema 补上
-            # （§6.3.3）：来源仍是计划自身冻结的声明（`transform.input_schema`），不是
-            # 按列序或数据样本猜。两者都没有就保持 None，让 connector 明确报错。
-            spec.row_schema = _plan_row_schema(self.plan)
         # 生成器在连接所在线程里创建并只在同一线程推进（`_next_chunk` 保证）
         cursor = await worker.call(connector.read_chunks, spec)
         # 供 `_current_read_facts` 读取该 connector 维护的逐分区读取事实（D-115）
@@ -808,6 +848,9 @@ class StepRunner:
             execution_id=execution_id,
             upstream_step_id=upstream,
             step_id=self.plan.step_id,
+            # 入边 schema 就是本步冻结的输入声明（= 上游出边声明），与发布侧
+            # `_record_source_block` 用的是同一份归一化结果，摘要才对得上（R01）。
+            row_schema=_plan_row_schema(self.plan),
         )
 
     async def _record_source_block(self, chunk: Chunk) -> None:
@@ -887,14 +930,48 @@ class StepRunner:
             broker_sequence=seq,
         )
         if not confirmed:
-            raise TransportError(
-                "bus_gap",
-                f"总线已确认块 {prepared['chunk_id']}（seq={seq}），但账本里没有对应的 "
-                f"PREPARED 行可翻成 PUBLISHED；发布事实与账本不一致，不能当作已发布",
-                detail={"chunk_id": prepared["chunk_id"], "broker_sequence": seq},
+            # False 有两种含义（见 `store.confirm_source_chunk`）：已经确认过，或根本没
+            # prepare 过。重试路径上前一次尝试可能已经把这一行翻成 PUBLISHED（本次重投
+            # 的是同一个 msg_id，被 broker 去重），这时发布事实是一致的，不能报 bus_gap
+            # ——那会把一次正常的恢复重试变成硬失败（R13）。
+            state = await store.source_chunk_state(
+                self.db,
+                plan_id=source.plan_id,
+                partition_id=chunk.partition_id,
+                chunk_id=str(prepared["chunk_id"]),
+            )
+            if state != store.STAGE_PUBLISHED:
+                raise TransportError(
+                    "bus_gap",
+                    f"总线已确认块 {prepared['chunk_id']}（seq={seq}），但账本里没有对应的 "
+                    f"PREPARED 行可翻成 PUBLISHED；发布事实与账本不一致，不能当作已发布",
+                    detail={
+                        "chunk_id": prepared["chunk_id"],
+                        "broker_sequence": seq,
+                        "ledger_state": state,
+                    },
+                )
+            log.info(
+                "源块 %s 在账本里已是 PUBLISHED（state=%s），本次重投 seq=%s 视为恢复重试",
+                prepared["chunk_id"],
+                state,
+                seq,
             )
         self.published_seq = max(self.published_seq, int(seq))
-        await store.source_publish_checkpoint(self.db, plan_id=source.plan_id)
+        checkpoint = await store.source_publish_checkpoint(
+            self.db, plan_id=source.plan_id
+        )
+        self.publish_checkpoint = dict(checkpoint or {})
+        pending = list(self.publish_checkpoint.get("pending") or ())
+        if pending:
+            # 前缀不推进不是错误（重放会自愈：同一 msg_id 由 broker 去重，重发会把更早的
+            # 空洞补上），但恢复点会停在前缀之后，必须留下痕迹（R13）。
+            log.warning(
+                "源计划 %s 的发布 checkpoint 未推进：块 %s 仍未确认发布，连续前缀停在 %s",
+                source.plan_id,
+                pending,
+                self.publish_checkpoint.get("confirmed_prefix"),
+            )
 
     async def _publish_source_block(
         self, chunk: Chunk, chunk_id: str, payload: bytes | None
@@ -909,6 +986,17 @@ class StepRunner:
         bus = self.bus
         assert bus is not None
         blob = payload if payload is not None else b""
+        headers = self._publish_headers(chunk, chunk_id, blob)
+        subject = subject_for(self.plan.execution_id, self.plan.step_id, OUTPUT_EDGE)
+        return int(await bus.publish(subject, blob, headers=headers))
+
+    def _publish_headers(self, chunk: Chunk, chunk_id: str, blob: bytes) -> dict[str, Any]:
+        """边上的消息头。数据块与 EOF 共用一套字段：下游 `_BusInputs` 只信这些。
+
+        抽出来是因为 R11 之后有两条发布腿（提取阶段的 `_publish_source_block`、
+        变换/汇阶段的 `_publish_output_blocks`/_publish_output_eof`）拼同一个头；
+        各写一份迟早把摘要或分区拼错，而下游会把它当成另一条边。
+        """
         headers: dict[str, Any] = {
             HDR_KIND: chunk.kind,
             HDR_CHUNK_ID: chunk_id,
@@ -921,8 +1009,55 @@ class StepRunner:
         }
         if chunk.ordinal is not None:
             headers[HDR_ORDINAL] = int(chunk.ordinal)
-        subject = subject_for(self.plan.execution_id, self.plan.step_id, OUTPUT_EDGE)
-        return int(await bus.publish(subject, blob, headers=headers))
+        return headers
+
+    async def _publish_output_blocks(self, outputs: Sequence[Chunk]) -> None:
+        """R11：把变换/汇的产物发到**计划里已声明**的输出边。
+
+        以前这条路根本不存在：产物只 `_write_sink` + 记效果账（审计 R11），下游于是
+        只能回退成 PG 直读账本，总线上没有 transform→transform 的数据边。现在只发
+        `plan.output_edges` 里那几条，**不按下游需要推断补边**（lead m01365）：
+        `output_edges` 为空（旧计划、装载步骤、无下游订阅）就一条都不发。
+
+        发布排在 sink 写成功之后：总线上的块必须先在账本里有对应的效果收据，否则
+        下游拿到的是「账本上没有」的块，恢复时对不上号。
+        """
+        if not self.plan.output_edges:
+            return
+        bus = self.bus
+        if bus is None:
+            # 纯本地执行（`DFC_BUS` 未开）或多进程里总线未准备：保持「落库即已发布」。
+            return
+        for out in outputs:
+            blob = (
+                b""
+                if out.is_eof
+                else (out.payload or payload_blob(out.rows, out.schema))
+            )
+            headers = self._publish_headers(out, out.chunk_id, blob)
+            for subject in self.plan.output_edges:
+                await bus.publish(subject, blob, headers=dict(headers))
+
+    async def _publish_output_eof(self) -> None:
+        """R11：输入全部消费完之后，在每条已声明输出边上发一个 EOF。
+
+        下游的消费腿靠 EOF 收尾（`HDR_KIND == EOF`）；不发，下游只能等 idle 超时去猜
+        边界，`_consume` 也就永远走不到「入边已结束」。`chunk_id` 用
+        `<partition>-eof`，与 `_next_chunk` 里入边 EOF 的命名规则一致。
+        """
+        if not self.plan.output_edges:
+            return
+        bus = self.bus
+        if bus is None:
+            return
+        eof = Chunk(
+            kind=CHUNK_KIND_EOF,
+            chunk_id=f"{self.plan.partition_id}-eof",
+            ordinal=None,
+        ).seal()
+        headers = self._publish_headers(eof, eof.chunk_id, b"")
+        for subject in self.plan.output_edges:
+            await bus.publish(subject, b"", headers=dict(headers))
 
     async def _open_sink(self, limits: ChunkLimits) -> tuple[_SyncWorker, Any]:
         plan = self.plan.sink  # type: ignore[assignment]
@@ -986,10 +1121,16 @@ class StepRunner:
         rows_in = list(chunk.rows or [])
         chain = self.chain
 
+        # O09：非确定算子的求值上下文只从冻结计划取（设计 `:712`）：seed/clock 由受理侧
+        # 原子持久化，重启/接管/重试都复现同一序列；计划里没有就如实降级为不可重放，
+        # 绝不按墙钟或行内容现造一个（那样两次执行会得到不同结果，且无法复现）。
+        evaltx = self._eval_execution(chunk.chunk_id)
+        await self._note_eval_fallback(evaltx)
+
         def evaluate() -> list[dict[str, Any]]:
             if chain is None:
                 return rows_in
-            return chain.run(rows_in)
+            return chain.run(rows_in, evaltx=evaltx)
 
         # 纯块内计算，放哪个线程都行；跟 source 同线程以复用同一批数据拷贝
         transformed = await (worker.call(evaluate) if worker is not None else asyncio.sleep(0, evaluate()))
@@ -1048,6 +1189,14 @@ class StepRunner:
         """写一块到目标库；返回本块耗时。写成功才返回（失败直接抛，不谎报成功）。"""
         if sink is None or self.plan.sink is None:
             return 0
+        pending = self._effect_identity(chunk)
+        if pending in self._unknown_effects:
+            # R18：上一拍写这块时目标端没有回执（超时/断连），它可能已经提交。此刻再提交
+            # 一次就是把一次副作用做成两次；必须先按幂等键对账（§6.3.5 禁止盲重放）。
+            raise ConnError(
+                "unknown",
+                f"块 {chunk.chunk_id} 的写目标结果未知（BLOCKED_UNKNOWN），不得重复提交",
+            )
         spec = self.plan.sink.build_write_spec(limits)
         started = time.monotonic()
 
@@ -1071,9 +1220,14 @@ class StepRunner:
             # （`network` 是既有 kind，不再重试——已经等到超时了），并放弃 sink 线程：
             # 它可能还卡在写里，close 会跟着一起挂（D-229 sink 超时，task-143）。
             self._sink_abandoned = True
+            # R18：超时**不等于**失败——线程可能已经在目标端提交了这批行。账本显式停在
+            # BLOCKED_UNKNOWN（不自动重放），错误类型也从 `network`（可重试）改成
+            # `unknown`（不可重试），否则外层重试会把「可能已写」再写一遍。
+            await self._mark_effect_unknown(chunk, phase="write_timeout")
             raise ConnError(
-                "network",
-                f"写目标超时（{SINK_WRITE_TIMEOUT_SECONDS:g} 秒），本步判失败",
+                "unknown",
+                f"写目标超时（{SINK_WRITE_TIMEOUT_SECONDS:g} 秒），提交结果未知，"
+                "本步判失败且不得重放（BLOCKED_UNKNOWN，待按幂等键对账）",
             ) from exc
         if stats.rows_written < chunk.row_count:
             # UPSERT 的 rowcount 可能小于行数（冲突行也算写过），但不能为 0 而声称写过
@@ -1121,18 +1275,94 @@ class StepRunner:
         )
         self._chunks.append(digest)
 
+    def _effect_identity(self, chunk: Chunk) -> tuple[str, str]:
+        """块效果的账本身份（`dfc_sink_effect` 的主键前两段之外的块坐标）。"""
+        partition_id = str(getattr(chunk, "partition_id", "") or self.plan.partition_id)
+        return partition_id, str(chunk.chunk_id)
+
+    def _effect_target(self) -> dict[str, Any]:
+        """本次副作用的目标标识（R18）：指认「写到哪个目标」，且不含任何凭据。
+
+        只取不随重试变化的身份：`ds_type` + `ds`（口令在 `SinkPlan.secret` 里，这里按
+        `_SECRET_KEYS` 再兜一层）+ 写规格里的 `table`/`mode`/`match_keys`。
+        """
+        sink = self.plan.sink
+        if sink is None:
+            return {}
+        spec = sink.build_write_spec(self._limits or ChunkLimits())
+        ds = {
+            str(key): value
+            for key, value in dict(sink.ds or {}).items()
+            if str(key).lower() not in _SECRET_KEYS
+        }
+        return {
+            "ds_type": sink.ds_type,
+            "ds": ds,
+            "table": str(spec.table),
+            "mode": str(spec.mode),
+            "match_keys": list(spec.match_keys),
+        }
+
+    def _sink_effect_receipt(self, chunk: Chunk, cost_ms: int | None) -> dict[str, Any]:
+        """写成功后的收据：目标标识 + 行数/字节/耗时（R18）。"""
+        return {
+            "target": self._effect_target(),
+            "rows": chunk.row_count,
+            "bytes": getattr(chunk, "bytes", None),
+            "cost_ms": cost_ms,
+        }
+
+    async def _mark_effect_unknown(self, chunk: Chunk, *, phase: str) -> None:
+        """把块效果显式停在 BLOCKED_UNKNOWN（R18）：目标端可能已提交，账本不许声称成功。
+
+        落账失败只记日志：它不能盖住「写目标超时」这个已经确定的事实（本步仍判失败），
+        但也绝不能因此把状态改回成功。
+        """
+        partition_id, chunk_id = self._effect_identity(chunk)
+        self._unknown_effects.add((partition_id, chunk_id))
+        receipt = {
+            "target": self._effect_target(),
+            "phase": phase,
+            "timeout_s": SINK_WRITE_TIMEOUT_SECONDS,
+        }
+        try:
+            await store.record_sink_effect(
+                self.db,
+                execution_id=self.plan.execution_id,
+                step_id=self.plan.step_id,
+                partition_id=partition_id,
+                chunk_id=chunk_id,
+                payload_sha256=str(getattr(chunk, "payload_sha256", "") or ""),
+                idempotency_key=self._effect_key(chunk),
+                state=store.EFFECT_BLOCKED_UNKNOWN,
+                attempt=self.plan.attempt,
+                epoch=self.plan.epoch,
+                target_receipt=receipt,
+            )
+        except Exception:  # pragma: no cover - 落账失败不该盖住超时结论
+            log.warning(
+                "记 BLOCKED_UNKNOWN 失败（%s/%s）：仍然判本步失败，不要重放",
+                self.plan.step_id,
+                chunk_id,
+                exc_info=True,
+            )
+
     def _effect_key(self, chunk: Chunk) -> str:
-        """块级幂等键：内容寻址，重放同一块得到同一个键（§5）。"""
+        """块级幂等键：内容寻址 + 目标标识，重放同一块同一目标得到同一个键（§5、R18）。"""
         from dfc.common.jsonx import canonical_digest
 
+        partition_id, chunk_id = self._effect_identity(chunk)
         return canonical_digest(
             {
                 "execution_id": self.plan.execution_id,
                 "step_id": self.plan.step_id,
-                "partition_id": chunk.partition_id,
-                "chunk_id": chunk.chunk_id,
-                "payload_sha256": chunk.payload_sha256,
+                "partition_id": partition_id,
+                "chunk_id": chunk_id,
+                "payload_sha256": str(getattr(chunk, "payload_sha256", "") or ""),
                 "idempotency": dict((self.plan.sink.idempotency if self.plan.sink else {}) or {}),
+                # R18：目标身份原来是**只经** `idempotency` 间接参与，写回侧换个目标表而
+                # idempotency 没带上表名时，两次不同的副作用会得到同一个键。目标标识进摘要。
+                "target": self._effect_target(),
             }
         )
 
@@ -1219,6 +1449,31 @@ class StepRunner:
             stamped.append(item)
         return stamped
 
+    async def _note_eval_fallback(self, evaltx: EvalExecution) -> None:
+        """上下文缺失/不可解析时，在执行日志里如实标记「不可重放」（O09）。
+
+        设计 `:712` 要求受理侧原子冻结并持久化；走到这里说明计划里没有可用上下文
+        （历史执行被运维显式放行，或计划文件被改过）。此时仍按非重放默认跑，但必须
+        在执行详情可见——不能让人以为这次结果能逐位复现。
+        """
+        if evaltx.replayable or getattr(self, "_eval_fallback_logged", False):
+            return
+        self._eval_fallback_logged = True
+        try:
+            await store.record_log(
+                self.db,
+                execution_id=self.plan.execution_id,
+                step_id=self.plan.step_id,
+                level="warning",
+                msg=(
+                    "step 未拿到冻结求值上下文（eval_context / dfc-eval-context-v1）："
+                    "本步 $random/$shuffle/$now 不可重放"
+                ),
+                trace_id=self.trace_id,
+            )
+        except Exception as exc:  # noqa: BLE001 - 日志写不进去不能掩盖主流程
+            log.warning("写求值上下文降级日志失败：%s", exc)
+
     async def _log_failure(self, kind: str, reason: str) -> None:
         try:
             await store.record_log(
@@ -1248,10 +1503,44 @@ class StepRunner:
         self._out_schema_cache = schema
         return schema
 
+    def _eval_execution(self, chunk_id: str) -> EvalExecution:
+        """本步骤的冻结求值上下文（O09 / `dfc-eval-context-v1`）。
+
+        step 级只知道 `step_id` 与 `chunk_id`；算子实例与入边标识由
+        `OperatorChain.run` 逐算子用 `with_operator` 补齐（设计 `:714` 的求值身份）。
+        计划里没有可复现上下文时返回 `source="fallback"`，调用方不得当它可重放。
+        """
+        try:
+            return EvalExecution.from_frozen(
+                getattr(self.plan, "eval_context", None),
+                step_id=str(self.plan.step_id or ""),
+                chunk_id=str(chunk_id or ""),
+            )
+        except Exception:  # pragma: no cover - 解析失败一律降级为不可重放
+            logger.warning(
+                "求值上下文无法解析，退化为不可重放：execution=%s step=%s",
+                self.plan.execution_id,
+                self.plan.step_id,
+                exc_info=True,
+            )
+            return EvalExecution(step_id=str(self.plan.step_id or ""), chunk_id=str(chunk_id or ""))
+
     def _compile_chain(self) -> OperatorChain:
         plan = self.plan.transform
         assert plan is not None
-        chain = compile_chain(plan.operators, plan.build_schema())
+        # R19：解析器必须从 `StepRunner` 传到链上。原来的调用只有两个位置参数，
+        # `LookupOp.run` 拿到的 `lookup` 永远是 None → 带 lookup 的 step 必然失败。
+        chain = compile_chain(
+            plan.operators, plan.build_schema(), lookup=self.lookup_resolver
+        )
+        if chain.requires_lookup and self.lookup_resolver is None:
+            # 合同（lead m01365）：只在「准备完成且解析器存在」时执行；缺失必须明确
+            # 失败，且不能和「解析器给了、只是命中 0 行」混为一谈。
+            raise OperatorError(
+                "rejected",
+                f"step {self.plan.step_id} 声明了 lookup 算子，但执行器没有注入维表解析器"
+                "（lookup_resolver）：拒绝以空维表继续（C.2.4.3 / R19）",
+            )
         return chain
 
     def _result(

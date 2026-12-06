@@ -48,6 +48,7 @@ LIST_KEYS = {
     "publication_operation_id",
     "status",
     "owner",
+    "created_at",
     "updated_at",
     "desc",
     "workspace_id",
@@ -142,10 +143,7 @@ def _nodes_ok(prefix: str = "n") -> list[dict[str, Any]]:
             "w": 120,
             "h": 60,
             # 输入节点只声明入口结构与测试样例，不配数据源/表名/SQL（架构 :508）
-            "spec": {
-                "fields": [{"name": "order_id", "business_name": "订单号", "type": "string"}, {"name": "amount", "business_name": "金额", "type": "float"}],
-                "samples": [{"order_id": "o-1", "amount": 10.5}],
-            },
+            "spec": {"structure": support.io_structure([{"name": "order_id", "business_name": "订单号", "type": "string"}, {"name": "amount", "business_name": "金额", "type": "float"}]), "mapping": support.io_mapping([{"name": "order_id", "business_name": "订单号", "type": "string"}, {"name": "amount", "business_name": "金额", "type": "float"}]), "samples": [{"order_id": "o-1", "amount": 10.5}]},
         },
         {
             "id": f"{prefix}_mid",
@@ -167,7 +165,7 @@ def _nodes_ok(prefix: str = "n") -> list[dict[str, Any]]:
             "y": 80,
             "w": 120,
             "h": 60,
-            "spec": {"fields": [{"name": "order_id", "business_name": "订单号", "type": "string"}, {"name": "amount", "business_name": "金额", "type": "float"}]},
+            "spec": {"structure": support.io_structure([{"name": "order_id", "business_name": "订单号", "type": "string"}, {"name": "amount", "business_name": "金额", "type": "float"}]), "mapping": support.io_mapping([{"name": "order_id", "business_name": "订单号", "type": "string"}, {"name": "amount", "business_name": "金额", "type": "float"}])},
         },
         {
             "id": f"{prefix}_end",
@@ -249,12 +247,11 @@ def _publish_nodes_ok(prefix: str = "p") -> list[dict[str, Any]]:
             "w": 120,
             "h": 60,
             # 输入节点只声明入口结构与测试样例，不配数据源/表名/SQL（架构 :508）
-            "spec": {
-                "fields": [
+            "spec": {"structure": support.io_structure([
                     {"name": "order_id", "business_name": "订单号", "type": "string(64)"},
-                ],
-                "samples": [{"order_id": "o-1"}],
-            },
+                ]), "mapping": support.io_mapping([
+                    {"name": "order_id", "business_name": "订单号", "type": "string(64)"},
+                ]), "samples": [{"order_id": "o-1"}]},
         },
         {
             "id": f"{prefix}_mid",
@@ -276,7 +273,7 @@ def _publish_nodes_ok(prefix: str = "p") -> list[dict[str, Any]]:
             "y": 80,
             "w": 120,
             "h": 60,
-            "spec": {"fields": [{"name": "order_id", "business_name": "订单号", "type": "string(64)"}]},
+            "spec": {"structure": support.io_structure([{"name": "order_id", "business_name": "订单号", "type": "string(64)"}]), "mapping": support.io_mapping([{"name": "order_id", "business_name": "订单号", "type": "string(64)"}])},
         },
         {
             "id": f"{prefix}_end",
@@ -513,6 +510,9 @@ async def _scenario_list_filters(api: support.Api, dsn: str) -> None:
         assert set(item) == LIST_KEYS, sorted(item)
         # 0034：时间列转 timestamptz 后，列表响应仍必须是墙钟串（可被 timeutil.parse 回读）
         assert item["updated_at"] == timeutil.fmt(timeutil.parse(item["updated_at"]))
+        # 回归（模型清单「创建时间」列）：成员项必须回传非空创建时间
+        assert isinstance(item["created_at"], str) and item["created_at"], item["created_at"]
+        assert item["created_at"] == timeutil.fmt(timeutil.parse(item["created_at"]))
     assert by_id["mdl_a"]["workspace_id"] == "ws_test"
     assert by_id["mdl_a"]["category_id"] == "cat_test"
     assert by_id["mdl_a"]["category_name"] == "默认分类"
@@ -1662,6 +1662,83 @@ async def _scenario_structure_invariants(api: support.Api, dsn: str) -> None:
 
 def test_model_structure_invariants(api_db: str, monkeypatch) -> None:
     _run(api_db, monkeypatch, _scenario_structure_invariants)
+
+
+# --------------------------------------------------------------------------- #
+# 9b. 旧扁平 I/O 声明零兼容（架构 §4.2.1、契约 `接口契约.md` :970/:999）
+#
+# 裁决：旧 `fields` 及 `fields[].children` 不提升、不双读、不回填。保存草稿收到旧键
+# 必须 400 `common.bad_param` 并定位 nodes，失败不得推进 draft_revision、不得落节点行。
+# --------------------------------------------------------------------------- #
+async def _scenario_legacy_io_spec_rejected(api: support.Api, dsn: str) -> None:
+    await _seed(dsn, "mdl_legacy_io", owner="admin", draft_revision=1)
+    admin = await api.ready_token()
+
+    fields = [
+        {"name": "order_id", "business_name": "订单号", "type": "string"},
+        {"name": "amount", "business_name": "金额", "type": "float"},
+    ]
+    modern_input = support.io_structure(fields)
+    modern_mapping = support.io_mapping(fields)
+
+    def replace_spec(node_type: str, spec: dict[str, Any]) -> list[dict[str, Any]]:
+        nodes = _nodes_ok()
+        hit = [node for node in nodes if node["type"] == node_type]
+        assert hit, f"夹具里必须有 {node_type} 节点"
+        hit[0]["spec"] = spec
+        return nodes
+
+    cases = {
+        "输入节点只写旧 fields": (
+            "input",
+            {"fields": fields, "samples": [{"order_id": "o-1", "amount": 10.5}]},
+        ),
+        "输入节点旧 fields[].children": (
+            "input",
+            {"fields": [{**fields[0], "children": [{"name": "x", "type": "int"}]}]},
+        ),
+        "输入节点新旧并存": (
+            "input",
+            {**{"structure": modern_input, "mapping": modern_mapping}, "fields": fields},
+        ),
+        "输出节点只写旧 fields": ("output", {"fields": fields}),
+    }
+    for label, (node_type, spec) in cases.items():
+        resp = await api.put(
+            "/models/mdl_legacy_io",
+            token=admin,
+            body={
+                "expected_draft_revision": 1,
+                "nodes": replace_spec(node_type, spec),
+                "edges": _edges_ok(),
+            },
+        )
+        assert resp.status == 400, f"{label} 必须 400：{resp.raw}"
+        assert resp.err == "common.bad_param", (label, resp.err, resp.raw)
+        # `data.param` 只在 config.DEBUG 下发（dfc/common/errors.py:437），默认不外露；
+        # 契约要求的定位信息落在 message 里（节点名 + 字段名 + 新合同名），这里按 message 断言。
+        assert resp.data in (None, {"param": "nodes"}), (label, resp.data)
+        assert "structure/mapping" in (resp.message or ""), (label, resp.message)
+        assert "fields" in (resp.message or ""), (label, resp.message)
+
+    assert await _revision(dsn, "mdl_legacy_io") == 1, "旧声明被拒不得推进 draft_revision"
+    rows = await _fetch_all(
+        dsn, "SELECT node_id FROM dfc_model_node WHERE model_id = %s", ("mdl_legacy_io",)
+    )
+    assert rows == [], f"旧声明被拒不得落节点行：{rows}"
+
+    # 对照组：同一模型换成新合同立刻能存（证明拒绝的是旧键，不是这张图本身）
+    saved = await api.put(
+        "/models/mdl_legacy_io",
+        token=admin,
+        body={"expected_draft_revision": 1, "nodes": _nodes_ok(), "edges": _edges_ok()},
+    )
+    assert saved.status == 200, saved.raw
+    assert saved.data["draft_revision"] == 2, saved.data
+
+
+def test_model_legacy_io_spec_rejected(api_db: str, monkeypatch) -> None:
+    _run(api_db, monkeypatch, _scenario_legacy_io_spec_rejected)
 
 
 # --------------------------------------------------------------------------- #

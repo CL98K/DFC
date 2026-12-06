@@ -10,6 +10,7 @@
 
   要点（逐条对应契约）：
   · 列表 `data` 是**数组**，每项 10 键：id/name/type/type_label/host/port/db_name/user/status/table_count/last_probe/remark；
+    「创建时间」列取响应里的 `created_at`（与 last_probe 同为服务端墙钟串）；
     §9.9.2 起每项新增 workspace_id / category_id / revision（revision 即 move 的 expected_revision）。
   · 任何形态的凭据都不出现在响应里；页面也绝不回填口令。PUT 省略或空串=保留凭据。
   · test 的失败是 HTTP 200 + `ok:false` + `latency_ms:null`，属业务结果，不得当接口错误弹红。
@@ -185,6 +186,11 @@
                   <span class="mono">{{ row.table_count == null ? '—' : fmtInt(row.table_count) }}</span>
                 </template>
               </el-table-column>
+              <el-table-column label="创建时间" width="170" class-name="col-secondary" header-class-name="col-secondary">
+                <template #default="{ row }">
+                  <span class="mono small nowrap">{{ fullTime(row.created_at) }}</span>
+                </template>
+              </el-table-column>
               <el-table-column label="最近探测" width="170" class-name="col-secondary" header-class-name="col-secondary">
                 <template #default="{ row }">
                   <span class="mono small nowrap">{{ row.last_probe || '—' }}</span>
@@ -193,7 +199,7 @@
               <el-table-column v-if="hasRemark" label="备注" min-width="130" show-overflow-tooltip>
                 <template #default="{ row }">{{ row.remark || '—' }}</template>
               </el-table-column>
-              <el-table-column label="操作" width="188" align="right" fixed="right">
+              <el-table-column label="操作" align="left" width="188" fixed="right" class-name="col-ops">
                 <template #default="{ row }">
                   <div class="row-actions">
                     <el-button
@@ -321,7 +327,7 @@
             <el-table-column prop="primary_key" label="主键" width="110">
               <template #default="{ row }"><span class="mono small">{{ row.primary_key || '—' }}</span></template>
             </el-table-column>
-            <el-table-column label="操作" width="84" align="right">
+            <el-table-column label="操作" align="left" width="84" class-name="col-ops">
               <template #default="{ row }">
                 <div class="row-actions">
                   <el-button link size="small" type="primary" @click="openPreview(row)">预览</el-button>
@@ -543,9 +549,6 @@
                 <el-input v-else v-model="form.config[f.key]" :placeholder="f.placeholder || ''" />
               </el-form-item>
             </template>
-          </div>
-          <div class="dim small ds-hint">
-            本机地址（127.0.0.1 / localhost）默认不允许连接，确实要连本机时需管理员在部署配置里显式放行。
           </div>
 
           <el-form-item label="高级驱动参数">
@@ -1571,10 +1574,6 @@ onMounted(load)
 }
 .ds-row :deep(.el-form-item) {
   margin-bottom: 14px;
-}
-.ds-hint {
-  margin: -4px 0 12px;
-  line-height: 18px;
 }
 /* ---------- 版面 ---------- */
 /* 单栏：业务空间与业务分类都收进清单的筛选行，页面不再有左侧栏 */

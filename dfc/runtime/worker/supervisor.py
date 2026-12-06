@@ -50,6 +50,7 @@ from dfc.runtime.transport import factory as bus_factory
 from dfc.runtime.transport.protocol import BusManifest, TransportError, subject_for
 from dfc.runtime.worker import child as child_mod
 from dfc.runtime.worker import ipc
+from dfc.runtime.worker import lookup as worker_lookup
 from dfc.runtime.worker.stop_evidence import STOP_DRAIN_SECONDS, StopDrain, StopEvidence
 from dfc.services.auth import audit as audit_service
 
@@ -135,6 +136,8 @@ STORE_OPS = {
     "record_source_plan": step_store.record_source_plan,
     # D1（`文档与实现差异.md:2102`）：PREPARED → 实际 PubAck → PG 确认 → checkpoint。
     "confirm_source_chunk": step_store.confirm_source_chunk,
+    # R13：确认返回 False 时区分「已经确认过（重试）」与「根本没 prepare 过」。
+    "source_chunk_state": step_store.source_chunk_state,
     "source_publish_checkpoint": step_store.source_publish_checkpoint,
 }
 #: 只有这两个 op 的 payload 是真正的块字节，允许带 spool 描述；其余 op 带 payload 直接拒。
@@ -200,6 +203,61 @@ class IpcDivergence(SupervisorError):
 
 class StoreCallRejected(SupervisorError):
     """子进程的持久化请求不可接受（未知 op / payload 越权 / 同 ID 不同摘要，§3.6.3）。"""
+
+
+#: 节点准入查询：一次取回判定所需的三列，让「不存在 / 已删除 / 已退役」三种拒绝可区分。
+#: 存活性口径与 `dfc/services/node/node.py::load_alive_node` 一致（`deleted_at IS NULL`
+#: 且 `legacy_retired_at IS NULL`）；删除与退役都只保留历史，不再接受上报或派工
+#: （`docs/design/接口契约.md:1341`、`docs/design/部署与运维.md:102`）。
+_ADMISSION_NODE_SQL = (
+    "SELECT status, deleted_at, legacy_retired_at FROM dfc_node WHERE id = %s"
+)
+
+
+def _admission_rejection_reason(row: Any) -> str | None:
+    """`dfc_node` 行 → 拒绝原因；`None` 表示该节点可准入。
+
+    只看「行在不在、删没删、退没退」：`status`/`scheduling_disabled` 是**任务级**
+    调度准入（`dfc/runtime/worker/dispatch.py` 的 SQL 已在用），不在这里重复判，
+    否则节点短暂心跳滞后就会让 worker 起不来（`docs/design/部署与运维.md:61`：
+    依赖暂时不可用应保持进程存活并有界轮询，而不是退出）。
+    """
+    if row is None:
+        return "missing"
+    if row.get("deleted_at") is not None:
+        return "deleted"
+    if row.get("legacy_retired_at") is not None:
+        return "retired"
+    return None
+
+
+#: 节点准入失败原因 → 给运维看的短说明（对外错误码统一 `worker.node_not_registered`）。
+_NODE_ADMISSION_REASONS = {
+    "missing": "dfc_node 无此行：节点未登记，或 --node-id 与本机注册 id 不一致",
+    "deleted": "dfc_node.deleted_at 非空：节点已逻辑删除，不再准入/不再派工",
+    "retired": "dfc_node.legacy_retired_at 非空：节点已逻辑退役，不再准入",
+}
+
+
+class NodeNotAdmitted(SupervisorError):
+    """节点没有可准入的 `dfc_node` 行（未登记 / 已删除 / 已退役）：拒绝取 worker 租约。
+
+    缺陷背景：只按 scope 字符串抢租约时，`--node-id node_does_not_exist` 也能拿到租约
+    并对外报 `worker_ready`（`deploy/evidence/task38-node-isolation-admission.txt`）。
+
+    `code` 同时是日志事件名，运维可按码检索；退出码沿用 `dfc.cli.common.launch` 对
+    未知 `SupervisorError` 的既有约定（`EXIT_FAILURE`）。
+    """
+
+    code = "worker.node_not_registered"
+
+    def __init__(self, node_id: str, reason: str) -> None:
+        self.node_id = node_id
+        self.reason = reason
+        detail = _NODE_ADMISSION_REASONS.get(reason, reason)
+        super().__init__(
+            f"节点 {node_id} 不可准入（{reason}：{detail}），拒绝取 worker 租约"
+        )
 
 
 @dataclass
@@ -318,14 +376,82 @@ class WorkerSupervisor:
         self._stop_sent = False
         #: 本次停止的排空窗口与证据（A08）；没收到停止意图时为 None
         self._stop_drain: StopDrain | None = None
+        #: R14：`_run_store_op` 的「本代 + 本 owner」核对结果的缓存截止时刻（`time.monotonic`）。
+        #: 每个块都核一次会把一次 store 往返变成两次；用 `heartbeat_seconds` 做 TTL，与心跳
+        #: 自身的围栏节奏对齐，最长窗口不超过一个心跳周期。
+        self._fence_valid_until: float = 0.0
+        #: 本 step 的维表解析器（`LookupRouter`）或构造失败的原因（`LookupUnavailable`）：
+        #: 一个 step 可能查很多行，解析器必须复用；失败也缓存，避免每行重试一次
+        #: 昂贵的失败路径（连库 + 打开产物）。
+        self._lookup_routers: dict[str, Any] = {}
+
+    # -- 准入 ---------------------------------------------------------------- #
+    async def require_node_admission(self, node_id: str) -> dict[str, Any]:
+        """租约准入闸门：本节点在 `dfc_node` 里必须存在且仍存活，否则拒绝接活。
+
+        设计依据：`docs/design/部署与运维.md:102`（删除第一阶段即冻结新准入）、
+        `:401`（无合格节点保持待调度，**不造 failure execution / 空 lease**）、
+        `docs/design/接口契约.md:1341`（逻辑删除后不再接受上报、不再派工）。
+
+        * 行缺失 / `deleted_at` 非空 / `legacy_retired_at` 非空 → `NodeNotAdmitted`
+          （`worker.node_not_registered`）。判定发生在写 `dfc_role_lease` **之前**，
+          所以不会留下任何 lease 行、也不会推进 epoch。
+        * 读不到（DB 不可达、无权限、表缺失等）→ 记 `worker.node_admission_unverified`
+          后**原样抛出**：交给 `dfc.cli.common.launch` 按既有约定落 `EXIT_DB` /
+          `EXIT_FAILURE`。绝不吞异常放行——「不知道」不是「可准入」
+          （`docs/design/部署与运维.md:391`：unknown 保留为保护事实）。
+        """
+        try:
+            row = await self.db.fetch_one(_ADMISSION_NODE_SQL, (node_id,))
+        except Exception as exc:  # noqa: BLE001 - 分类后再决定：一律不放行
+            log.error(
+                "节点准入无法核对：node=%s 读 dfc_node 失败（%s），拒绝取租约",
+                node_id,
+                type(exc).__name__,
+                extra={
+                    "event": "worker.node_admission_unverified",
+                    "fields": {
+                        "code": "worker.node_admission_unverified",
+                        "node_id": node_id,
+                        "error": type(exc).__name__,
+                    },
+                },
+            )
+            raise
+        reason = _admission_rejection_reason(row)
+        if reason is not None:
+            log.error(
+                "节点准入拒绝：node=%s reason=%s（%s），不取租约",
+                node_id,
+                reason,
+                _NODE_ADMISSION_REASONS.get(reason, ""),
+                extra={
+                    "event": NodeNotAdmitted.code,
+                    "fields": {
+                        "code": NodeNotAdmitted.code,
+                        "node_id": node_id,
+                        "reason": reason,
+                    },
+                },
+            )
+            raise NodeNotAdmitted(node_id, reason)
+        return row
 
     # -- 租约 ---------------------------------------------------------------- #
     async def acquire_lease(self, scope: str | None = None) -> int:
         """取或续租；同一 owner 续租不涨 epoch，换 owner 则 epoch+1（§6.3 单调递增）。
 
         别人还在租期内且不是我 → `LeaseHeld`，绝不抢租。
+
+        抢租约前先做节点准入（`require_node_admission`）：租约 scope 就是本节点身份时，
+        `dfc_node` 里没有这一行（未登记 / 已删除 / 已退役）一律拒绝——否则
+        `--node-id node_does_not_exist` 也会 `worker_ready`
+        （`deploy/evidence/task38-node-isolation-admission.txt`）。显式传入的其它 scope
+        （不绑定节点的临时/测试 scope）保持既有语义，不校验 `dfc_node`。
         """
         scope = scope or self.lease_scope
+        if scope == self.node_id:
+            await self.require_node_admission(scope)
         now = timeutil.utcnow()
         until = now + timedelta(seconds=self.lease_ttl)
         row = await self._with_backpressure(
@@ -422,9 +548,16 @@ class WorkerSupervisor:
         subjects: list[str] = []
         if upstream:
             subjects.append(subject_for(plan.execution_id, upstream, step_runner.OUTPUT_EDGE))
-        # 只有提取阶段往总线上发块（下游读的是它冻结的输出），变换阶段的产出走
-        # `dfc_transform_chunk` 账本 + sink 提交，不该凭空多出一条没人订阅的边。
-        if plan.source is not None:
+        # R11：本步要发哪几条边由计划里的**声明**说话——`placement.declared_output_edges`
+        # 由发布快照的 `topic_out` × 冻结 stream 出边推出（二者不一致在放置期就被拒）。
+        # 以前这里只看 `plan.source is not None`，于是 transform→transform 的边从来没被
+        # provision 过：子进程即便想发也会拿到 `unknown_subject`，下游只能回退成 PG 直读。
+        for edge in getattr(plan, "output_edges", None) or []:
+            if edge not in subjects:
+                subjects.append(edge)
+        if plan.source is not None and not getattr(plan, "output_edges", None):
+            # 旧格式计划（R11 之前落盘的 JSON）没有 `output_edges`：提取阶段仍按老规矩
+            # provision 自己的 out 边，行为与升级前完全一致。
             subjects.append(subject_for(plan.execution_id, plan.step_id, step_runner.OUTPUT_EDGE))
         if not subjects:
             return
@@ -513,6 +646,8 @@ class WorkerSupervisor:
         self._stop_drain = None
         await self.acquire_lease(plan.worker or self.node_id)
         epoch = await self._ensure_step(plan)
+        # R14：新计划开跑时清掉上一代的围栏缓存，第一次副作用必须重新核对归属
+        self._fence_valid_until = 0.0
         outcome = StepOutcome(
             execution_id=plan.execution_id,
             step_id=plan.step_id,
@@ -760,8 +895,122 @@ class WorkerSupervisor:
         )
         return next_heartbeat
 
+    async def _lookup_router_for(self, plan: StepPlan) -> Any:
+        """本 step 的维表解析器：`base → 冻结资源版本 → 该版本的真实索引`。
+
+        拿不到就抛 `LookupUnavailable`（带 `lookup_*` kind），**绝不返回空表路由器**：
+        空表会把「没接线」伪装成「维表没有这一行」，`strategy=one` 于是静默补 NULL。
+        """
+        cached = self._lookup_routers.get(plan.step_id)
+        if cached is not None:
+            if isinstance(cached, worker_lookup.LookupUnavailable):
+                raise cached
+            return cached
+        # 延迟导入：`dispatch` 依赖 step/store 等，模块级导入会把环拉回 worker 包。
+        from dfc.runtime.worker import dispatch as dispatch_mod
+
+        try:
+            router = await dispatch_mod.open_lookup_router(self.db, plan)
+        except worker_lookup.LookupUnavailable as exc:
+            log.warning(
+                "step=%s 维表解析器不可用：kind=%s %s", plan.step_id, exc.kind, exc.message
+            )
+            self._lookup_routers[plan.step_id] = exc
+            raise
+        self._lookup_routers[plan.step_id] = router
+        return router
+
+    async def _lookup_frame(self, plan: StepPlan, data: dict[str, Any]) -> dict[str, Any]:
+        """把一次子进程查询变成结果帧（成功带 `rows`，失败带 `kind` + 文案）。"""
+        call_id = str(data.get("call_id") or "")
+        try:
+            router = await self._lookup_router_for(plan)
+        except worker_lookup.LookupUnavailable as exc:
+            return worker_lookup.lookup_result(
+                call_id, kind=exc.kind, error=exc.message, step_id=plan.step_id
+            )
+        return await worker_lookup.serve_lookup_call(router, {**data, "id": plan.step_id})
+
+    async def _serve_lookup_call(
+        self,
+        proc: Any,
+        conn: Any,
+        plan: StepPlan,
+        data: dict[str, Any],
+        *,
+        next_heartbeat: float,
+    ) -> float:
+        """在父进程执行一次子进程的维表查询，并回 `lookup_result`。
+
+        与 `_serve_store_call` 同三条规矩：子进程在等应答，父进程必须回（否则它一直阻塞在
+        管道 `recv_bytes` 上）；等待期间照常续租、读控制意图（一条慢查询不该把租约拖过期）；
+        子进程死掉就收掉任务，不留悬挂 task。差别：维表查询只读，失败不需要撤销副作用，
+        所以一律回 `ok:false` 带 kind，由子进程按 kind 明确失败。
+        """
+        task = asyncio.create_task(self._lookup_frame(plan, data))
+        call_id = str(data.get("call_id") or "")
+        try:
+            while True:
+                done, _ = await asyncio.wait({task}, timeout=self.poll_seconds)
+                if done:
+                    break
+                if not proc.is_alive():
+                    log.warning(
+                        "子进程在等 lookup_result 时退出（step=%s，call=%s）",
+                        plan.step_id,
+                        call_id,
+                    )
+                    return next_heartbeat
+                if time.monotonic() >= next_heartbeat:
+                    try:
+                        await self._heartbeat(plan)
+                    except LeaseLost:
+                        self._reply_frame(
+                            conn,
+                            worker_lookup.lookup_result(
+                                call_id,
+                                kind=worker_lookup.KIND_BRIDGE_BROKEN,
+                                error="父进程失租，维表查询未确认",
+                                step_id=plan.step_id,
+                            ),
+                            plan,
+                        )
+                        raise
+                    await self._consume_control_intent(plan)
+                    next_heartbeat = time.monotonic() + self.heartbeat_seconds
+        finally:
+            if not task.done():
+                task.cancel()
+                with contextlib.suppress(BaseException):
+                    await task
+                return next_heartbeat
+
+        exc = task.exception()
+        if exc is not None:
+            log.error("代查维表失败（step=%s）：%s", plan.step_id, exc, exc_info=exc)
+            frame = worker_lookup.lookup_result(
+                call_id,
+                kind=worker_lookup.KIND_RESOLVER_FAILED,
+                error=f"{type(exc).__name__}: {exc}",
+                step_id=plan.step_id,
+            )
+        else:
+            frame = task.result()
+        self._reply_frame(conn, frame, plan)
+        return next_heartbeat
+
+    def _reply_frame(self, conn: Any, frame: dict[str, Any], plan: StepPlan) -> None:
+        """回一帧给子进程；管道已断不是错误（子进程已经死了，重派时会重放）。"""
+        try:
+            ipc.send_frame(conn, frame)
+        except (OSError, ValueError) as exc:
+            log.warning("回帧失败（step=%s）：%s", plan.step_id, exc)
+
     async def _run_store_op(self, plan: StepPlan, op: str, args: dict[str, Any]) -> Any:
         """真正执行一次持久化：校验身份/摘要 → `store.*` → 清理 spool（§3.6.3）。"""
+        # R14：先核「本代仍归本实例」，再碰任何副作用——只核 execution_id/step_id
+        # （`_assert_plan_scope`）挡不住被接管的旧子进程拿同一对 id 继续写账本。
+        await self._assert_step_current(plan)
         payload_ref = args.pop("payload_ref", None)
         if op == "load_limits":
             limits = await self._with_backpressure(lambda: step_plan.load_limits(self.db), action="读块上限")
@@ -806,6 +1055,38 @@ class WorkerSupervisor:
         step_id = args.get("step_id")
         if step_id is not None and str(step_id) != plan.step_id:
             raise StoreCallRejected(f"op {op!r} 的 step_id={step_id!r} 不是本 step（{plan.step_id}）")
+
+    async def _assert_step_current(self, plan: StepPlan) -> None:
+        """执行副作用前核对「本 step 的这一代仍归本实例」（R14，§6.2.3 / §6.3）。
+
+        只核 execution_id/step_id 挡不住被接管的旧子进程：它能用同一对 id 继续写账本。
+        这里再核库里的 `epoch` 与 `owner_instance_id`；结果按 `heartbeat_seconds` 缓存
+        （心跳成功同样会刷新缓存），把每个块多出来的一次往返摊到一个心跳周期里。
+        """
+        now = time.monotonic()
+        if now < self._fence_valid_until:
+            return
+        row = await self._with_backpressure(
+            lambda: self.db.fetch_one(
+                "SELECT epoch, owner_instance_id FROM dfc_exec_step"
+                " WHERE execution_id = %s AND step_id = %s",
+                (plan.execution_id, plan.step_id),
+            ),
+            action="核对 step 属主",
+        )
+        if (
+            row is None
+            or int(row["epoch"]) != int(plan.epoch)
+            or str(row["owner_instance_id"] or "") != self.owner_instance_id
+        ):
+            current = "行不存在" if row is None else (
+                f"epoch={row['epoch']} owner={row['owner_instance_id'] or '-'}"
+            )
+            raise StaleEpoch(
+                f"step {plan.execution_id}/{plan.step_id} 已不归本实例（库里 {current}，"
+                f"计划 epoch={plan.epoch} owner={self.owner_instance_id}）：旧代次不得写账本（§6.3）"
+            )
+        self._fence_valid_until = now + max(1.0, self.heartbeat_seconds)
 
     async def _guard_same_id_digest(self, op: str, args: dict[str, Any]) -> None:
         """同 ID 不同摘要立即拒绝（§3.6.3）；同 ID 同摘要放行，由 `store.*` 自己幂等。"""
@@ -874,6 +1155,33 @@ class WorkerSupervisor:
         except (OSError, EOFError) as exc:
             log.warning("回 store_result 失败（子进程可能已退出，step=%s）：%s", plan.step_id, exc)
 
+    async def _service_tick(
+        self, proc: Any, plan: StepPlan, outcome: StepOutcome, next_heartbeat: float
+    ) -> tuple[float, bool]:
+        """一拍监管动作：续租 → 读停止意图 → 观察排空；返回 (下次心跳时刻, 是否继续监管)。
+
+        R15：这一拍原来只在「管道读空」的那个分支里做，`_supervise` 处理完任何一帧都
+        `continue` 回到轮询；出帧密集的 step（高频 progress、连续 store_call）因此可以把
+        续租无限推后，租约到期后被 `reclaim_expired_steps` 判 lost。现在每帧之后都调用
+        这里，只有真正到点时才续租，未到点只是空转（返回原时刻）。
+        """
+        if time.monotonic() < next_heartbeat:
+            return next_heartbeat, True
+        try:
+            await self._heartbeat(plan)
+        except LeaseLost as exc:
+            log.error("失租，终止子进程：%s", exc)
+            outcome.fail_kind = "lease_lost"
+            outcome.fail_reason = str(exc)
+            outcome.status = STEP_LOST
+            self._terminate(proc)
+            return next_heartbeat, False
+        # 停止意图（§6.4）：与心跳同频读一次，命中就发停止帧，子进程在块边界退出
+        await self._consume_control_intent(plan)
+        # A08：停止后的每一拍都观察一次排空进度（有界、可观察；超时先 fence）
+        await self._observe_drain(plan, proc, outcome)
+        return time.monotonic() + self.heartbeat_seconds, True
+
     async def _supervise(self, proc: Any, conn: Any, plan: StepPlan, outcome: StepOutcome) -> None:
         """监管循环：读帧、落收据、推计数、心跳；终帧出现后仍把管道读空再收尾。"""
         done: dict[str, Any] | None = None
@@ -895,6 +1203,12 @@ class WorkerSupervisor:
                         done = dict(data)
                     elif kind == ipc.FRAME_ERROR:
                         error = dict(data)
+                    elif kind == ipc.FRAME_LOOKUP_CALL:
+                        # C.2.4.3：算子不做 IO，维表查询只能落到连库的父进程。
+                        # 只读、不推进状态；失败回 `ok:false` 带 `lookup_*` kind。
+                        next_heartbeat = await self._serve_lookup_call(
+                            proc, conn, plan, data, next_heartbeat=next_heartbeat
+                        )
                     elif kind == ipc.FRAME_STORE_CALL:
                         # §3.6.3：子进程的持久化请求由父进程代执行；子进程阻塞等
                         # PREPARED_ACK，期间这里照常续租、读控制意图（可发 stop）。
@@ -903,24 +1217,14 @@ class WorkerSupervisor:
                         )
                     else:
                         log.warning("忽略未知帧类型 %r（step=%s）", kind, plan.step_id)
-                    continue
                 if not proc.is_alive():
                     break
-                if time.monotonic() >= next_heartbeat:
-                    try:
-                        await self._heartbeat(plan)
-                    except LeaseLost as exc:
-                        log.error("失租，终止子进程：%s", exc)
-                        outcome.fail_kind = "lease_lost"
-                        outcome.fail_reason = str(exc)
-                        outcome.status = STEP_LOST
-                        self._terminate(proc)
-                        break
-                    # 停止意图（§6.4）：与心跳同频读一次，命中就发停止帧，子进程在块边界退出
-                    await self._consume_control_intent(plan)
-                    # A08：停止后的每一拍都观察一次排空进度（有界、可观察；超时先 fence）
-                    await self._observe_drain(plan, proc, outcome)
-                    next_heartbeat = time.monotonic() + self.heartbeat_seconds
+                # R15：处理完一帧**不**直接 continue——原来只在「管道读空」那一拍续租，
+                # 出帧密集（高频 progress/store_call）的 step 会被自己的管道节奏把续租
+                # 一直推后，租约过期后 `reclaim_expired_steps` 把正常执行判成 lost。
+                next_heartbeat, alive = await self._service_tick(proc, plan, outcome, next_heartbeat)
+                if not alive:
+                    break
         except BackpressureTimeout as exc:
             log.error("数据库不可用超过背压上限，终止子进程：%s", exc)
             outcome.fail_kind = "db_unavailable"
@@ -993,6 +1297,18 @@ class WorkerSupervisor:
         status = str(data.get("status") or STEP_FAILED)
         if status not in TERMINAL_STEP_STATUSES:
             status = STEP_FAILED
+        fail_kind = data.get("fail_kind")
+        fail_reason = data.get("fail_reason")
+        # R15：终帧说成功、子进程却非零退出时不报成功。§6.2.1 要求「父进程 final flush
+        # 且子进程退出后」才允许提交成功终态；退出码非零说明终帧之前/之后有崩溃
+        # （收尾、析构、atexit 里抛错），产物与账本是否一致不可知。
+        if status == STEP_SUCCEEDED and outcome.child_exitcode not in (None, 0):
+            status = STEP_FAILED
+            fail_kind = "child_exit"
+            fail_reason = (
+                f"子进程申告成功但非零退出（exitcode={outcome.child_exitcode}）："
+                "终帧不可信，不得提交成功终态（§6.2.1）"
+            )
         await self._persist_event(plan, data)
         outcome.blocks_in = max(outcome.blocks_in, int(data.get("blocks_in") or 0))
         outcome.blocks_out = max(outcome.blocks_out, int(data.get("blocks_out") or 0))
@@ -1004,8 +1320,8 @@ class WorkerSupervisor:
             plan,
             outcome,
             status,
-            fail_kind=data.get("fail_kind"),
-            fail_reason=data.get("fail_reason"),
+            fail_kind=fail_kind,
+            fail_reason=fail_reason,
         )
 
     # -- 落库 ---------------------------------------------------------------- #
@@ -1411,21 +1727,34 @@ class WorkerSupervisor:
             self._terminate(proc)
 
     async def _heartbeat(self, plan: StepPlan) -> None:
-        """心跳：续租 + 刷 step.lease_expire（§6.2.3 任务心跳 30s）。"""
+        """心跳：续租 + 刷 step.lease_expire（§6.2.3 任务心跳 30s）。
+
+        R14：刷 `lease_expire` 的条件 UPDATE 必须看 `rowcount`。落到 0 行说明库里的
+        epoch 已经不是本代（被重派推进）或行被删——续租成功不代表这一步还归自己，
+        这时必须抛 `StaleEpoch` 让父进程收手，而不是当作心跳"成功"继续写账本。
+        """
         if not await self.renew_lease():
             raise LeaseLost(f"续租失败：{LEASE_ROLE}/{self.lease_scope} epoch={self.lease_epoch} 已失效")
         expire = timeutil.utcnow() + timedelta(seconds=self.lease_ttl)
 
-        async def _write() -> None:
-            await self.db.execute(
-                """
-                UPDATE dfc_exec_step SET lease_expire = %s, rev = rev + 1
-                 WHERE execution_id = %s AND step_id = %s AND epoch = %s
-                """,
-                (expire, plan.execution_id, plan.step_id, plan.epoch),
-            )
+        async def _write() -> bool:
+            async with self.db.transaction() as conn:
+                cur = await conn.execute(
+                    """
+                    UPDATE dfc_exec_step SET lease_expire = %s, rev = rev + 1
+                     WHERE execution_id = %s AND step_id = %s AND epoch = %s
+                    """,
+                    (expire, plan.execution_id, plan.step_id, plan.epoch),
+                )
+                return cur.rowcount > 0
 
-        await self._with_backpressure(_write, action="刷新 step 心跳")
+        if not await self._with_backpressure(_write, action="刷新 step 心跳"):
+            raise StaleEpoch(
+                f"step 心跳被 fence：{plan.execution_id}/{plan.step_id} epoch={plan.epoch} "
+                f"已不是库里的当前代际（§6.3 旧代次不得续活）"
+            )
+        # 心跳刚证明了「本代仍归本实例」，store 副作用的核对可以沿用这个结论
+        self._fence_valid_until = time.monotonic() + max(1.0, self.heartbeat_seconds)
 
     async def _ensure_heartbeat_seconds(self) -> None:
         if self.heartbeat_seconds:

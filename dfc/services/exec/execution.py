@@ -22,6 +22,7 @@ from dfc.common import ids, timeutil
 from dfc.common.errors import ApiError, bad_param
 from dfc.common.paging import paged
 from dfc.services.auth import perm as perm_module
+from dfc.services.exec import eval_context as eval_context_service
 from dfc.services.exec import source_alerts as source_alerts_service
 from dfc.services.node.node import QUOTA_SOURCE_DEFAULT, capacity_of
 from dfc.services.system import bus_snapshot
@@ -805,19 +806,26 @@ async def _create_execution(
     # 失败即整笔回滚，不留下「已建执行但引用已撤销」的窗口。
     await _assert_references_usable(conn, source, user, step_ids)
     execution_id = ids.new_id(prefix)
+    run_id = ids.new_id("run_")
+    # O09（设计 `:712`）：求值上下文与执行身份**同事务**原子写入，此后只读。
+    # 重试/补数/重算都是新 execution → 新 seed、新身份，绝不复用父执行的序列。
+    frozen_context = eval_context_service.new_eval_context(
+        execution_id=execution_id, run_id=run_id
+    )
     await _run(
         conn,
         "INSERT INTO dfc_execution (id, flow_id, release, workspace_id, run_id, status, trigger_kind,"
         " trace_id, parent_trace_id, parent_id, started_at, elapsed_ms, blocks_total, blocks_done,"
         " rows_total, steps_done, steps_total, created_by, home_node, flow_owner, control_intent,"
-        " control_revision, recovery_state, bus_state, bus_manifest, bus_placement_revision, rev)"
-        " VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)",
+        " control_revision, recovery_state, bus_state, bus_manifest, bus_placement_revision, rev,"
+        " eval_context)"
+        " VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)",
         (
             execution_id,
             _text(source.get("flow_id")),
             _text(source.get("release")),
             _text(source.get("workspace_id")),
-            ids.new_id("run_"),
+            run_id,
             "queued",
             trigger_kind,
             ids.new_trace_id(),
@@ -841,6 +849,7 @@ async def _create_execution(
             json.dumps({}),
             0,
             0,
+            json.dumps(frozen_context, separators=(",", ":")),
         ),
     )
     created = await _fetch_one(conn, "SELECT * FROM dfc_execution WHERE id = %s", (execution_id,))

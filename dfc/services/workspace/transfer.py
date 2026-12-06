@@ -1458,6 +1458,14 @@ async def offboard_user(
     for entry in assignments:
         workspace_id = entry["workspace_id"]
         await scope.assert_member(db, user, workspace_id, write=True)
+        if str(entry["to_user_id"]) == str(user_id):
+            # 接收人就是本次离职的账号本人：资产会被转给一个紧接着就禁用的账号，
+            # 责任落到谁都进不去的地方（审计 S06）。
+            raise ApiError(
+                "transfer.owner_ineligible",
+                f"接收账号 {target['account']} 是本次离职的账号本人，不能接收自己的资产责任",
+                data={"user_id": str(user_id)},
+            )
         await _assert_target_owner(db, workspace_id, entry["to_user_id"])
         for item in entry["assets"]:
             key = (item["kind"], item["id"])
@@ -1486,6 +1494,16 @@ async def offboard_user(
             data={"missing": missing},
         )
 
+    # 「原 owner 负责的流程」必须在**改动归属之前**定下来：下面一旦把 flow 的 owner
+    # 改给接收人，再按原 owner 去查就查不到刚转走的那些流程，它们的定时器会继续跑
+    # （审计 S04）。人走了，计划就该停——无论责任接下来归谁。
+    pause_flow_ids = [
+        str(row["id"])
+        for row in await scope.rows(
+            db, "SELECT id FROM dfc_flow WHERE owner = ANY(%s) ORDER BY id", (owner_values,)
+        )
+    ]
+
     transferred: list[dict[str, Any]] = []
     for entry in assignments:
         to_user = await _load_user(db, entry["to_user_id"])
@@ -1507,14 +1525,15 @@ async def offboard_user(
             )
 
     # 暂停原 owner 负责的流程的定时器：人走了但计划照跑，等于没人负责的自动写库。
+    # `pause_flow_ids` 是改动归属前的命中集合，所以转走的流程也在里面（审计 S04）。
     paused_rows = await scope.rows(
         db,
         "WITH hit AS ("
         "  UPDATE dfc_schedule SET enabled = 0, next_run = NULL, paused_reason = %s"
-        "  WHERE enabled = 1 AND flow_id IN (SELECT id FROM dfc_flow WHERE owner = ANY(%s))"
+        "  WHERE enabled = 1 AND flow_id = ANY(%s)"
         "  RETURNING flow_id"
         ") SELECT flow_id FROM hit ORDER BY flow_id",
-        (PAUSED_REASON_OFFBOARDED, owner_values),
+        (PAUSED_REASON_OFFBOARDED, pause_flow_ids),
     )
     paused_schedule_ids = [str(item["flow_id"]) for item in paused_rows]
 

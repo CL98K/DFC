@@ -188,7 +188,7 @@
                 <span class="mono small nowrap">{{ row.ts ? fullTime(row.ts) : '—' }}</span>
               </template>
             </el-table-column>
-            <el-table-column label="操作" :width="opColWidth" align="right" fixed="right">
+            <el-table-column label="操作" align="left" :width="opColWidth" fixed="right" class-name="col-ops">
               <template #default="{ row }">
                 <div class="row-actions">
                   <el-button type="primary" v-if="canMaintain && row.kind === 'user'" link size="small" :loading="busyOp === row.op" @click="openEdit(row)">编辑</el-button>
@@ -324,7 +324,7 @@
               <el-table-column label="备注" min-width="120" show-overflow-tooltip>
                 <template #default="{ row }">{{ row.note || '—' }}</template>
               </el-table-column>
-              <el-table-column label="操作" width="132" fixed="right" align="right">
+              <el-table-column label="操作" align="left" width="132" fixed="right" class-name="col-ops">
                 <template #default="{ row }">
                   <div class="row-actions">
                     <el-button type="primary"
@@ -508,7 +508,7 @@
                   </el-popover>
                 </template>
               </el-table-column>
-              <el-table-column label="操作" width="64" align="center">
+              <el-table-column label="操作" align="left" width="64" class-name="col-ops">
                 <template #default="{ $index }">
                   <el-button link type="danger" size="small" @click="removeField(inputFields, $index)">删除</el-button>
                 </template>
@@ -550,7 +550,7 @@
                   />
                 </template>
               </el-table-column>
-              <el-table-column label="操作" width="64" align="center">
+              <el-table-column label="操作" align="left" width="64" class-name="col-ops">
                 <template #default="{ $index }">
                   <el-button link type="danger" size="small" @click="removeField(outputFields, $index)">删除</el-button>
                 </template>
@@ -1307,7 +1307,9 @@ async function submitForm() {
     return
   }
   // 分类是必填项：服务端允许空值（落 NULL），拦在界面这层，避免建出没法归组的算子。
-  if (!categories.value.length) {
+  // 这里必须看表单自己的下拉数据源 formCategories（跟着「所属空间」加载），
+  // categories 是列表页的分类计数用清单：空间未选/尚未加载时不代表没有分类（F14）
+  if (!formCategories.value.length) {
     formError.value = { message: '请先在业务空间内创建分类', kind: 'local' }
     return
   }
@@ -1315,8 +1317,12 @@ async function submitForm() {
     formError.value = { message: '请选择分类', kind: 'local' }
     return
   }
-  // 参数声明已从表单移除：保留后端字段，提交空对象（值映射/过滤参数走接口或模板）
-  const params = {}
+  // 参数声明已从表单移除：新建没有参数可带（空对象）；编辑必须原样带回后端已有的
+  // params —— 否则保存一次草稿就把算子声明的参数全部清空（F14）
+  const params =
+    formMode.value === 'edit' && editDetail.value && editDetail.value.params
+      ? editDetail.value.params
+      : {}
   let inputSchema
   let outputSchema
   try {
@@ -1635,9 +1641,10 @@ async function doOffline(row) {
 async function doDeleteOp(row) {
   try {
     await ElMessageBox.confirm(
-      `确认删除「${row.name || row.op}」的<b>全部版本</b>？无法恢复；被流程引用时会拒绝，请改用下线。`,
+      // 算子名来自用户输入：不能当 HTML 渲染，否则名字里的标签/脚本会注入确认框（F12）
+      `确认删除「${row.name || row.op}」的全部版本？无法恢复；被流程引用时会拒绝，请改用下线。`,
       '删除算子',
-      { type: 'warning', confirmButtonText: '删除', cancelButtonText: '取消', dangerouslyUseHTMLString: true },
+      { type: 'warning', confirmButtonText: '删除', cancelButtonText: '取消' },
     )
   } catch (e) {
     return

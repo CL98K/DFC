@@ -1492,7 +1492,9 @@ async def put_member(
     found = await scope.row(
         db,
         "SELECT id, status, revision, member_revision FROM dfc_workspace"
-        " WHERE id = %s FOR UPDATE",
+        # 墓碑（`deleted_at` 非空）不算「空间还在」：与 `update_workspace` 同一口径，
+        # 永久删除登记之后成员写一律 404，否则 SUPER 还能给已删除的空间加人（审计 S05）。
+        " WHERE id = %s AND deleted_at IS NULL FOR UPDATE",
         (str(workspace_id),),
     )
     if found is None:

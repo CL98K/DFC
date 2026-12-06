@@ -783,8 +783,56 @@ def _visible_gaps(meta: dict[str, Any], window_from: int, window_to: int) -> lis
 # ----------------------------------------------------------------------
 # 写入：单写者、原子提交
 # ----------------------------------------------------------------------
-def _prune(directory: Path, meta: dict[str, Any], now: datetime) -> None:
-    """按 64MiB / 14d / 单源上限淘汰最旧分段，并留显式 gap。"""
+def _global_bytes(meta: dict[str, Any] | None = None) -> int:
+    """spool 全局占用（当前代次 + 退役字节）；``meta`` 是尚未落盘的本源最新状态。"""
+    own = str((meta or {}).get("source_id") or "")
+    total = 0
+    for item in _all_metas():
+        if own and item.get("source_id") == own:
+            continue
+        total += int(item.get("bytes") or 0) + int(item.get("retired_bytes") or 0)
+    if meta is not None:
+        total += int(meta.get("bytes") or 0) + int(meta.get("retired_bytes") or 0)
+    return total
+
+
+def _enforce_global_budget(directory: Path, meta: dict[str, Any], now: datetime,
+                           *, extra: int) -> None:
+    """增长路径也守全局预算（SYS08）。
+
+    登记闸门（`_register_checks`）只在新来源登记时裁量，既有来源持续增长仍可
+    越过 ``GLOBAL_QUOTA_BYTES``（单源配额 × 槽位数远大于全局预算）。这里在
+    落盘前按全局口径复查：先裁本来源最旧分段（全局压力，不是保留期到期），
+    仍不够就拒写并告警，绝不"先写超再等 GC"。
+    """
+    projected = _global_bytes(meta) + int(extra)
+    if projected <= GLOBAL_QUOTA_BYTES:
+        return
+    shortfall = projected - GLOBAL_QUOTA_BYTES
+    own = int(meta.get("bytes") or 0)
+    if own >= shortfall:
+        _prune(directory, meta, now, budget=max(0, own - shortfall))
+        projected = _global_bytes(meta) + int(extra)
+        if projected <= GLOBAL_QUOTA_BYTES:
+            return
+    log.warning(
+        "service_log: 全局 spool 预算已满，拒绝来源 %s 的新批次（%s > %s）",
+        meta.get("source_id"), projected, GLOBAL_QUOTA_BYTES,
+    )
+    _notify_capacity_alert("global_bytes", projected, GLOBAL_QUOTA_BYTES)
+    raise ApiError("common.rate_limited", "日志存储预算已满，请联系管理员")
+
+
+def _prune(directory: Path, meta: dict[str, Any], now: datetime, *,
+           budget: int | None = None) -> None:
+    """按 ``budget``（默认 64MiB）/ 14d 淘汰最旧分段，并留显式 gap。
+
+    ``budget`` 允许调用方按全局预算临时收紧（见 `_enforce_global_budget`）：
+    全局 spool 越线时先把本来源最旧分段裁掉，裁剪原因如实记 ``capacity``。
+    默认值在调用时读取模块常量（测试会 monkeypatch ``SOURCE_QUOTA_BYTES``）。
+    """
+    if budget is None:
+        budget = SOURCE_QUOTA_BYTES
     segments: list[dict[str, Any]] = list(meta.get("segments") or [])
     dropped: list[dict[str, Any]] = []
     cutoff = now - timedelta(seconds=RETENTION_SECONDS)
@@ -798,7 +846,7 @@ def _prune(directory: Path, meta: dict[str, Any], now: datetime) -> None:
             too_old = parse_rfc3339(oldest["stored_at"]) < cutoff
         except (KeyError, ValueError, TypeError):
             too_old = False
-        if total <= SOURCE_QUOTA_BYTES and not too_old:
+        if total <= budget and not too_old:
             break
         segments.pop(0)
         total -= int(oldest.get("bytes") or 0)
@@ -807,7 +855,7 @@ def _prune(directory: Path, meta: dict[str, Any], now: datetime) -> None:
         return
     gaps = list(meta.get("gaps") or [])
     for segment in dropped:
-        reason = "capacity" if total + int(segment.get("bytes") or 0) > SOURCE_QUOTA_BYTES else "expired"
+        reason = "capacity" if total + int(segment.get("bytes") or 0) > budget else "expired"
         gaps.append(
             {
                 "from_sequence": int(segment["first"]),
@@ -854,6 +902,7 @@ def _commit(directory: Path, meta: dict[str, Any], *,
             for entry in ordered
         ]
         body = b"".join(records)
+        _enforce_global_budget(directory, meta, now, extra=len(body))
         offsets: list[int] = []
         cursor = 0
         for record in records:
@@ -1326,6 +1375,12 @@ async def heartbeat_control_source(*, source_id: str, component: str,
             )
             _register_checks(directory, meta)
         current = int(meta.get("generation") or 1)
+        if generation < current:
+            # 与批次入口同口径：已关闭代际的心跳不得把来源刷成"活着"。
+            raise ApiError(
+                "log.cursor_expired",
+                "该日志代际已关闭，迟到的旧代际心跳不再接收",
+            )
         if instance_id and meta.get("instance_id") and meta.get("instance_id") != instance_id:
             # 换实例：优先按代次隔离；旧进程已退出时同代次接管心跳，让页面
             # 看到当前进程身份；旧写者仍活着则继续拒绝。
@@ -1462,7 +1517,15 @@ def read_page(source_id: str, *, after: int | None = None, limit: int = DEFAULT_
                 continue
             start_index = 0
             if position >= int(segment["first"]):
-                start_index = position - int(segment["first"]) + 1
+                # `sequence - first` 定位只对「段内序列稠密」成立；显式 gap 会让
+                # 段内出现空洞（审查 SYS06）：此时按差值算索引会越过真实位置、
+                # 跳过未读条目。稠密时走 offsets 快路径，否则从头顺序扫并用
+                # `sequence <= position` 去重。
+                first_seq = int(segment["first"])
+                last_seq = int(segment["last"])
+                count = int(segment.get("count") or 0)
+                if count == last_seq - first_seq + 1:
+                    start_index = position - first_seq + 1
             for line in _iter_segment_lines(
                 directory / segment["name"], segment, start_index
             ):

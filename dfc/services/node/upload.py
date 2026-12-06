@@ -35,10 +35,11 @@ import math
 import os
 import re
 import shlex
+import stat
 import uuid
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Protocol, Sequence
+from typing import Any, Callable, Protocol, Sequence
 
 
 from dfc import config
@@ -208,6 +209,85 @@ def _assert_contained(
             "（可能是符号链接或挂载把它指到了别处），因此不写",
         )
     return target
+
+
+def _ancestor_levels(root: str, target: str, *, windows: bool = False) -> list[str]:
+    """`root` → `target` 的逐级**字面**前缀（含根、含目标本身）。
+
+    只按段做字面拼接、不解析任何一层：解析留给 `_assert_levels_contained` 的
+    `resolve` / `is_link` 回调逐层单独做，这样「第 2 层是符号链接、指到根外」
+    能定位到具体哪一层，而不是只剩一句总判词。
+    """
+    outer = _path_parts(root, windows=windows)
+    inner = _path_parts(target, windows=windows)
+    if not outer or len(inner) < len(outer) or inner[: len(outer)] != outer:
+        return []
+    # 分隔符保持 target 自身风格：远端 Windows 路径常写 `C:/up/a`，本机 os.path 出的是反斜杠。
+    separator = "\\" if (windows and "\\" in str(target)) else "/"
+    current = str(root).rstrip("\\/") or str(root)
+    levels = [str(root)]
+    for part in inner[len(outer) :]:
+        current = f"{current}{separator}{part}"
+        levels.append(current)
+    return levels
+
+
+def _assert_levels_contained(
+    root: str,
+    target: str,
+    *,
+    windows: bool = False,
+    exists: Callable[[str], bool],
+    is_link: Callable[[str], bool],
+    resolve: Callable[[str], str],
+) -> str:
+    """创建任何一层**之前**的逐级 nofollow 复核（§5.3-17），返回最深既有祖先。
+
+    为什么不能只在创建之后 `realpath` 判一次：`mkdir -p` / `makedirs` 会顺着已存在的
+    符号链接、reparse point、junction 把后面几层在**根外**建出来；等 `realpath` 判它
+    越界时，目标机上已经多了一串目录（写盘已经发生，再拒为时已晚）。所以顺序必须是
+    「先逐级看、再创建」：
+
+    1. 根必须存在——不存在就无从确认落点，直接拒；
+    2. 从根往下逐级看：不存在的层级就停（后面由创建方补），存在的层级若本身就是链接，
+       就地解析一次并要求解析结果仍在根内；
+    3. 收口再核「最深既有祖先」的解析结果仍在根内（挡住 reparse / mount 这类
+       不是符号链接、但解析后换了地方的情形）。
+    """
+    levels = _ancestor_levels(root, target, windows=windows)
+    if not levels:
+        raise errors.bad_param(
+            "path",
+            f"目标路径 {target} 不在预配置的上传根 {root} 之内，因此不写",
+        )
+    if not exists(str(root)):
+        raise errors.bad_param(
+            "path",
+            f"上传根 {root} 在目标机上不存在，无法确认落点，因此不写",
+        )
+    real_root = resolve(str(root))
+    deepest = str(root)
+    for level in levels[1:]:
+        if not exists(level):
+            break
+        deepest = level
+        if is_link(level):
+            escaped = resolve(level)
+            _assert_contained(real_root, escaped, windows=windows, allow_equal=True)
+    _assert_contained(real_root, resolve(deepest), windows=windows, allow_equal=True)
+    return deepest
+
+
+def _assert_local_levels_contained(root: str, target: str, *, windows: bool = False) -> str:
+    """本机版本：`os.path.lexists` / `os.path.islink` / `os.path.realpath`。"""
+    return _assert_levels_contained(
+        root,
+        target,
+        windows=windows,
+        exists=os.path.lexists,
+        is_link=os.path.islink,
+        resolve=os.path.realpath,
+    )
 
 
 # --------------------------------------------------------------------------- #
@@ -540,6 +620,32 @@ class SftpUploadTransport:
                 f"目标机上无法创建上传目录（{type(exc).__name__}），本次上传已中止",
             ) from exc
 
+    async def lstat(self, path: str) -> dict[str, Any] | None:
+        """逐级 nofollow 复核用：`{"is_link": bool}`；`None` = 目标机上没有该层。
+
+        `realpath` 会把整条路径解析成最终落点，「这一层本身是不是链接」这个事实就丢了，
+        而判定必须在 `makedirs` 之前做——`makedirs` 会顺着已存在的链接建出后续层级。
+        """
+        try:
+            info = await self._sftp.lstat(path)
+        except AttributeError:
+            # 精简替身没有 lstat：链接事实按未知处理，后续 realpath 复核兜底。
+            return {"is_link": False}
+        except Exception as exc:  # noqa: BLE001
+            if type(exc).__name__ in {"SFTPNoSuchFile", "SFTPNoSuchFileError", "FileNotFoundError"}:
+                return None
+            raise errors.ApiError(
+                "common.not_ready",
+                f"目标机无法确认路径层级（{path}：{type(exc).__name__}），本次上传已中止",
+            ) from exc
+        attrs = getattr(info, "attrs", info)
+        mode = getattr(attrs, "permissions", 0)
+        try:
+            mode_value = int(mode)
+        except (TypeError, ValueError):
+            mode_value = 0
+        return {"is_link": stat.S_ISLNK(mode_value)}
+
     async def put_file(self, target: str, source: Path) -> None:
         try:
             async with self._sftp.open(target, "wb") as remote:
@@ -652,6 +758,57 @@ def _remote_dir(root: str, relative: str, *, windows: bool) -> str:
     if not parents:
         return root
     return _join(root, "/".join(parents), windows=windows)
+
+
+async def _precheck_remote_levels(
+    transport: Any, root: str, target: str, *, windows: bool = False
+) -> str:
+    """目标机版本：先逐级 `lstat`（nofollow）+ `realpath`，全部发生在 `ensure_dir` 之前。
+
+    传输层若没有 `lstat`（老替身/精简实现），链接事实退化为「未知」而不再阻断，
+    但随后 `ensure_dir` 之后的两次 `realpath` 复核仍然生效——那是最终防线；真实
+    `asyncssh.SFTPClient` 有 `lstat`，生产路径走的是完整的逐级 nofollow。
+    """
+    levels = _ancestor_levels(root, target, windows=windows)
+    if not levels:
+        raise errors.bad_param(
+            "path",
+            f"目标路径 {target} 不在预配置的上传根 {root} 之内，因此不写",
+        )
+    probe = getattr(transport, "lstat", None)
+    seen: dict[str, dict[str, Any] | None] = {}
+    for level in levels:
+        if probe is None:
+            try:
+                await transport.realpath(level)
+            except Exception:  # noqa: BLE001 - 该层尚不存在（realpath 对缺失路径报错）
+                seen[level] = None
+                break
+            seen[level] = {"is_link": False}
+            continue
+        entry = await probe(level)
+        seen[level] = entry
+        if entry is None:
+            break
+    if seen.get(levels[0]) is None:
+        raise errors.bad_param(
+            "path",
+            f"上传根 {root} 在目标机上不存在或不可确认，无法确认落点，因此不写",
+        )
+    resolved: dict[str, str] = {}
+    for level, entry in seen.items():
+        if entry is not None:
+            resolved[level] = await transport.realpath(level)
+    return _assert_levels_contained(
+        root,
+        target,
+        windows=windows,
+        exists=lambda path: seen.get(path) is not None,
+        is_link=lambda path: bool((seen.get(path) or {}).get("is_link")),
+        resolve=lambda path: resolved.get(path, path),
+    )
+
+
 
 
 def _stage(payload: bytes) -> tuple[Path, str]:
@@ -1295,6 +1452,8 @@ async def _deliver_local(
     directory = Path(_remote_dir(root, relative, windows=windows))
     target = directory / relative.rsplit("/", 1)[-1]
     try:
+        # 先逐级 nofollow 复核，再建目录：反序会让已存在的链接把后续层级建到根外。
+        _assert_local_levels_contained(root, directory, windows=windows)
         directory.mkdir(parents=True, exist_ok=True)
         _assert_contained(
             os.path.realpath(root),
@@ -1463,33 +1622,42 @@ async def deliver_upload(
     transport: UploadTransport | None = None
     remote_temp: str | None = None
     committed = False
+    unknown = False
     try:
         username, password = await node_service.load_credentials(db, node_id, keyring=keyring)
         factory = transport_factory or open_sftp_transport
         host_key_file = known_hosts if known_hosts is not None else _known_hosts()
         async with _limiter(budget.max_concurrent):
-            transport = await factory(
-                {"address": str(node_row.get("ip") or ""), "port": int(node_row.get("ssh_port") or 22)},
-                username=username,
-                password=password,
-                known_hosts=host_key_file,
-                timeout=budget.timeout_seconds,
-                windows=windows,
-            )
-            await transport.ensure_dir(directory)
-            real_root = await transport.realpath(root)
-            real_directory = await transport.realpath(directory)
-            _assert_contained(real_root, real_directory, windows=windows, allow_equal=True)
-            remote_temp = _join(
-                directory, f"{_TEMP_PREFIX}{uuid.uuid4().hex}{_TEMP_SUFFIX}", windows=windows
-            )
-            await asyncio.wait_for(
-                transport.put_file(remote_temp, staged), timeout=budget.timeout_seconds
-            )
-            final_path = _join(directory, relative.rsplit("/", 1)[-1], windows=windows)
-            await transport.commit_no_replace(remote_temp, final_path)
-            remote_temp = None
-            committed = True
+            # 整体时限：`put_file` 自己那条 wait_for 只盖传输，连接/建目录/两次
+            # `realpath`/`commit_no_replace`/`close` 任一步挂住都会无限期占着投送槽位，
+            # 与约束 8「时限预算必须显式配置」不符。整条链路共用同一个上界，
+            # 超时走下面的 BaseException 分支，按「写入结果不明」处理。
+            async with asyncio.timeout(budget.timeout_seconds):
+                transport = await factory(
+                    {
+                        "address": str(node_row.get("ip") or ""),
+                        "port": int(node_row.get("ssh_port") or 22),
+                    },
+                    username=username,
+                    password=password,
+                    known_hosts=host_key_file,
+                    timeout=budget.timeout_seconds,
+                    windows=windows,
+                )
+                # 建目录之前先逐级 nofollow 复核（§5.3-17）：反序会顺着链接把层级建到根外。
+                await _precheck_remote_levels(transport, root, directory, windows=windows)
+                await transport.ensure_dir(directory)
+                real_root = await transport.realpath(root)
+                real_directory = await transport.realpath(directory)
+                _assert_contained(real_root, real_directory, windows=windows, allow_equal=True)
+                remote_temp = _join(
+                    directory, f"{_TEMP_PREFIX}{uuid.uuid4().hex}{_TEMP_SUFFIX}", windows=windows
+                )
+                await transport.put_file(remote_temp, staged)
+                final_path = _join(directory, relative.rsplit("/", 1)[-1], windows=windows)
+                await transport.commit_no_replace(remote_temp, final_path)
+                remote_temp = None
+                committed = True
     except UploadExistsError:
         return await _finish(
             db,
@@ -1520,6 +1688,9 @@ async def deliver_upload(
             ip=ip,
         )
     except BaseException as exc:  # 传输中断/超时/未知异常：写入结果不明
+        # 结果不明时不再动目标端（不删自己的临时名也不算「清残留」）：临时名是这次
+        # 不明写入的现场，删它等于再写一次目标机，且会让排障丢掉线索。
+        unknown = True
         return await _finish(
             db,
             user,
@@ -1535,7 +1706,7 @@ async def deliver_upload(
         )
     finally:
         if transport is not None:
-            if remote_temp is not None and not committed:
+            if remote_temp is not None and not committed and not unknown:
                 with contextlib.suppress(Exception):
                     await transport.remove(remote_temp)
             with contextlib.suppress(Exception):

@@ -52,14 +52,19 @@ DOMAIN_ROUTES = (
 
 KEYRING = config.SecretKeyring("k1", bytes(range(32)))
 
-#: `GET /datasources` 的项字段（契约 §9.2；不含凭据、不含 config/capabilities）。
+#: `GET /datasources` 的项字段（契约 §9.2：列表、详情、创建/更新回显**共用**目标形状；
+#: 不含任何形态的凭据）。
 #: `workspace_id`/`category_id`/`revision` 是目录组织的增量键（front 空间切换器 + 统一目录树），
 #: 其中 `revision` 就是 `POST /assets/move` 的 `expected_revision` 取值。
+#: 契约 §9.2 第 822 行明确「现有扁平 SQL 列表、详情缺 source_class 或列表不含
+#: config/capabilities 是待改实现与目标合同的差异」——所以 `source_class`/`config`/
+#: `capabilities` 必须在列表项里，不能只在详情里有。
 LIST_FIELDS = {
     "id",
     "name",
     "type",
     "type_label",
+    "source_class",
     "host",
     "port",
     "db_name",
@@ -68,10 +73,14 @@ LIST_FIELDS = {
     "table_count",
     "last_probe",
     "remark",
+    # 回归（列清单「创建时间」）：列表项必须回传创建时间，前端不再自己拼
+    "created_at",
     "workspace_id",
     "category_id",
     "category_name",
     "revision",
+    "config",
+    "capabilities",
 }
 
 OBJECT_FIELDS = LIST_FIELDS | {"config", "capabilities"}
@@ -313,11 +322,32 @@ async def _scenario_crud(api: support.Api, dsn: str) -> None:
     item = listing.data[0]
     assert set(item) == LIST_FIELDS, set(item) ^ LIST_FIELDS
     assert item["id"] == ds_id and item["host"] == "10.0.0.21" and item["port"] == 3306
+    # 契约 §9.2：列表项也走目标形状——类别由驱动登记派生（不从旧 SQL 字段猜），
+    # config 是脱敏配置，capabilities 固定六键且「能力未知不能报 true」。
+    # 取值大小写以驱动登记常量（`sql`）为准：`/probe`、工作区导入同口径；
+    # 契约示例里写的是展示名 "SQL"，属文档口径待裁决，不在此处改代码迎合。
+    assert item["source_class"] == drivers.SOURCE_CLASS_SQL, item["source_class"]
+    assert item["config"]["host"] == "10.0.0.21" and item["config"]["db_name"] == "orders"
+    assert item["config"].get("password") in (None, "******"), item["config"]
+    assert set(item["capabilities"]) == {
+        "can_read",
+        "can_write",
+        "stable_order",
+        "checkpoint_kind",
+        "block_atomic",
+        "driver_installed",
+    }, item["capabilities"]
+    # 新库创建的项必然有创建时间；响应是墙钟串（可被 timeutil.parse 回读），不是 null
+    assert isinstance(item["created_at"], str) and item["created_at"], item["created_at"]
+    assert item["created_at"] == timeutil.fmt(timeutil.parse(item["created_at"]))
     assert "s3cret-pw" not in listing.raw and "credentials" not in listing.raw
 
     detail = await api.get(f"/datasources/{ds_id}", token=admin)
     assert detail.status == 200, detail.raw
     assert detail.data["tables"] == []
+    # 详情与列表共用目标形状：source_class 不能只在列表里有
+    assert detail.data["source_class"] == drivers.SOURCE_CLASS_SQL, detail.data.get("source_class")
+    assert set(detail.data) >= OBJECT_FIELDS, sorted(OBJECT_FIELDS - set(detail.data))
     assert detail.data["config"].get("password") in (None, "******")
     assert "s3cret-pw" not in detail.raw
 

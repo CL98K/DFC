@@ -142,7 +142,7 @@
         size="small"
         @row-click="openDetail"
       >
-        <!-- 名称与方向同组；空间列固定宽度，剩余宽度交给「最近修改」一列吸收，
+        <!-- 名称与方向同组；空间列固定宽度，剩余宽度交给「最近修改」一列吸收（创建时间另设定宽列），
              这样名称后面不会拉开一大段空白，类型也紧跟着空间 -->
         <el-table-column label="空间" width="210" class-name="ws-name-col">
           <template #default="{ row }">
@@ -153,12 +153,14 @@
             </div>
           </template>
         </el-table-column>
-        <el-table-column label="类型" width="100">
+        <!-- pill 实测宽 75px（含边框），列宽减 24px 单元格内边距后必须留出余量，
+             否则 EP 默认 .el-table .cell 的 ellipsis 会补「…」（用户 21:13 报的缺陷） -->
+        <el-table-column label="类型" width="108">
           <template #default="{ row }">
             <span class="pill info"><span class="dot-sm"></span>{{ moduleTypeLabel(row.module_type) }}</span>
           </template>
         </el-table-column>
-        <el-table-column label="状态" width="96">
+        <el-table-column label="状态" width="112">
           <template #default="{ row }">
             <span class="pill" :class="row.status === 'active' ? 'ok' : ''">
               <span class="dot-sm"></span>{{ row.status === 'active' ? '启用中' : '已归档' }}
@@ -187,17 +189,24 @@
             <span class="mono nowrap" title="记录修订号，每次可写操作 +1">r{{ dash(row.revision) }}</span>
           </template>
         </el-table-column>
+        <!-- 创建时间独立成列，与连接清单/模型清单同序：创建时间 → 最近修改。
+             口径与「最近修改」一致：tabular-nums、次要灰度、缺值显示「—」；
+             窄屏随其余次要列（.col-secondary）一起横向滚动查看，不挤压空间列。 -->
+        <el-table-column label="创建时间" width="170" class-name="ws-time-col col-secondary" header-class-name="col-secondary">
+          <template #default="{ row }">
+            <div class="ws-time" :title="fullTime(row.created_at)">{{ row.created_at || '—' }}</div>
+          </template>
+        </el-table-column>
         <el-table-column label="最近修改" min-width="200" class-name="ws-time-col col-secondary" header-class-name="col-secondary">
           <template #default="{ row }">
-            <div class="ws-time" :title="`最近修改 ${fullTime(row.updated_at)} · 创建 ${fullTime(row.created_at)}`">
+            <div class="ws-time" :title="`最近修改 ${fullTime(row.updated_at)}`">
               {{ fullTime(row.updated_at) }}
             </div>
-            <div class="ws-time-sub">创建 {{ fullTime(row.created_at) }}</div>
           </template>
         </el-table-column>
         <!-- 操作列固定右侧，只留三个入口，全部 @click.stop，不打断整行点击展开：
              编辑 / 删除（删墓碑，不可撤销）/ 归档或解除归档（状态变更，可再启用） -->
-        <el-table-column label="操作" width="160" fixed="right" class-name="op-col" align="right">
+        <el-table-column label="操作" align="left" width="160" fixed="right" class-name="op-col col-ops">
           <template #default="{ row }">
             <div v-if="canManage" class="row-actions">
               <el-button link type="primary" size="small" @click.stop="openEdit(row)">编辑</el-button>
@@ -381,7 +390,7 @@
             size="small"
             empty-text="这个空间还没有成员。超级管理员添加账户后，成员才能在空间内获得动作。"
           >
-            <el-table-column label="账号" width="200" show-overflow-tooltip>
+            <el-table-column label="账号" min-width="150" show-overflow-tooltip>
               <template #default="{ row }">
                 <div class="cell-name">{{ row.account || row.user_id }}</div>
                 <div class="muted small cell-sub">{{ row.name || '—' }}</div>
@@ -396,7 +405,7 @@
                 </div>
               </template>
             </el-table-column>
-            <el-table-column label="空间动作" min-width="240">
+            <el-table-column label="空间动作" min-width="160">
               <template #default="{ row }">
                 <div class="cell-chips">
                   <template v-if="actionEntries(row).length">
@@ -415,19 +424,25 @@
                 </div>
               </template>
             </el-table-column>
-            <el-table-column label="备注" width="150" show-overflow-tooltip>
+            <el-table-column label="备注" min-width="110" show-overflow-tooltip>
               <template #default="{ row }">
                 <span class="small">{{ row.note || '—' }}</span>
               </template>
             </el-table-column>
+            <!-- 创建时间：后端 list_members 已投影 created_at（缺值空串），口径与清单页一致 -->
+            <el-table-column label="创建时间" width="170" class-name="ws-time-col col-secondary">
+              <template #default="{ row }">
+                <div class="ws-time" :title="fullTime(row.created_at)">{{ row.created_at || '—' }}</div>
+              </template>
+            </el-table-column>
             <el-table-column label="最近变更" width="168">
               <template #default="{ row }">
-                <el-tooltip :content="`创建于 ${fullTime(row.created_at)}`" placement="top">
+                <el-tooltip :content="`最近修改 ${fullTime(row.updated_at)}`" placement="top">
                   <span class="mono small">{{ fullTime(row.updated_at) }}</span>
                 </el-tooltip>
               </template>
             </el-table-column>
-            <el-table-column v-if="canManage" label="操作" width="124" fixed="right" align="right">
+            <el-table-column v-if="canManage" label="操作" align="left" width="124" fixed="right" class-name="col-ops">
               <template #default="{ row }">
                 <div class="row-actions">
                   <el-button link type="primary" size="small" @click="openMemberActions(row)">配置动作</el-button>
@@ -496,7 +511,7 @@
                 <span class="mono small">{{ fullTime(row.updated_at) }}</span>
               </template>
             </el-table-column>
-            <el-table-column label="操作" width="160" fixed="right" align="right">
+            <el-table-column label="操作" align="left" width="160" fixed="right" class-name="col-ops">
               <template #default="{ row }">
                 <div class="row-actions">
                   <el-button link type="primary" size="small" @click="renameCat(row)">改名</el-button>
@@ -579,7 +594,7 @@
                 <el-tag size="small" :type="refTagType(row.state)" effect="plain">{{ refStateText(row.state) }}</el-tag>
               </template>
             </el-table-column>
-            <el-table-column label="操作" width="100" fixed="right" align="right">
+            <el-table-column label="操作" align="left" width="100" fixed="right" class-name="col-ops">
               <template #default="{ row }">
                 <div class="row-actions">
                   <el-button v-if="row.state === 'active'" link type="danger" size="small" @click="revokeRef(row)">撤销</el-button>
@@ -983,7 +998,9 @@ async function submitForm() {
       ElMessage.error((e && e.message) || '保存空间失败，请稍后重试')
     }
   } finally {
-    catSaving.value = false
+    // 复位自己这一路的忙碌标志：复位成 catSaving 会让「保存空间」按钮永远转圈、
+    // 同时误放新建分类的按钮（F08）
+    saving.value = false
   }
 }
 
@@ -1391,7 +1408,8 @@ async function createCat() {
     else if (e && e.err === 'common.bad_param') ElMessage.warning('分类名称不合法：不能为空，也不超过 128 个字符')
     else ElMessage.error((e && e.message) || '新建分类失败，请稍后重试')
   } finally {
-    saving.value = false
+    // 同理：新建分类复位 catSaving（F08）
+    catSaving.value = false
   }
 }
 
@@ -1905,6 +1923,17 @@ onMounted(reloadAll)
   line-height: 22px;
 }
 .cell-chips .pill { height: 22px; line-height: 22px; box-sizing: border-box; }
+/* pill 不参与收缩：列宽已按实测宽留足，这里再加一道「不压扁、不换行」，
+   防止窄屏/字号放大后又被 .cell 的 ellipsis 补「…」。时间列同样强制单行。 */
+:deep(.el-table .cell > .pill),
+:deep(.cell-chips .pill) {
+  flex: 0 0 auto;
+  white-space: nowrap;
+}
+
+:deep(.ws-time) {
+  white-space: nowrap;
+}
 
 /* 账号单元格第二行（姓名）：单行省略，不再把行高顶起来 */
 .cell-sub {

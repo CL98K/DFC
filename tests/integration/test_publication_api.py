@@ -227,7 +227,9 @@ async def _seed_model(
                     float(node.get("y") or 0),
                     120.0,
                     60.0,
-                    json.dumps({}, ensure_ascii=False),
+                    # 发布路径要按 structure/mapping 复核整图声明，夹具必须带上节点自己
+                    # 的 spec（空 spec 会被当作「缺少 structure」拒绝）。
+                    json.dumps(node.get("spec") or {}, ensure_ascii=False),
                 ),
             )
         )
