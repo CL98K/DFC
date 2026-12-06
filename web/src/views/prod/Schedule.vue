@@ -141,7 +141,7 @@
                 <div class="cell-sub mono">版本号 {{ row.revision }}</div>
               </template>
             </el-table-column>
-            <el-table-column label="操作" width="72" fixed="right">
+            <el-table-column label="操作" align="left" width="72" fixed="right" class-name="col-ops">
               <template #default="{ row }">
                 <div class="row-actions">
                   <el-button link size="small" type="primary" @click="gotoFlow(row)">流程详情</el-button>

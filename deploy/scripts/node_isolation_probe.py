@@ -21,8 +21,9 @@
            且 state ∈ {ok, isolated, verified}（大小写不敏感）
            且 state == "ok" 时 detail 非空
 
-   FAIL  ⇔ 上述任一不满足；state ∈ {unknown, error, failed, not_isolated} 一律 FAIL，
-           未知 state 也 FAIL（闭集之外不猜）。
+   FAIL  ⇔ 上述任一不满足；state ∈ {unknown, missing, partial, unavailable,
+           error, failed, not_isolated} 一律 FAIL（契约 §5.3 第 23 条点名
+           前四项均非 PASS），未知 state 也 FAIL（闭集之外不猜）。
 
 用法::
 
@@ -51,7 +52,18 @@ EXIT_FAIL = 1
 EXIT_USAGE = 2
 
 PASS_STATES = frozenset({"ok", "isolated", "verified"})
-FAIL_STATES = frozenset({"unknown", "error", "failed", "not_isolated"})
+FAIL_STATES = frozenset(
+    {
+        # 契约 §5.3 第 23 条点名的四项：unknown/missing/partial/unavailable 均非 PASS。
+        "unknown",
+        "missing",
+        "partial",
+        "unavailable",
+        "error",
+        "failed",
+        "not_isolated",
+    }
+)
 DETAIL_REQUIRED_FOR = frozenset({"ok"})
 
 CRITERIA = """\
@@ -60,7 +72,8 @@ CRITERIA = """\
   2. payload.ready is True
   3. payload.roles.node.status == "active"
   4. payload.dependencies.worker_isolation 是对象且含 state
-  5. state.lower() ∈ {ok, isolated, verified}；unknown/error/failed/not_isolated/其它 = FAIL
+  5. state.lower() ∈ {ok, isolated, verified}；unknown/missing/partial/unavailable/
+     error/failed/not_isolated/其它 = FAIL（前四项由契约 §5.3 第 23 条点名）
   6. state == "ok" 时 detail 必须非空（说明隔离依据）
 说明
   * roles 只有 api/sched/resource/node，worker 与 node 同主机，不列 worker 是设计如此；
@@ -95,9 +108,46 @@ def unwrap(payload: Any) -> dict[str, Any]:
     return root
 
 
+def _role_entries(value: Any) -> list[dict[str, Any]]:
+    """把 readiness 的 `roles` 规范成「条目对象」列表（两种形状都吃）。
+
+    契约里 `/api/v1/readiness` 的 `roles` 是**数组**：
+    `[{"role": "node", "instance_id": ..., "state": "active"}, ...]`
+    （`docs/design/接口契约.md:1853`），真机 readiness 也是这个形状
+    （`deploy/evidence/task38-node-isolation-admission.txt:34`）。早期版本只按
+    `{"node": {...}}` 的字典读，于是数组输入被 `_as_dict()` 吞成 `{}`，
+    `node_role_active` 恒 false。这里两种形状都支持，并容忍条目里用 `name`
+    代替 `role` 的写法（部分自报接口用 `name`）。
+    """
+    if isinstance(value, dict):
+        # 字典形状：role 名在 key 上，条目内部可能不重复写 role。
+        entries: list[dict[str, Any]] = []
+        for name, item in value.items():
+            entry = _as_dict(item)
+            if not entry:
+                continue
+            if not str(entry.get("role") or entry.get("name") or "").strip():
+                entry = {**entry, "role": str(name)}
+            entries.append(entry)
+        return entries
+    if isinstance(value, list):
+        return [_as_dict(item) for item in value if isinstance(item, dict)]
+    return []
+
+
+def _find_role(value: Any, role: str) -> dict[str, Any]:
+    """在两种 `roles` 形状里找 `role` 条目；找不到返回 `{}`（按缺失处理）。"""
+    wanted = role.strip().lower()
+    for entry in _role_entries(value):
+        label = str(entry.get("role") or entry.get("name") or "").strip().lower()
+        if label == wanted:
+            return entry
+    return {}
+
+
 def assess(payload: Any) -> Assessment:
     body = unwrap(payload)
-    roles = _as_dict(body.get("roles"))
+    roles = body.get("roles")
     dependencies = _as_dict(body.get("dependencies"))
     isolation = dependencies.get("worker_isolation")
 
@@ -106,7 +156,7 @@ def assess(payload: Any) -> Assessment:
         Check("ready", body.get("ready") is True, f"ready={body.get('ready')!r}")
     )
 
-    node_role = _as_dict(roles.get("node"))
+    node_role = _find_role(roles, "node")
     node_status = str(
         node_role.get("state") or node_role.get("status") or ""
     ).strip().lower()

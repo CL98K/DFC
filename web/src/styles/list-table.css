@@ -72,8 +72,8 @@
   display: flex;
   flex-wrap: nowrap;
   align-items: center;
-  /* 操作按钮统一贴右：所有列表页的操作列都用 align="right"，左侧不再留一段空白 */
-  justify-content: flex-end;
+  /* 用户口径：所有列表页的操作列都靠左，按钮组从左侧贴齐其它列，右侧不留一段空白 */
+  justify-content: flex-start;
   gap: 10px;
   white-space: nowrap;
 }
@@ -284,7 +284,7 @@
 .dfc-card-actions {
   display: flex;
   flex-wrap: wrap;
-  justify-content: flex-end;
+  justify-content: flex-start;
   gap: 12px;
   border-top: 1px solid var(--el-border-color-lighter);
   padding-top: 8px;
@@ -305,6 +305,15 @@
 .dfc-list-table .el-table__header-wrapper th .cell { white-space: nowrap; }
 .dfc-list-table .el-table__header-wrapper th .cell,
 .dfc-list-table .el-table__body td .cell { padding-left: 12px; padding-right: 12px; }
+/*
+  操作列（页面里标了 class-name="col-ops"）：按钮组靠左后，右侧那 12px 内边距就是
+  "与右侧边界的空白"，这里收敛掉；只作用于操作列自己的 td，不影响数字/文本列。
+  选择器带 .el-table 前缀是为了压过上面那条 padding-right: 12px（不改 !important）。
+*/
+.el-table .el-table__body td.col-ops .cell,
+.dfc-list-table .el-table__body td.col-ops .cell {
+  padding-right: 0;
+}
 
 /* 危险项优先于上一条主色规则（删除/重置/卸载/下线保持红） */
 .row-actions .el-button.is-link.el-button--danger { color: var(--el-color-danger); }

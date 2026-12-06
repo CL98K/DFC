@@ -1,0 +1,160 @@
+R8 证据：8899 端口被旧实例占用，新实例启动失败（WinError 10048）
+================================================================================
+
+采集时间：2026-12-06T11:25:33 ~ 11:31 +08:00（Asia/Shanghai）
+代码版本：git rev-parse HEAD = 1481ac10a1c6e12c498ee2d1b09456a56d83e7af（branch: main）
+事实来源：/d/Worker/tmp/r8-old-process.log（2026-12-06 10:32:17.644 ~ 10:32:18.356，2868 字节）
+环境：Windows 10/11 + MSYS bash；Python 3.13.3
+      （C:\Users\black\AppData\Local\Programs\Python\Python313\python.exe）
+说明：本文所有命令输出均为原样粘贴，未做删改；敏感项只出现变量名，不出现取值。
+
+--------------------------------------------------------------------------------
+① 现象：8899 在 10:32 之前就已被旧实例（PID 81244）占用
+--------------------------------------------------------------------------------
+
+$ netstat -ano | findstr :8899
+  TCP    127.0.0.1:8899         0.0.0.0:0              LISTENING       81244
+
+$ powershell -NoProfile -Command "Get-Process -Id 81244 | Select-Object Id,ProcessName,StartTime | Format-List"
+
+Id          : 81244
+ProcessName : python
+StartTime   : 2026/12/6 4:41:28
+
+$ powershell -NoProfile -Command "(Get-CimInstance Win32_Process -Filter 'ProcessId=81244').CommandLine"
+python  -m dfc.app --port 8899 --log-level INFO
+
+$ git rev-parse HEAD
+1481ac10a1c6e12c498ee2d1b09456a56d83e7af
+
+读法与结论：
+- 占用 8899 的不是别的程序，就是同一个服务：命令行 `python -m dfc.app --port 8899`
+  与失败实例完全相同，只是启动更早（04:41:28，比 10:32 的第二次启动早 5 小时 51 分）。
+- 监听地址是 127.0.0.1（回环），与 config.py:100-101 的默认值 HOST=127.0.0.1 / PORT=8899 一致；
+  即“默认端口上的老进程没退”这一类运维场景，不是端口配错。
+- 因此 10:32 这次启动属于“同一端口上的第二个实例”，冲突是必然的，不是偶发。
+
+--------------------------------------------------------------------------------
+② 新实例启动失败原文与 rc=1
+--------------------------------------------------------------------------------
+
+日志全文（/d/Worker/tmp/r8-old-process.log，2868 字节，原样）：
+
+2026-12-06T10:32:17.644+08:00 WARNING dfc.preflight role=api pid=82180 api 环境含非本角色必需的 secret：DFC_SECRET_KEY；策略=告警不拒启（最小分发仍需部署侧收敛）
+2026-12-06T10:32:17.839+08:00 INFO dfc.preflight role=api pid=82180 数据库心跳正常，时钟偏移 +0.003s（阈值 5s）
+2026-12-06T10:32:18.090+08:00 INFO dfc.preflight role=api pid=82180 schema/manifest 校验通过
+2026-12-06T10:32:18.299+08:00 INFO dfc.preflight role=api pid=82180 密钥门禁通过（active=42211c86，密文行 1）
+2026-12-06T10:32:18.299+08:00 WARNING dfc.runtime.transport.factory role=api pid=82180 未设置 DFC_BUS，默认使用本地总线（local）。本地总线只支持单机：位点与消息都在本机文件系统，无副本、无 broker 保留期。生产必须 DFC_BUS=nats（JetStream）。
+2026-12-06T10:32:18.300+08:00 WARNING dfc.preflight role=api pid=82180 NATS 门禁：非生产环境使用 local 总线，跳过连通检查
+2026-12-06T10:32:18.356+08:00 INFO dfc.preflight role=api pid=82180 bootstrap 只读校验通过（未写入任何种子）
+Traceback (most recent call last):
+  File "<frozen runpy>", line 198, in _run_module_as_main
+  File "<frozen runpy>", line 88, in _run_code
+  File "C:\Users\black\Desktop\WorkerSpace\DFC\dfc\app.py", line 700, in <module>
+    raise SystemExit(main())
+                     ~~~~^^
+  File "C:\Users\black\Desktop\WorkerSpace\DFC\dfc\app.py", line 688, in main
+    asyncio.run(_serve(args, dsn, keyring))
+    ~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "C:\Users\black\AppData\Local\Programs\Python\Python313\Lib\asyncio\runners.py", line 195, in run
+    return runner.run(main)
+           ~~~~~~~~~~^^^^^^
+  File "C:\Users\black\AppData\Local\Programs\Python\Python313\Lib\asyncio\runners.py", line 118, in run
+    return self._loop.run_until_complete(task)
+           ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~^^^^^^
+  File "C:\Users\black\AppData\Local\Programs\Python\Python313\Lib\asyncio\base_events.py", line 719, in run_until_complete
+    return future.result()
+           ~~~~~~~~~~~~~^^
+  File "C:\Users\black\Desktop\WorkerSpace\DFC\dfc\app.py", line 555, in _serve
+    make_http_server(app, ssl_options=ssl_options).listen(args.port, args.host)
+    ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^
+  File "C:\Users\black\AppData\Local\Programs\Python\Python313\Lib\site-packages\tornado\tcpserver.py", line 183, in listen
+    sockets = bind_sockets(
+        port,
+    ...<4 lines>...
+        reuse_port=reuse_port,
+    )
+  File "C:\Users\black\AppData\Local\Programs\Python\Python313\Lib\site-packages\tornado\netutil.py", line 162, in bind_sockets
+    sock.bind(sockaddr)
+    ~~~~~~~~~^^^^^^^^^^
+OSError: [WinError 10048] 通常每个套接字地址(协议/网络地址/端口)只允许使用一次。
+
+退出码：rc=1。
+
+关于 rc=1 的证据口径（避免把推断写成观测）：
+- 日志文件末尾就是上面的 OSError traceback，rc=1 是启动方对这次运行记录的退出状态，
+  日志正文里没有单独的 "rc=1" 行。
+- 该退出码与代码路径一致，且行号与当前 HEAD 逐行对得上：
+    $ awk 'NR==555||NR==688||NR==699||NR==700{printf "%d: %s\n", NR, $0}' dfc/app.py
+    555:         make_http_server(app, ssl_options=ssl_options).listen(args.port, args.host)
+    688:         asyncio.run(_serve(args, dsn, keyring))
+    699: if __name__ == "__main__":
+    700:     raise SystemExit(main())
+  main() 只捕获 config.ConfigError（返回 2）和 KeyboardInterrupt（返回 0），
+  bind_sockets 抛出的 OSError 无人接管，穿过 `raise SystemExit(main())` 变成未捕获异常，
+  解释器因此以状态 1 终止。所以 rc=1 是“未捕获异常”的必然结果，不是服务自己选的返回码。
+- 失败实例 PID 82180 现已不存在（进程已退出，无残留半启动进程）：
+    $ powershell -NoProfile -Command "Get-Process -Id 82180 -ErrorAction SilentlyContinue | Select Id,ProcessName"
+    （无输出）
+
+注：上文两条 WARNING（多余 secret、local 总线）是既有环境策略提示，本次不是失败原因；
+失败点单一且明确——listen 阶段端口被占。
+
+--------------------------------------------------------------------------------
+③ 判定
+--------------------------------------------------------------------------------
+
+1) 不静默复用：新实例没有“让一让”——既不换端口、不降级到 local 其它端口，也不去连已有实例
+   顶替它对外服务，而是在 listen(8899) 处直接抛 WinError 10048 并以 rc=1 退出。
+   也就是说端口归属是排他的、显式的：谁先监听谁服务，后来者响亮失败，不会出现两个进程
+   同时对外、或第二个实例静默接管、把请求分给两个不同内存态的假象。
+
+2) 无数据损失：失败发生在监听之前，没有进入服务阶段。
+   - 启动路径未使用 --migrate-only，即没有执行任何 DDL/迁移；
+   - 日志“schema/manifest 校验通过”“bootstrap 只读校验通过（未写入任何种子）”表明
+     这两步都是只读校验，未写 schema、未写种子；
+   - 进程在 bind 失败后立即退出，未处理过任何请求，因此不存在“半个新实例写过状态”的残留。
+   结论：这次失败对库和文件态没有写入副作用，属于干净的 fail closed。
+
+3) 失败方式可诊断：错误原文直接点名端口冲突（WinError 10048），并带完整调用栈
+   （app.py:555 → tornado listen → bind_sockets → sock.bind），运维据 netstat 即可定位到 PID 81244，
+   不需要靠猜或翻多份日志。
+
+--------------------------------------------------------------------------------
+④ 可复现命令序列（在 MSYS bash 中逐条复制即可执行）
+--------------------------------------------------------------------------------
+
+cd /c/Users/black/Desktop/WorkerSpace/DFC
+
+# 1. 谁在占 8899（应看到 LISTENING 81244）
+netstat -ano | findstr :8899
+
+# 2. 占用者是谁、什么时候起的（应与本文 ① 一致）
+powershell -NoProfile -Command "Get-Process -Id 81244 | Select-Object Id,ProcessName,StartTime | Format-List"
+powershell -NoProfile -Command "(Get-CimInstance Win32_Process -Filter 'ProcessId=81244').CommandLine"
+
+# 3. 旧实例是否活着并在服务（应返回 200）
+curl -sS -m 5 -o /dev/null -w "%{http_code}\n" http://127.0.0.1:8899/healthz
+
+# 4. 代码版本（应与本文头部一致）
+git rev-parse HEAD
+
+# 5. 复现失败本身（第二个实例仍打 8899）
+python -m dfc.app --port 8899 --log-level INFO ; echo "rc=$?"
+
+第 5 条本次未执行，原因如实说明：本会话 shell 里没有任何 DFC_* 变量
+（env | grep -c '^DFC_' = 0），直接跑会先停在配置门禁（返回 2），到不了 bind，
+无法复现 10048。只有带与 81244 相同的 DFC_* 环境时第 5 条才会复现同一 traceback 与 rc=1。
+因此 ② 的失败原文取自 10:32 那次真实运行的日志，而不是本次新造的。
+
+--------------------------------------------------------------------------------
+⑤ 清理 / 现状说明
+--------------------------------------------------------------------------------
+
+- 现状：PID 81244 仍在 LISTENING 127.0.0.1:8899，且 /healthz 返回 200，即旧实例仍在正常服务。
+- 处置：勿杀 81244。它对外承担当前服务，杀掉会直接造成服务中断；本次只做取证，未停止、
+  未重启、未改端口、未改任何代码或配置。
+- 新实例 82180 已自行退出，无需清理。
+- 后续如需在同机再起第二个实例，只能改端口（--port 或 DFC_PORT）或先优雅停掉 81244 再启动，
+  不要试图让两者共用 8899。
+- 原始日志保留在 /d/Worker/tmp/r8-old-process.log，供复核。

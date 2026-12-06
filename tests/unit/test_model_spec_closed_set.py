@@ -45,7 +45,7 @@ def test_unknown_spec_key_rejected_with_node_and_key():
 
 def test_removed_key_transforms_rejected_with_hint():
     problems = m._spec_key_problems(
-        "节点「读日志」", "input", {"fields": [], "transforms": [{"kind": "json_parse"}]}
+        "节点「读日志」", "input", {"transforms": [{"kind": "json_parse"}]}
     )
     assert len(problems) == 1, _joined(problems)
     assert "transforms" in problems[0]
@@ -54,7 +54,7 @@ def test_removed_key_transforms_rejected_with_hint():
 
 def test_removed_key_test_data_points_to_samples():
     problems = m._spec_key_problems(
-        "节点「读订单」", "input", {"fields": [], "test_data": {"rows": []}}
+        "节点「读订单」", "input", {"test_data": {"rows": []}}
     )
     assert "test_data" in problems[0]
     assert "samples" in problems[0]
@@ -224,10 +224,29 @@ def _run_semantics(nodes, edges):
 
 
 def _chain(columns, output_fields):
+    """`start → vtable → output`；输出节点按新合同声明 `{structure, mapping}`。"""
     nodes = [
         _node("s1", "start", {"fields": [_field()]}),
         _node("v1", "vtable", {"columns": columns, "fields": columns}),
-        _node("o1", "output", {"fields": output_fields}),
+        _node(
+            "o1",
+            "output",
+            {
+                "structure": {
+                    "version": "dfc-io-tree-v1",
+                    "kind": "table",
+                    "fields": [dict(item) for item in output_fields],
+                },
+                "mapping": {
+                    "cardinality": "many",
+                    "record_path": [],
+                    "bindings": [
+                        {"column": item["name"], "path": [{"index": index}]}
+                        for index, item in enumerate(output_fields)
+                    ],
+                },
+            },
+        ),
     ]
     edges = [{"id": "e1", "from": "s1", "to": "v1"}, {"id": "e2", "from": "v1", "to": "o1"}]
     return nodes, edges
@@ -249,3 +268,40 @@ def test_output_subset_of_upstream_passes():
     nodes, edges = _chain([_field("order_id"), _field("amount", "decimal")],
                           [_field("amount", "decimal")])
     assert _run_semantics(nodes, edges) == [], _joined(_run_semantics(nodes, edges) or [])
+
+
+def test_io_table_binding_uses_first_connected_vtable():
+    """裁决第 88 条第 1 项：table 输入/输出绑定**实际连接的首张 vtable**，不另造内部表。
+
+    首张 vtable 没有的列，即便第二张 vtable 有，也要按「上游没有这一列」拒绝——
+    运行期冻结计划取的也是首张，两边口径必须一致。
+    """
+    nodes = [
+        _node("s1", "start", {"fields": [_field()]}),
+        _node("v1", "vtable", {"columns": [_field("order_id")], "fields": [_field("order_id")]}),
+        _node("v2", "vtable", {"columns": [_field("extra")], "fields": [_field("extra")]}),
+        _node(
+            "o1",
+            "output",
+            {
+                "structure": {
+                    "version": "dfc-io-tree-v1",
+                    "kind": "table",
+                    "fields": [_field("extra")],
+                },
+                "mapping": {
+                    "cardinality": "many",
+                    "record_path": [],
+                    "bindings": [{"column": "extra", "path": [{"index": 0}]}],
+                },
+            },
+        ),
+    ]
+    edges = [
+        {"id": "e1", "from": "s1", "to": "v1"},
+        {"id": "e2", "from": "s1", "to": "v2"},
+        {"id": "e3", "from": "v1", "to": "o1"},
+        {"id": "e4", "from": "v2", "to": "o1"},
+    ]
+    problems = _run_semantics(nodes, edges)
+    assert any("extra" in p and "子集" in p for p in problems), _joined(problems)

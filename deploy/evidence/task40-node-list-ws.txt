@@ -1,0 +1,133 @@
+# 任务 40「节点列表 / WS 三项」真机验证证据（dev / 127.0.0.1:5432/dfc）
+
+- 执行人：real-38-40（subagent）｜执行日期：2026-12-06 11:00–11:30（本机，MSYS bash + python 3.13.3）
+- 目标：两台 API 实例（既有 `127.0.0.1:8899`，PID 81244；本轮自起 `127.0.0.1:18902`）共用同一 dev 库，验证
+  ① 多实例下节点列表分页/排序是否乱序；② 60s 快照过期语义；③ 撤权后不复用缓存页
+- 实例一致性前提：两实例同库、同 `DFC_SECRET_KEY`（取自 `TEMP/dfc-dev.env`），18902 日志 `TEMP/logs/api-18902.log`
+- 未改产品代码；`dfc/`、`tests/`、`docs/`、`web/` 零改动
+
+## 结论（逐项）
+
+| 子项 | 结论 | 一句话 |
+| --- | --- | --- |
+| ① 多实例节点列表分页/排序 | **PASS** | 5 节点四状态夹具下，两实例 `page=1/2/3`、`size=200` 的 id 序列完全一致且严格 `id ASC`；契约排序键在主键上，无跨实例乱序 |
+| ② 60s 快照过期语义 | **PASS（语义正确）** | 冻结页跨数据变更保持不变；无 `snapshot_id` 时立即反映新数据并发新 id；62s 后旧 id → 404 `node.snapshot_not_found`；**但跨实例取快照 404（缺陷 D40-1）** |
+| ③ 撤权后不复用缓存页 | **PASS** | 撤掉 `normal.node` 后，该用户带**撤权前** `snapshot_id` 请求仍 403 `auth.forbidden`（权限门先于快照读取），未返回旧页；同刻 admin 200 |
+
+---
+
+## 夹具（dev 库，四状态 + 不同 heartbeat）
+
+```bash
+P="D:/LenovoSoftstore/pgsql/bin/psql.exe -h 127.0.0.1 -U postgres -d dfc"   # PGPASSWORD=111111
+$P -c "UPDATE dfc_node SET status='online',heartbeat_at=now() WHERE id='node_8b3f75df5ede';
+       UPDATE dfc_node SET status='lost',heartbeat_at='2026-12-06 07:00:00+08' WHERE id='node_2ccc191cd299';
+       UPDATE dfc_node SET status='draining',heartbeat_at='2026-12-06 07:30:00+08' WHERE id='node_2924476bd0f1';
+       UPDATE dfc_node SET status='pending',heartbeat_at=NULL WHERE id='node_44da59d412f1';
+       SELECT id,status,heartbeat_at FROM dfc_node ORDER BY id;"
+```
+```
+ node_2924476bd0f1 | draining | 2026-12-06 07:30:00+08
+ node_2ccc191cd299 | lost     | 2026-12-06 07:00:00+08
+ node_44da59d412f1 | pending  | (NULL)
+ node_8b3f75df5ede | online   | 2026-12-06 11:23:25+08
+ node_c40a6b19785f | online   | 2026-12-06 11:23:11+08
+```
+
+## ① 多实例分页/排序 — PASS
+
+采集脚本 `TEMP/b40_b1_raw.py`（原始输出 `TEMP/b1_raw.out`），两实例各自登录 admin 后逐页取：
+
+```
+== 实例 8899：分页 3 轮（size=2） ==
+page=1 HTTP 200 total=5 ids=['node_2924476bd0f1', 'node_2ccc191cd299'] statuses=['draining', 'lost'] snapshot_id=snp_d3ce12bac97d
+page=2 HTTP 200 total=5 ids=['node_44da59d412f1', 'node_8b3f75df5ede'] statuses=['pending', 'online']  snapshot_id=snp_5e68756e9549
+page=3 HTTP 200 total=5 ids=['node_c40a6b19785f']                      statuses=['online']            snapshot_id=snp_a9d0ab8b11d8
+size=200 HTTP 200 n=5 ids=['node_2924476bd0f1','node_2ccc191cd299','node_44da59d412f1','node_8b3f75df5ede','node_c40a6b19785f'] full_asc=True
+
+== 实例 18902：分页 3 轮（size=2） ==
+page=1 HTTP 200 total=5 ids=['node_2924476bd0f1', 'node_2ccc191cd299'] statuses=['draining', 'lost'] snapshot_id=snp_ccd9a990a31b
+page=2 HTTP 200 total=5 ids=['node_44da59d412f1', 'node_8b3f75df5ede'] statuses=['pending', 'online']  snapshot_id=snp_1e38d90c8dd1
+page=3 HTTP 200 total=5 ids=['node_c40a6b19785f']                      statuses=['online']            snapshot_id=snp_16fbb295dcb6
+size=200 HTTP 200 n=5 ids=[...同上...] full_asc=True
+
+== 两实例同刻同名请求对比 ==
+8899 : 200 [('node_2924476bd0f1','draining'),('node_2ccc191cd299','lost'),('node_44da59d412f1','pending'),
+            ('node_8b3f75df5ede','online'),('node_c40a6b19785f','online')]
+18902: 200 [同上逐项相同]
+一致： True
+```
+- 排序键：`dfc/services/node/node.py:509-522` `_list_nodes_rows_sql()` → `SELECT * FROM dfc_node{where} ORDER BY id ASC`（注释 :513 明示"用主键当 tiebreaker，不需要再叠 name；还能吃到主键索引"）→ 主键全序，跨实例/跨页稳定，天然无乱序。
+- 分页参数：`dfc/web/handlers/node.py:212` `paging.parse_paging()`，`:198` 显式 size 夹 1..200；`total` 是分页前总数（每页都返回 5）。
+- 结论：**PASS**（造 ≥3 节点、四状态/不同 heartbeat，两实例逐页对比 id 序列与状态完全一致）。
+
+## ② 60s 快照过期语义 — PASS（语义），跨实例 FAIL（缺陷）
+
+采集脚本 `TEMP/b23_raw.py`（原始输出 `TEMP/b23_raw.out`）。
+
+```
+## 步骤 1：建立快照 GET /api/v1/nodes?page=1&size=2 @8899
+HTTP 200 snapshot_id = snp_8cc464e98e12
+items = [["node_2924476bd0f1","online","2026-12-06 11:27:29"], ["node_2ccc191cd299","lost","2026-12-06 07:00:00"]]
+
+## 步骤 2：改库 node_2924476bd0f1 heartbeat -> 11:29:00（psql UPDATE 1）
+## 步骤 3：带旧 snapshot_id 再取（应冻结）
+HTTP 200 snapshot_id = snp_8cc464e98e12
+envelope keys = ['items','online_count','page','revision','size','snapshot_id','total']
+items = [... "2026-12-06 11:27:29" ...]  | 与建立时相同： True
+
+## 步骤 4：不带 snapshot_id 再取（立即反映）
+HTTP 200 snapshot_id = snp_6348fe4bec82
+items = [["node_2924476bd0f1","online","2026-12-06 11:29:00"], ...]
+
+## 步骤 5：跨实例 —— 8899 的 snapshot_id 拿去 18902
+{"http":404,"code":404,"err":"node.snapshot_not_found","message":"节点列表快照已失效，请重新订阅","data":{"snapshot_id":null}}
+
+## 步骤 6：等 62s 后再用旧 snapshot_id
+旧 snapshot_id -> {"http":404,"code":404,"err":"node.snapshot_not_found","message":"节点列表快照已失效，请重新订阅","data":null}
+不带 snapshot_id -> HTTP 200 snapshot_id = snp_d9765c31c8f7 items = ["11:29:00" ...]
+```
+- 冻结有效性：步骤 3 返回的仍是建立时的 `heartbeat_at=11:27:29`，而库里已是 `11:29:00` → 冻结页确实不随写变化。
+- 刷新：不带 `snapshot_id` 立即得到新数据 + 新 `snapshot_id`（响应体**没有** `refreshed`/`new_snapshot` 标志，只有 7 键 `items/total/page/size/online_count/snapshot_id/revision`）。
+- 到期：固定 TTL 60s（`dfc/services/node/node.py:100 SNAPSHOT_TTL_SECONDS = 60`），不滑动续期；62s 后旧 id 404，且契约统一文案「节点列表快照已失效，请重新订阅」（`:574-597 _snapshot_get`，对不存在/过期/主体不符/权限版本已变一律 `node.snapshot_not_found`）。
+- WS 侧：`dfc/services/realtime/snapshot.py` 的 nodes topic 直接复用这一 HTTP 冻结页（`MAX_NODES_PAGES_PER_SESSION`、`_PAGES`），因此 WS 推送的 60s 过期语义与上述 HTTP 一致（本环境未起 WS 客户端，语义以同源实现 + HTTP 实测为证）。
+- **FAIL 项：跨实例 404**。见缺陷 D40-1。
+
+## ③ 撤权后不复用缓存页 — PASS
+
+```
+## 步骤 1：POST /api/v1/users（Idempotency-Key=uuid4，权限版本 4）
+{"http":201,"code":0,"data":{"id":"u034405f76c0d","account":"b40_probe_u1","role":"normal"}}
+## 步骤 2：该用户登录后 GET /api/v1/nodes
+HTTP 200 n = 5 snapshot_id = snp_69336a21ed5c
+## 步骤 3：PUT /api/v1/permissions/normal，node=false（expected_permission_revision=4）
+撤权 HTTP 200 new revision = 6
+## 步骤 4：撤权后立刻请求
+无 snapshot_id            -> {"http":403,"code":403,"err":"auth.forbidden","message":"当前账号没有「节点管理」的访问权限","data":{"items":null,"snapshot_id":null}}
+带撤权前的 snapshot_id    -> {"http":403,"code":403,"err":"auth.forbidden","message":"当前账号没有「节点管理」的访问权限","data":{"items":null,"snapshot_id":null}}
+对照：admin 同刻          -> HTTP 200 n = 5
+## 步骤 5：还原 normal.node=true（夹具复原）
+还原 HTTP 200 new revision = 7；实测 normal.modules.node = True
+```
+- 关键点：带**撤权前**的 `snapshot_id` 也返回 403、`data.items=null` → 后端先过模块权限门（`required_perms`），再进 `list_nodes_page`；不存在"命中内存快照直接吐出旧页"的旁路。
+- 另注：`_snapshot_get` 还比对 `revision`（`node.py:583` 起），即便权限门被绕过，权限版本变更后的旧快照也会被判 `node.snapshot_not_found`——双保险。
+- 契约细节（非缺陷，但会绊脚本）：`Idempotency-Key` 必须是 **UUIDv4 形状**（`dfc/services/idempotency.py:231-236`，否则 400「重复提交标记的格式不对」）；建用户会 bump `permission_revision`，PUT 权限前必须重新 `GET /permissions` 取最新版本，否则 409 `permission.version_conflict`。
+
+## 缺陷
+
+### D40-1 节点列表快照是**进程内**字典 → 多实例下跨实例取快照 404（"60s 快照"在负载均衡下失效）
+- 位置：`dfc/services/node/node.py:108` `_SNAPSHOTS: dict[str, dict[str, Any]] = {}`（写入 `:531 _snapshot_put`、读取 `:574 _snapshot_get`，TTL 常量 `:100`，每主体上限 `:102 SNAPSHOT_MAX_PER_SUBJECT = 2`）；WS 回退页 `dfc/services/realtime/snapshot.py:93 _PAGES` 同样进程内（模块注释 `:60` 自述"只在 HTTP 侧不可用时作为回落…重启即失效"）
+- 最小复现：8899 建快照 `snp_8cc464e98e12` → 同一个 `snapshot_id` 向 18902 请求 → 404 `node.snapshot_not_found`（本文件「② 步骤 5」原文）
+- 影响：两实例+负载均衡时，客户端"订阅快照→翻页/刷新"的下一步大概率落到另一实例，得到 404 后被迫重建快照；若前端把 404 当"过期"，会出现 60s 内无端刷新。WS 侧同理（同源 `_PAGES`）
+- 建议（待产品定）：快照落 Redis/PG 共享，或把 `snapshot_id` 编码成包含筛选条件的自证 token（HMAC + 时间戳），让任何实例都能重建同一页
+
+### D40-2 多实例抢控制面日志槽位（观察项，非本项判据）
+- 18902 启动即报：`WARNING role=api pid=66012 ... ApiError: log.cursor_expired: 同一日志槽位已由其它实例登记，请使用新代际`
+- 位置线索：`dfc/services/.../log`（控制面日志游标）；影响：第二实例控制日志归属抖动，建议多实例场景显式分配槽位代际
+
+## 清理
+
+- 已停：自起 API 18902（PID 66012）、自起 worker（PID 83092）、自起 node agent（PID 67464）
+- 保留：既有 API 8899（PID 81244）、monitor（PID 77592）及其 scheduler/resource 子角色
+- 夹具复原：`normal` 角色 `node=true`（revision 7）；新增测试账号 `b40_probe_u1`（normal）保留未删；测试节点 `node_44da59d412f1 / node_8b3f75df5ede / node_2ccc191cd299 / node_2924476bd0f1` 的状态值留在 dev 库（`draining/lost/online/pending` 为夹具值）
+- 未执行 git 提交/推送

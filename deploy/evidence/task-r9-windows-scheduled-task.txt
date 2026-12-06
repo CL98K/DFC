@@ -1,0 +1,189 @@
+# 台账 R9：Windows 计划任务注册（DFCNodeAgent）真机验证
+
+- 执行时间：2026-12-06 11:11–11:15（本机 LAPTOP-VRCP42O5，Windows 10.0.19045.6466，当前用户 `black`，**非管理员**）
+- 结论：**FAIL（阻塞于权限，需管理员执行）**。目标命令形状（`/sc onstart` + `/ru black` + `/rl HIGHEST`）被系统拒绝，精确错误 `ERROR: Access is denied.`（退出码 1），任务未创建；因此 `/query /fo list /v`、`/run`、`/end`、`/delete` 对 `DFCNodeAgent` 无法执行（均返回 `ERROR: The system cannot find the file specified.`，退出码 1）。
+- 另有两项实测发现（与权限无关，属实现/文档缺陷，已在缺陷报告点名）：
+  1. 当前用户的 **task 库写权限与 schtasks 调用方式本身没问题**——同参数但 `/sc once` 的任务创建成功（退出码 0）。被拒的是「开机/登录触发器」「指定 /ru 运行身份」「/rl HIGHEST 提权」这些需要管理员授权的组合。
+  2. `/tr python -m dfc.cli.node_agent` 在计划任务环境里 **跑不起来**：任务 Start In 为 N/A（`schtasks` 无设置工作目录的参数），cwd 落到 `C:\Windows\System32`，`dfc` 未装进 site-packages，实测 `ModuleNotFoundError: No module named 'dfc'` → 任务 `Last Result: 1`。产品既有入口应是安装后的 console script `dfc-node`（`pyproject.toml:36`）或 `deploy/winsw/node-service.xml` 的 WinSW 包装，而不是 `python -m`。
+
+## 1. 目标命令（台账形状）
+
+```
+schtasks /create /tn DFCNodeAgent \
+  /tr "C:\Users\black\AppData\Local\Programs\Python\Python313\python.exe -m dfc.cli.node_agent --interval 10" \
+  /sc onstart /ru black /rl HIGHEST /f
+```
+
+（`python.exe` 与 `dfc.cli.node_agent` 取自本机 `python -c "import sys;print(sys.executable)"` 与 `python -m dfc.cli.node_agent --help`；`--help` 输出确认参数为 `--dsn/--log-level/--interval/--once/--node-id/...`。）
+
+实际执行（批处理经 `cmd /c`，日志 `C:\Users\black\AppData\Local\Temp\agent-r9-schtasks.log`，GBK 原文）：
+
+```
+===== ENV =====
+black
+cwd=C:\Users\black\AppData\Local\Temp
+Microsoft Windows [Version 10.0.19045.6466]
+TASK_CMD=C:\Users\black\AppData\Local\Programs\Python\Python313\python.exe -m dfc.cli.node_agent --interval 10
+
+===== [1] CREATE (sc onstart /ru black /rl HIGHEST) =====
+ERROR: Access is denied.
+CREATE_EXITCODE=1
+
+===== [2] QUERY /fo list /v =====
+ERROR: The system cannot find the file specified.
+QUERY_EXITCODE=1
+
+===== [3] RUN =====
+ERROR: The system cannot find the file specified.
+RUN_EXITCODE=1
+
+===== [5] END =====
+ERROR: The system cannot find the file specified.
+END_EXITCODE=1
+
+===== [6] DELETE =====
+ERROR: The system cannot find the file specified.
+DELETE_EXITCODE=1
+```
+
+首次尝试还出现过一次参数解析错误（保留以便区分「命令写错」与「权限不够」）：
+
+```
+ERROR: Invalid argument/option - '--interval'.
+Type "SCHTASKS /CREATE /?" for usage.
+```
+
+原因：`/tr` 的引号在批处理里被拆开，`-m dfc.cli...` 被当成 schtasks 自己的选项。修正为整体加引号后，错误就变成纯粹的 `Access is denied.`。证据日志 `agent-r9-schtasks.log` 里两种都留了。
+
+## 2. 变体矩阵（确认拒绝的确切来源）
+
+日志 `C:\Users\black\AppData\Local\Temp\agent-r9-variants.log`（`agent-r9-variants.bat`）与 `agent-r9-variants2.log`（`agent-r9-variants2.bat`）：
+
+| 变体 | 触发/身份/权限 | 结果 |
+| --- | --- | --- |
+| `/sc onstart /ru black /rl HIGHEST /f` | 开机 + 指定用户 + 最高权限 | `ERROR: Access is denied.` (1) |
+| `/sc onstart /ru black /f` | 开机 + 指定用户 | `ERROR: Access is denied.` (1) |
+| `/sc onlogon /ru black /rl HIGHEST /f` | 登录 + 指定用户 + 最高权限 | `ERROR: Access is denied.` (1) |
+| `/sc onlogon /ru black /f` | 登录 + 指定用户 | `ERROR: Access is denied.` (1) |
+| `/sc onstart /f`（不带 /ru） | 开机 + 当前用户 | `ERROR: Access is denied.` (1) |
+| `/sc onlogon /f`（不带 /ru） | 登录 + 当前用户 | `ERROR: Access is denied.` (1) |
+| `/sc onlogon /rl HIGHEST /f` | 登录 + 最高权限 | `ERROR: Access is denied.` (1) |
+| `/sc once /st 23:59 /f`（对照） | 单次 + 当前用户 | `SUCCESS: The scheduled task "DFCNodeAgentProbe" has successfully been created.` (0)，随后 delete 也 0 |
+
+推论：本机非管理员用户**不能**创建开机/登录触发的任务（这两种触发器需要在 `\` 根目录写受保护配置），也不能用 `/rl HIGHEST` 或 `/ru` 指定运行身份；但具备普通任务（`/sc once`）的注册/删除能力。台账要求的形状因此必须由**管理员**执行。
+
+## 3. 生命周期机制演示（同一台机、允许的形状）
+
+为证明 `/query /fo list /v`、`/run`、`/end`、`/delete` 在本机可用且能驱动 `dfc.cli.node_agent` 入口，用 `/sc once /st 23:59` 注册同名族任务 `DFCNodeAgentL1`（`/tr` 仍指 `python.exe -m dfc.cli.node_agent --help`），日志 `C:\Users\black\AppData\Local\Temp\agent-r9-lifecycle.log`：
+
+```
+[L1] CREATE /sc once /st 23:59
+SUCCESS: The scheduled task "DFCNodeAgentL1" has successfully been created.        (exit 0)
+
+----- L1 QUERY /fo list /v -----
+Folder: \
+HostName:                             LAPTOP-VRCP42O5
+TaskName:                             \DFCNodeAgentL1
+Next Run Time:                        2026/12/6 23:59:00
+Status:                               Ready
+Logon Mode:                           Interactive only
+Last Run Time:                        1999/11/30 0:00:00
+Last Result:                          267011
+Author:                               LAPTOP-VRCP42O5\black
+Task To Run:                          C:\Users\black\AppData\Local\Programs\Python\Python313\python.exe -m dfc.cli.node_agent --help
+Start In:                             N/A
+Run As User:                          black
+Schedule Type:                        One Time Only
+Start Time:                           23:59:00
+                                                                                    (exit 0)
+
+----- L1 RUN -----
+SUCCESS: Attempted to run the scheduled task "DFCNodeAgentL1".                      (exit 0)
+
+----- L1 QUERY AFTER RUN -----
+Last Run Time:                        2026/12/6 11:13:23
+Last Result:                          1                                            (exit 0)
+
+----- L1 END -----
+SUCCESS: The scheduled task "DFCNodeAgentL1" has been terminated successfully.      (exit 0)
+
+----- L1 DELETE -----
+SUCCESS: The scheduled task "DFCNodeAgentL1" was successfully deleted.              (exit 0)
+
+----- L1 QUERY AFTER DELETE -----
+ERROR: The system cannot find the file specified.                                   (exit 1)
+```
+
+`Last Result: 1` 已定位原因（不是权限）：
+
+```
+cd /c/Windows/System32
+python -c "import dfc"
+# ModuleNotFoundError: No module named 'dfc'
+python -m dfc.cli.node_agent --help ; echo $?
+# 1
+```
+
+即：任务能创建、能运行、能被终止与删除，但 `/tr` 里的 `python -m` 在无工作目录的调度环境下找不到包。可用修法（未实施，属产品/部署决策）：
+- 用安装后的 console script（`pyproject.toml:36` `dfc-node = "dfc.cli.node_agent:main"`）；
+- 或 `/tr "cmd /c cd /d <install_dir> && dfc-node ..."`；
+- 或按 `deploy/winsw/node-service.xml` 用 WinSW 包装（`<workingdirectory>` 由 XML 指定），并以 `schtasks /create /xml` 注册（`deploy/servicectl/README.md:29` 已把「XML 注册由运维人工执行」写成约定）。
+
+## 4. 逐条判据
+
+| 判据 | 结果 | 证据 |
+| --- | --- | --- |
+| 以当前用户注册 `/sc onstart /ru black /rl HIGHEST` 的 DFCNodeAgent | FAIL | `ERROR: Access is denied.`，退出码 1，任务不存在 |
+| `/query /fo list /v` | 不可达（任务未创建） | `ERROR: The system cannot find the file specified.` (1) |
+| `/run` | 不可达 | 同上 (1) |
+| `/end` | 不可达 | 同上 (1) |
+| `/delete` | 不可达 | 同上 (1) |
+| 记录精确错误文本 | PASS | `ERROR: Access is denied.`（原文，含退出码 1；见第 1 节） |
+| 生命周期机制本身可用 | PASS（对照任务） | `DFCNodeAgentL1` create/query/run/end/delete 全部成功，末次 query 退出码 1 表示已删除 |
+
+## 5. 清理
+
+- `DFCNodeAgent`：**未创建**，无需清理；`/query` 报 "cannot find the file specified" 可证无残留。
+- `DFCNodeAgentProbe`、`DFCNodeAgentV1/V2/V3`、`DFCNodeAgentW1/W2/W3`、`DFCNodeAgentL1`：均为本次临时任务，脚本内已逐个 `/delete`（或从未创建成功）；最后一次 `/query DFCNodeAgentL1` 返回 "cannot find the file specified"。
+- 临时批处理与日志留在 `C:\Users\black\AppData\Local\Temp\agent-r9-*.bat/.log`（非仓库路径），其中日志原文已摘录到本文件。
+- 未改 `dfc/`、`tests/`、`docs/`、`web/`；未 git commit/push；未触碰 8899/85456/75576/82244 进程。
+- 未执行「以管理员身份运行」的提权尝试（本会话无法提权，须用户手动以管理员开 shell 执行第 1 节命令）。
+
+## 6. 提权注册成功与实跑（2026-12-06 17:43–18:08，追加）
+
+用户以管理员 PowerShell 执行（非本会话提权）：
+
+```
+schtasks /create /tn "DFC-R9-NodeBoot" /tr "C:\Users\black\Desktop\WorkerSpace\DFC\TEMP\r9\dfc-r9-boot.cmd" /sc onstart /ru SYSTEM /rl HIGHEST /f
+成功: 成功创建计划任务 "DFC-R9-NodeBoot"。
+```
+
+管理员窗口 `/query /v /fo LIST` 关键字段（原文摘录）：
+
+| 字段 | 值 |
+| --- | --- |
+| 任务名 | `\DFC-R9-NodeBoot` |
+| 状态 | 就绪 |
+| 登录模式 | 交互方式/后台方式 |
+| 作为用户运行 | `SYSTEM` |
+| 计划类型 | 系统启动时 |
+| 要运行的任务 | `C:\Users\black\Desktop\WorkerSpace\DFC\TEMP\r9\dfc-r9-boot.cmd` |
+| 上次结果 | `267011`（创建后尚未运行） |
+
+`/run` 后任务拉起节点（日志 `TEMP/r9/node-boot.log`，原文摘录）：
+
+```
+node_agent_ready node_id=node@LAPTOP-VRCP42O5:88784 epoch=3 lease_scope=main
+node_agent_lease_keeper_started ttl=90s
+self_status component=dfc-node instance=node@LAPTOP-VRCP42O5:88784 readiness=ready
+node_tick node_id=node@LAPTOP-VRCP42O5:88784 epoch=3 nodes=5 online=3 by_status={"lost":1,"pending":1,"online":3}
+```
+
+心跳由 reporter 推进（任务本身不产心跳，设计缺口 83）：`dfc_node.heartbeat_at = 2026-12-06 18:06:06.602537+08`、`status = online`；reporter 日志 `第 1 次上报成功：已接收（可信度 good）`。reporter 使用既有有效令牌 `TEMP/agent66-node-token.txt`（其 sha256 前 16 位 `fea26b9980b98179` 与 `dfc_node_identity` 活动行一致）；`TEMP/token.txt`、`TEMP/ops36/node.token` 为无效令牌（401/拒绝）。
+
+失败与遗留（如实记录）：
+
+- 非管理员仍无法 `/query /v`、`/run`（Access denied）——本机注册与运行都被提权门槛约束。
+- 启动脚本必须写绝对 python 路径（`C:\Users\black\AppData\Local\Programs\Python\Python313\python.exe`）；裸 `python` 在 SYSTEM 账户下不可用。
+- 节点控制日志上传持续失败：`log.sequence_conflict: 同一行的事件已持久化内容冲突`（约每 30s 一次），不影响状态上报与心跳，但属待修缺陷（对应台账 87 的 cursor 代际问题）。
+- 未验证「重启操作系统后自动启动」：需真实重启并在开机后核对 `node-boot.log` 新增 `node_agent_ready` 与 `heartbeat_at` 前进；本证据只覆盖手动 `/run`。

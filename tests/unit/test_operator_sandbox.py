@@ -31,7 +31,7 @@ SAMPLE_ROWS = [
 
 
 def _require_engine() -> None:
-    if not sandbox.sandbox_available():
+    if not sandbox.engine_runnable():
         pytest.fail(
             "试算沙箱在本平台不可用："
             f"{sandbox.unavailable_detail()}（契约 §9.3.1 要求无法落实隔离时禁用此入口，"

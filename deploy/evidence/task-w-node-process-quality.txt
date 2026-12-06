@@ -1,0 +1,201 @@
+# 第 80 条真机证据：进程 CPU 唯一口径（单逻辑核等价百分比，Windows/Linux 同一套）
+
+- 日期：2026-12-06
+- 目的：台账第 80 条「Windows 有 `100*cpu_count` 封顶、Linux 未封顶/未归一，两平台不对称」收口，并满足 `docs/design/测试与验收.md` 的 W-NODE-PROCESS-QUALITY「真实 Linux/Windows 对照证据」要求（`docs/design/接口契约.md` §9.6 CPU 唯一口径）。
+- 结论（先给结论）：两 OS 用同一个采集器类、同一条公式、同一个单位；首样整份 `unknown` 不填 0；多线程 >100 原样保留；`os.cpu_count()` 只出现在环境信息里，不参与任何归一或截断。
+- 环境：
+  - Windows 10 19045（AMD64），Python 3.13.3，`os.cpu_count()=16`，boot 标识 `boot:1795717361`。
+  - WSL2 Ubuntu 20.04（内核 6.6.87.1-microsoft-standard-WSL2），Python 3.8.10，`os.cpu_count()=16`，`USER_HZ=100`，boot 标识 `fc8e8d6e-0aa4-4a37-a801-5ec6ad81e924`（取自 `/proc/sys/kernel/random/boot_id`）。
+- 代码位置（`dfc/cli/reporter.py`）：常量 `PROCESS_CPU_PERCENT_PER_CORE`(:555)、`PROCESS_CPU_MAX_INTERVAL_S`(:558)；采集器 `_ProcessCpuSampler`(:561)；模块级实例 `_PROCESS_CPU_SAMPLER`(:647)；boot 标识 `_linux_boot_id`(:650) / `_win_boot_id`(:671)；两条路径 `_collect_snapshot`(:712) / `_collect_snapshot_windows`(:817) 都在同一行写入 `"cpu_pct": round(percentages[pid], 1)`(:795/:924)。旧的 `_win_cpu_count()` 已删除。
+
+## 1. 口径（两平台逐字相同）
+
+```
+percent = 100 * Δ(用户累计 CPU 秒 + 内核累计 CPU 秒) / Δ(单调时钟秒)
+```
+
+- Windows：`GetProcessTimes` 的 `kernel+user`（100ns 单位 /1e7）与 `GetTickCount64` 派生的 boot 标识、进程 `started`（创建时刻）作为身份。
+- Linux：`/proc/<pid>/stat` 的 `utime+stime`（USER_HZ 计数 /hz）、`starttime`（开机后 tick）作为身份，`boot_id` 取 `/proc/sys/kernel/random/boot_id`（退化时用 `/proc/stat` 的 `btime`）。
+- 无效轮（首样/新进程/身份变化/计数回退/间隔 ≤0 或 >180s/非有限数）一律 `(None, "unknown", <cpu 原因>)`：**不填 0、不沿用旧值**，整份快照作废；本轮累计值仍记作下一轮基线，所以只有首样那一轮 unknown。
+- 首样可建立基线但不给数；合法空范围仍返回 `([], "good", None)`。
+
+## 2. Windows 实采（`dfc/cli/reporter.py` 原路径，非模拟）
+
+完整路径（含 PowerShell 命令行归属）的相邻两次采样，本进程为空闲的 DFC 采集进程：
+
+```
+A. 完整采集路径 · 空闲（本进程只有主线程等待）
+  第 1 次：quality=unknown reason=cpu_first_sample processes=None
+  第 2 次：quality=good reason=None
+  采样耗时：第 1 次 1.26s（含命令行归属），休眠 5s，第 2 次 0.83s
+  相邻两次上报间隔（采集器单调时钟）= 5.0002 s（未超过 180s 上限）
+  pid=65796 started=1796526921.920015（两次相同=True）
+  累计 CPU 秒：0.9375 -> 1.0469  Δ=0.1094
+  采集器上报 cpu_pct=2.4（float）
+```
+
+- 手算：`100 * 0.1094 / 5.0002 = 2.19%`；上报 2.4 与手算的差来自「取进程表」与「采集器自己那一拍」不是同一瞬间（同一进程的两次读取之间又跑了 ~0.2s CPU 时间），不是归一化。
+
+单线程忙负载（zlib 计算，1 线程）——单核满载应 ≈100%：
+
+```
+single-thread baseline reason=cpu_first_sample
+pid=55112 started=1796527261.066965
+cumulative cpu s: 1.3906 -> 7.4219  delta=6.0312 over 6.0004 s
+manual 100*d/t = 100.51%
+observe reason=None percentages={55112: 99.00521692080277}
+```
+
+多线程忙负载（4 个 zlib 线程，C 层释放 GIL，真实并行）——>100% 必须原样保留：
+
+```
+B. 4 个 zlib 计算线程（真实并行，预期 >100%）
+  首次 observe：reason=cpu_first_sample（基线轮，整份 unknown）
+  累计 CPU 秒：7.9062 -> 31.8125  Δ=23.9062；Δt=6.0006 s
+  手算 100*Δcpu/Δt = 398.40%（单逻辑核等价百分比）
+  observe 输出：reason=None percentages={65796: 392.45328080836055}
+```
+
+失败路径取证（注入时钟，避免真等 3 分钟；语义与实采同一函数）：
+
+```
+C. 窗口无效（间隔 181s）                        -> reason=cpu_interval_invalid
+D. 进程身份变化（started 5.0 -> 6.0，即 PID 复用）-> reason=cpu_identity_changed
+E. 累计 CPU 回退（9s -> 4s）                     -> reason=cpu_counter_regressed
+F. 恢复到有效窗口（4s -> 6s，Δt=1s）             -> percentages={4242: 200.0}
+```
+
+## 3. Linux 实采（WSL2，真实 `/proc`）
+
+原始读数（先证明字段解析，再谈百分比）：
+
+```
+pid 33927，单线程忙负载
+  stat_head    : 33927 (python3) S 33925 33921 33921 34821 33921 4194304 9922 0 0 0 190 9 0 0 20 0 2 0 13487924 94064640 3398 18446744073
+  comm         : python3
+  argv0        : /usr/bin/python3
+  hz           : 100
+  cpu_seconds  : 1.99          # (utime+stime)/hz = (190+9)/100
+  start_seconds: 134879.24     # starttime/hz
+  parsed       : {'ppid': 33925, 'utime': 190, 'stime': 9, 'starttime': 13487924, 'rss_pages': 3398}
+```
+
+同一进程相邻两次 `collect_snapshot(proc_root="/proc")`：
+
+```
+第 1 次：quality=unknown reason=cpu_first_sample processes=None  Δmonotonic=0.0247s
+第 2 次：quality=good reason=None 采样耗时 0.0224s；两次间隔 6.0062s（<=180s）
+  原始累计 CPU 秒: 1.9900 -> 8.0400  Δ=6.0500
+  手算 100*Δcpu/Δt = 100.73%
+  行集（pid/component/cpu_pct）：
+    33927 worker cpu_pct=99.8 mem_mb=13 uptime_s=8      # 单线程 ≈ 一个逻辑核
+    33928 worker cpu_pct=380.8 mem_mb=26 uptime_s=8     # 4 线程 zlib
+```
+
+多线程进程（同一 `/proc/<pid>/stat`，4 个 zlib 线程）：
+
+```
+累计 CPU 秒: 30.6100 -> 54.0600  Δ=23.4500 over 6s
+单逻辑核等价百分比 = 390.83%（>100 保留，不按 16 核归一、不截顶）
+```
+
+子进程累计不混入父进程（§9.6 明令禁止）：
+
+```
+取证脚本自身 pid=33925 component=report cpu_pct=0.3     # 自己几乎不烧 CPU
+说明：/proc/<pid>/stat 的 utime+stime 只统计该进程自身；子进程单独成行（33927/33928）。
+```
+
+## 4. 两 OS 同单位对照
+
+| 场景 | Windows（GetProcessTimes） | Linux（/proc/stat） | 说明 |
+| --- | --- | --- | --- |
+| 空闲 | 2.4% | 0.3%（采集进程自身） | 都远小于 100，不填 0 |
+| 单线程满载 | 99.0%（手算 100.51%） | 99.8%（手算 100.73%） | 100 = 一个逻辑核 |
+| 4 线程满载 | 392.5%（手算 398.40%） | 380.8%（手算 390.83%） | >100 保留，16 核未参与计算 |
+| 首样 | `unknown/cpu_first_sample` | `unknown/cpu_first_sample` | 整份作废，不填 0 |
+| PID 复用 | `cpu_identity_changed` | `cpu_identity_changed`（`starttime` 变） | 两平台同为「身份变 → 不作差」 |
+| 计数回退 | `cpu_counter_regressed` | `cpu_counter_regressed` | 不截 0 |
+| 间隔 181s | `cpu_interval_invalid` | `cpu_interval_invalid` | 同一 180s 上限 |
+
+两侧数字差异只有几 %，来源是「取表时刻」与「采集器采样时刻」的毫秒级错位，而不是单位或归一不同；同一进程同一实现里，两者都是 `100*Δ累计CPU秒/Δ单调秒`。
+
+## 5. 单元测试对应（`tests/unit/test_process_snapshot_rules.py`）
+
+- 首样：`test_linux_first_sample_is_unknown_not_zero`、`test_windows_first_sample_is_unknown_not_zero`
+- 相邻有效样本 + 公式：`test_linux_second_sample_uses_cumulative_delta`（Δ1.5s/10s→15.0）、`test_windows_uses_the_same_delta_formula_as_linux`（同参数同得 15.0）
+- 多线程 >100：`test_linux_multithread_delta_keeps_values_above_100`（→245.0）、`test_windows_keeps_over_100_percent_without_core_clamp`（→10000.0，钉住「不许 100 或 100×核数」）
+- PID 复用：`test_linux_pid_reuse_reports_identity_changed`、`test_windows_start_time_change_means_pid_reuse`
+- 采集器重启/boot 变化：`test_sampler_restart_drops_baseline`、`test_linux_boot_change_drops_baseline`、`test_windows_boot_change_drops_baseline`
+- 计数回退 / 非有限数 / 空范围 / 进程消失：`test_linux_counter_regression_is_unknown`、`test_sampler_rejects_non_finite_counters`、`test_sampler_empty_scope_is_valid_not_unknown`、`test_sampler_forgets_disappeared_processes`
+- 间隔边界：`test_linux_invalid_interval_is_unknown`（0/-5/180.5/600）、`test_linux_interval_exactly_180s_is_still_valid`
+- 接收端不二次归一：`test_receiver_keeps_percentage_above_100`、`test_dto_passes_percentage_above_100_through_unchanged`、`test_get_path_never_triggers_collection`
+
+## 6. 复跑命令
+
+Windows（仓库根，系统 Python，无 venv）：
+
+```bash
+cd /c/Users/black/Desktop/WorkerSpace/DFC
+DFC_ENV=test PYTHONPATH=. python -m pytest tests/unit/test_process_snapshot_rules.py \
+  tests/unit/test_reporter_capacity.py tests/unit/test_node_platform.py -q
+```
+
+Windows 实采（两次有效采样 + 多线程 >100，脚本本次放在 %TEMP%，不进仓库）：
+
+```bash
+cd /c/Users/black/Desktop/WorkerSpace/DFC
+DFC_ENV=test PYTHONPATH=. python "$TEMP/win_cpu_evidence2.py"   # 输出 $TEMP/win_evidence.txt
+DFC_ENV=test PYTHONPATH=. python "$TEMP/win_single_thread.py"   # 单核 ≈100%
+```
+
+等价的最小复跑片段（同一采集器实例两次 observe）：
+
+```bash
+DFC_ENV=test PYTHONPATH=. python - <<'PY'
+import os, time
+from dfc.cli import reporter
+s = reporter._ProcessCpuSampler()
+def row():
+    return next(i for i in reporter._win_process_table() if i["pid"] == os.getpid())
+a = row(); t0 = time.monotonic(); print("first:", s.observe({a["pid"]: (a["started"], a["cpu_seconds"])}, boot_id="x"))
+time.sleep(6)
+b = row(); dt = time.monotonic() - t0
+print("cumulative:", a["cpu_seconds"], "->", b["cpu_seconds"], "dt=", round(dt, 3))
+print("manual %:", round(100*(b["cpu_seconds"]-a["cpu_seconds"])/dt, 2))
+print("observe:", s.observe({b["pid"]: (b["started"], b["cpu_seconds"])}, boot_id="x"))
+PY
+```
+
+Linux（WSL，用户 xcl；仓库通过 `/mnt/c` 访问，`PYTHONPATH` 指仓库根）：
+
+```bash
+wsl bash -lc 'cd /mnt/c/Users/black/Desktop/WorkerSpace/DFC && \
+  PYTHONPATH=/mnt/c/Users/black/Desktop/WorkerSpace/DFC python3 /tmp/dfc_cpu_evidence.py'
+```
+
+最小复跑片段（真实 `/proc` 两次采样；首样必为 unknown）：
+
+```bash
+wsl bash -lc 'cd /mnt/c/Users/black/Desktop/WorkerSpace/DFC && \
+PYTHONPATH=$PWD python3 - <<"PY"
+import time
+from pathlib import Path
+from dfc.cli import reporter
+print("boot:", reporter._linux_boot_id(Path("/proc")), "hz:", reporter._clock_ticks())
+print("1st:", reporter.collect_snapshot(proc_root="/proc")[1:])
+time.sleep(6)
+rows, quality, reason = reporter.collect_snapshot(proc_root="/proc")
+print("2nd:", quality, reason)
+for row in (rows or [])[:5]:
+    print(row["pid"], row["component"], row["cpu_pct"])
+PY'
+```
+
+## 7. 已知限制（不影响结论，但要在台账里写清）
+
+1. 落库列 `node_process.cpu_pct` 是 INTEGER，接收端 `identity._process_sample` 用 `int(round(...))`：245.4% 存成 245。这是列类型量化，不是归一或截顶；>100 原样保留（`test_receiver_keeps_percentage_above_100`）。
+2. 上表 C/D/E 用注入时钟取自同一 `observe()`，为免真等 3 分钟；间隔 >180s 与身份变化的真实触发在单测里用真实调用路径覆盖。真实系统中这两种情况本来就不该频繁制造。
+3. Windows 完整采集路径每次都会起一次 PowerShell（本次 0.8–1.3s）取命令行归属；这是一次采集的固定成本，与 CPU 口径无关。
+4. 采集器启动后的第一轮上报必然是 `quality=unknown` / `reason=cpu_first_sample`、`processes=null`（首样只建基线、不填 0）。这是 §9.6 的设计行为：节点首轮心跳不带进程表，下一轮就恢复正常，`test_collect_snapshot_selects_only_managed_processes` 已按此语义改为「先采一轮建基线」。
+5. 采集器输出 `cpu_pct` 是 float（`round(..., 1)`，0.1% 精度），落库 INTEGER 列才量化成整数；`tests/unit/test_node_reporter.py` 的行字段断言已相应放宽为 `(int, float)`，不再假定 int。

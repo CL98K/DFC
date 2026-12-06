@@ -30,7 +30,10 @@ from dfc.runtime.connectors.base import (
 )
 from dfc.runtime.connectors.sql import MySQLConnector, PostgresConnector
 
-PG_TABLE = "dfc_type_boundary_pg"
+# 表名/库名带本次运行独占后缀：测试只动自己建的对象，不在共用实例上抢固定名字。
+# （审计 T09：固定名会与真实库/并行测试撞名，DROP 掉别人的表。）
+_SUFFIX = f"{os.getpid()}_{uuid.uuid4().hex[:8]}"
+PG_TABLE = f"dfc_type_boundary_pg_{_SUFFIX}"
 PG_ID = 1
 
 
@@ -217,7 +220,7 @@ def test_pg_write_then_read_round_trip(pg: dict[str, Any]) -> None:
 # --------------------------------------------------------------------------- #
 # MySQL
 # --------------------------------------------------------------------------- #
-MYSQL_DB = "dfc_type_boundary"
+MYSQL_DB = f"dfc_type_boundary_{_SUFFIX}"
 
 
 @pytest.fixture(scope="module")
@@ -235,7 +238,7 @@ def mysql() -> Iterator[dict[str, Any]]:
         charset="utf8mb4",
     )
     cur = conn.cursor()
-    cur.execute(f"CREATE DATABASE IF NOT EXISTS `{MYSQL_DB}`")
+    cur.execute(f"CREATE DATABASE `{MYSQL_DB}`")
     cur.execute(f"DROP TABLE IF EXISTS `{MYSQL_DB}`.`t`")
     cur.execute(
         f"""

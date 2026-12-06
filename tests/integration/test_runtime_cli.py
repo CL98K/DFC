@@ -219,6 +219,8 @@ def test_scheduler_runs_one_tick(api_db: str) -> None:
 
 
 def test_worker_runs_empty_plan_dir(api_db: str, tmp_path: Path) -> None:
+    # worker 取租约前要核节点已登记（`WorkerSupervisor.require_node_admission`）。
+    _seed_platform_node(api_db, "rt-cli-worker", os_value=None, arch=None)
     plan_dir = tmp_path / "plans"
     plan_dir.mkdir()
     result = _run(

@@ -27,6 +27,11 @@ FROZEN_FORMAT = "dfc.dcg.frozen.v1"
 #: 产物必须带这三个指纹（第 5 步 compiler 生成），缺一个都不许执行。
 REQUIRED_FINGERPRINTS = ("fp_source", "fp_package", "fp_env")
 
+#: 指纹形态：`jsonx.canonical_digest` 产出的小写十六进制 sha256（64 位）。
+#: O08：只判「非空」的话 `"p"` 也能过，等于没校验。
+_DIGEST_LENGTH = 64
+_DIGEST_ALPHABET = frozenset("0123456789abcdef")
+
 
 class FrozenError(ValueError):
     """冻结产物错误。`kind` 区分「产物坏了」与「产物与当前实现不匹配」。"""
@@ -126,6 +131,15 @@ def _parse_json_text(text: str) -> FrozenPackage:
     return package_from_json(data)
 
 
+def _is_digest(value: Any) -> bool:
+    """指纹是不是编译器产出的那种摘要（小写十六进制 sha256）。"""
+    return (
+        isinstance(value, str)
+        and len(value) == _DIGEST_LENGTH
+        and all(char in _DIGEST_ALPHABET for char in value)
+    )
+
+
 def package_from_json(data: dict[str, Any]) -> FrozenPackage:
     if not isinstance(data, dict):
         raise FrozenError("artifact_broken", "冻结产物根节点必须是对象")
@@ -137,9 +151,12 @@ def package_from_json(data: dict[str, Any]) -> FrozenPackage:
     fingerprints = data.get("fingerprints") or {}
     if not isinstance(fingerprints, dict):
         raise FrozenError("artifact_broken", "fingerprints 必须是对象")
-    missing = [name for name in REQUIRED_FINGERPRINTS if not fingerprints.get(name)]
+    missing = [name for name in REQUIRED_FINGERPRINTS if not _is_digest(fingerprints.get(name))]
     if missing:
-        raise FrozenError("artifact_broken", f"冻结产物缺少指纹：{missing}")
+        raise FrozenError(
+            "artifact_broken",
+            f"冻结产物缺少指纹或指纹不是 64 位十六进制摘要：{missing}",
+        )
     raw_steps = data.get("steps")
     if not isinstance(raw_steps, dict) or not raw_steps:
         raise FrozenError("artifact_broken", "冻结产物没有 steps")
@@ -168,9 +185,12 @@ def _step_from_json(step_id: str, raw: Any) -> FrozenStep:
         if not isinstance(spec, dict):
             raise FrozenError("artifact_broken", f"step {step_id!r} 的 operators[{index}] 必须是对象")
     input_schema = _schema_from_json(raw.get("input_schema"), step_id=step_id)
-    output_schema = None
-    if raw.get("output_schema") is not None:
-        output_schema = _schema_from_json(raw["output_schema"], step_id=step_id)
+    # O08：出口合同不许省略。少了它 `build_chain` 的出口对账会被整段跳过，
+    # 产物与当前算子实现不匹配也会静默跑下去；编译器（compiler.py:436/1057）
+    # 每个 step 都写 output_schema，所以这里缺就是产物坏了。
+    if raw.get("output_schema") is None:
+        raise FrozenError("artifact_broken", f"step {step_id!r} 缺少 output_schema")
+    output_schema = _schema_from_json(raw["output_schema"], step_id=step_id, what="output_schema")
     return FrozenStep(
         step_id=step_id,
         node_id=str(raw.get("node_id") or ""),
@@ -182,11 +202,11 @@ def _step_from_json(step_id: str, raw: Any) -> FrozenStep:
     )
 
 
-def _schema_from_json(raw: Any, *, step_id: str) -> Schema:
+def _schema_from_json(raw: Any, *, step_id: str, what: str = "input_schema") -> Schema:
     if raw is None:
-        raise FrozenError("artifact_broken", f"step {step_id!r} 缺少 input_schema")
+        raise FrozenError("artifact_broken", f"step {step_id!r} 缺少 {what}")
     if not isinstance(raw, list):
-        raise FrozenError("artifact_broken", f"step {step_id!r} 的 input_schema 必须是数组")
+        raise FrozenError("artifact_broken", f"step {step_id!r} 的 {what} 必须是数组")
     fields = []
     for item in raw:
         if not isinstance(item, dict) or not item.get("name"):

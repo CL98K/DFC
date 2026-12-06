@@ -215,3 +215,37 @@ def test_self_reported_upserts_guard_exit_by_instance() -> None:
     for sql in statements:
         assert "EXCLUDED.liveness <> 'exited'" in sql, sql
         assert "public.dfc_component_status.instance_id = EXCLUDED.instance_id" in sql, sql
+
+
+def test_service_upsert_binds_exactly_the_placeholders_it_declares():
+    """R05：`_SERVICE_UPSERT` 只留 11 个参数位，采集必须按位绑定，不能把 15 值整行塞进去。
+
+    以前的写法把 `Evidence.as_row()` 的 15 元组直接 `executemany` 进去，真实 PG 会以
+    「11 个占位符收到 15 个参数」失败，而只读 seed 行的 HTTP 测试发现不了。
+    """
+    import asyncio
+
+    class _FakeDb:
+        def __init__(self) -> None:
+            self.rows: list[tuple] = []
+
+        async def executemany(self, sql, rows):
+            assert sql is comp._SERVICE_UPSERT
+            self.rows.extend(rows)
+
+        async def fetch_value(self, _sql):
+            return 1
+
+    db = _FakeDb()
+    evidence = {
+        name: comp.Evidence(liveness="alive", observed_at=NOW, instance_id="inv-1")
+        for name in comp.SERVICE_COMPONENTS
+    }
+    asyncio.run(comp._persist_service(db, evidence, received_at=NOW))
+
+    placeholders = comp._SERVICE_UPSERT.count("%s")
+    assert placeholders == 11
+    assert len(db.rows) == len(comp.SERVICE_COMPONENTS)
+    for row in db.rows:
+        assert len(row) == placeholders
+        assert row[0] in comp.SERVICE_COMPONENTS

@@ -240,6 +240,8 @@ def test_reporter_imports_only_standard_library() -> None:
         "importlib",
         "json",
         "logging",
+        # §9.6 进程 CPU 口径要用 math.isfinite 判非有限数；标准库，不破坏本约束。
+        "math",
         "os",
         "pathlib",
         # task-209 采集环境用 platform，预检版本解析用 re；两者均为标准库。
@@ -254,6 +256,7 @@ def test_reporter_imports_only_standard_library() -> None:
         "time",
         "typing",
         "urllib",
+        "uuid",
     }
     assert modules <= allowed, modules - allowed
     # 采集路径必须是标准库：新增第三方依赖会在这里被点名

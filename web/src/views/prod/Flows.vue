@@ -88,7 +88,7 @@
                 <el-table-column label="更新时间" width="160">
                   <template #default="{ row }"><span class="mono small">{{ fullTime(row.updated_at) }}</span></template>
                 </el-table-column>
-                <el-table-column label="操作" width="96" align="right" fixed="right">
+                <el-table-column label="操作" align="left" width="96" fixed="right" class-name="col-ops">
                   <template #default="{ row }">
                     <div class="row-actions">
                       <el-button type="primary" link size="small" @click="$router.push(`/flows/${encodeURIComponent(row.id)}`)">打开</el-button>

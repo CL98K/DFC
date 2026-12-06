@@ -1,0 +1,214 @@
+# 第 27 条真机证据：PG 17.x 兼容（Windows 主导 by WSL PG 17.12）
+
+- 日期：2026-12-06
+- 目的：台账第 27 条（原判「PG 17.x 未验证，本机 19.0」）在真实 PG 17 上复核建库、建 schema、种子、登录与受保护读接口。
+- 环境：WSL2 Ubuntu 20.04（用户 `xcl`）；PG **17.12** 源码编译到 `~/pg17`（`focal-pgdg` 已 404、` jammy-pgdg` glibc 不兼容），`initdb --auth-local=trust --auth-host=trust -E UTF8 --locale=C`，监听 `127.0.0.1:55432`，库 `dfc`。应用侧仍为 Windows Python（`psycopg 3.3.9`）。
+
+## 1. 安装与启动
+
+```
+$ curl -fsSLO https://ftp.postgresql.org/pub/source/v17.12/postgresql-17.12.tar.bz2
+$ tar xf postgresql-17.12.tar.bz2 && cd postgresql-17.12
+$ ./configure --prefix=$HOME/pg17 --without-icu && make -s -j16 && make -s install
+$ ~/pg17/bin/postgres --version
+postgres (PostgreSQL) 17.12
+
+$ initdb -D ~/pg17data -U postgres --auth-local=trust --auth-host=trust -E UTF8 --locale=C
+initdb ok
+$ pg_ctl -D ~/pg17data -l ~/pg17.log -o "-p 55432 -k /tmp" start
+$ psql -h 127.0.0.1 -p 55432 -U postgres -c "select version();"
+ PostgreSQL 17.12 on x86_64-pc-linux-gnu, compiled by gcc (Ubuntu 9.4.0-1ubuntu1~20.04.2) 9.4.0, 64-bit
+```
+
+## 2. 建 schema（应用侧 `--migrate-only`）
+
+```
+$ DFC_ENV=dev DFC_DB_DSN="postgresql://postgres:111111@127.0.0.1:55432/dfc" \
+    PYTHONPATH=. python -m dfc.app --migrate-only
+2026-12-06T10:33:48.347+08:00 INFO dfc.app role=api 初始化目标 schema（manifest ed23b4b56822）
+2026-12-06T10:33:48.809+08:00 INFO dfc.app role=api 目标 schema 就绪：initialized
+rc=0
+
+$ psql ... -tAc "select count(*) from pg_class ... relkind in ('r','p','v','m','S','f') and relname <> 'dfc_schema_version'"
+113
+$ psql ... -tAc "select count(*) from dfc_setting"
+26
+```
+
+## 3. 种子与引导超管（显式 `--bootstrap`）
+
+```
+$ ... python -m dfc.app --migrate-only --bootstrap
+INFO 模块权限矩阵已就绪：3 个角色 × 17 个模块
+INFO 内置空间已就绪（ws_operator_builtin，active 成员 0 个）
+WARNING 已创建引导超管账号 admin，初始口令（只显示这一次）：BwmW4pwEty9MCjes
+rc=0
+```
+
+（`dfc.app` 首次直接启动会以「种子数据缺失，拒绝隐式写入」拒绝启动并提示 `--migrate-only --bootstrap`——符合设计「启动不隐式写种子」。）
+
+## 4. 起控制面并探活
+
+```
+$ DFC_ENV=dev DFC_HOST=127.0.0.1 DFC_PORT=18899 DFC_SECRET_KEY=<base64 32B> \
+    DFC_DB_DSN="postgresql://postgres:111111@127.0.0.1:55432/dfc" python -m dfc.app
+
+GET /healthz -> {"ok": true, "role": "api", "instance": "api-0"}
+GET /readyz  -> {"ok": true, ..., "dependencies": {
+  "database": {"state":"ok"}, "schema": {"state":"ok"}, "keyring": {"state":"ok"},
+  "settings": {"state":"ok"}, "lease": {"state":"unknown","reason_code":"lease_missing"},
+  "backup": {"state":"unknown","reason_code":"backup_unknown"}}}
+```
+
+`lease/backup` 为 `unknown` 是既有语义（本机未起调度/备份链），不阻断 ready。
+
+## 5. 登录、首改口令与受保护读
+
+```
+POST /api/v1/auth/login  {"account":"admin","password":"<初始口令>"} -> code=0, token 46 字符
+GET  /api/v1/nodes       (带 token) -> 403 auth.must_change_password（首登门禁生效）
+PUT  /api/v1/auth/password {"old_password":"...","new_password":"DfcAdmin#2026"}
+     -> {"code":0,"data":{"must_change_password":false,"other_sessions_revoked":true}}
+POST /api/v1/auth/login  {"account":"admin","password":"DfcAdmin#2026"} -> token 46 字符
+GET  /api/v1/nodes?page=1&size=5       -> {"code":0,"data":{"items":[],"total":0,...}}
+GET  /api/v1/workspaces?page=1&size=5  -> {"code":0,"data":{"items":[],"total":0}}
+```
+
+## 6. 结论
+
+- PG **17.12** 上：schema（113 表/视图 + `dfc_schema_version`）、种子 26 项、引导超管、登录、首改口令门禁、受保护读接口全部工作，未见 PG19→17 语法/类型回归。
+- 剩余：第 27 条要求的「正式支持矩阵（17.x 为最低版本）」需设计侧确认版本声明；本证据仅覆盖单机建库/接口层，不覆盖复制、备份与高可用组合。
+- 复现要点：WSL 内需 `export PATH=$HOME/pg17/bin:$PATH`；每 `wsl` 调用都是新 shell。
+
+## 7. 证据复跑命令
+
+```bash
+# WSL
+export PATH=$HOME/pg17/bin:$PATH
+pg_ctl -D ~/pg17data -o "-p 55432 -k /tmp" start
+psql -h 127.0.0.1 -p 55432 -U postgres -d dfc -c "select count(*) from dfc_setting;"
+# Windows 仓库根
+DFC_ENV=dev DFC_DB_DSN="postgresql://postgres:111111@127.0.0.1:55432/dfc" PYTHONPATH=. python -m dfc.app --migrate-only
+```
+
+---
+
+## 2026-12-06 复核：独立库 dfc_pg17_verify27
+
+- 时间：2026-12-06 14:06–14:12（+08:00）
+- 目的：用**新建独立库**复核第 27 条，不复用也不改动既有 `dfc` 库；覆盖首遍迁移、二次幂等、独立 API 实例、三个关键查询。
+- 控制台说明：Windows 控制台默认代码页 GBK，首遍迁移日志中文乱码；二遍起统一切 `PYTHONIOENCODING=utf-8`。判定以进程退出码与 psql / curl 实测为准。
+
+### A.1 版本与建库
+
+```
+$ ~/pg17/bin/psql -U postgres -p 55432 -h /tmp -d postgres -c "select version()"
+ PostgreSQL 17.12 on x86_64-pc-linux-gnu, compiled by gcc (Ubuntu 9.4.0-1ubuntu1~20.04.2) 9.4.0, 64-bit
+
+$ createdb -U postgres -p 55432 -h /tmp dfc_pg17_verify27
+CREATED
+```
+
+注：实例数据目录实为 `~/pg17data`（不是 `~/pg17/data`）；`pg_ctl -D ~/pg17/data status` 会报目录不存在，`pg_isready -p 55432 -h /tmp` 为 accepting connections。
+
+### A.2 首遍迁移 + 显式种子
+
+```
+$ DFC_ENV=dev DFC_DB_DSN="postgresql://postgres@127.0.0.1:55432/dfc_pg17_verify27" \
+  DFC_SECRET_KEY=<base64 32B，仅本验证库用> DFC_BOOTSTRAP_PASSWORD='DfcVerify27#2026' \
+  PYTHONPATH=. python -m dfc.cli.api --migrate-only --bootstrap
+INFO dfc.app 初始化目标 schema（manifest ed23b4b56822）
+INFO dfc.app 目标 schema 就绪：initialized
+WARNING dfc.app 已创建引导超管 admin（口令来自 DFC_BOOTSTRAP_PASSWORD，首次登录必须修改）
+rc=0
+```
+
+`--bootstrap` 只在首遍显式加（启动路径不隐式写种子，而登录验证需要 admin 与设置项）。
+
+库内实测：
+
+```
+$ psql ... -d dfc_pg17_verify27 -c "select count(*) from information_schema.tables where table_schema='public'"
+ 108
+$ psql ... -tAc "select count(*) from pg_class c join pg_namespace n on n.oid=c.relnamespace
+   where n.nspname='public' and c.relkind in ('r','p','v','m','S','f') and c.relname <> 'dfc_schema_version'"
+113
+$ psql ... -c "select count(*) from dfc_setting"
+ 26
+$ psql ... -c "select version, name, checksum, applied_at from dfc_schema_version"
+ 1 | target_schema | ed23b4b568226a3cb6fc270a8aacdb3e50557c77dfb610ddb545567ebf29480d | 2026-12-06 14:06:20.803014+08
+$ psql ... -c "select account, role, status, must_change_password from dfc_user"
+ admin | super | active | 1
+```
+
+113 与上一节同口径（108 表 + 6 序列 − `dfc_schema_version`）；`information_schema.tables` 只算表/视图故为 108，两者不矛盾。
+
+### A.3 第二遍 --migrate-only（幂等）
+
+```
+$ PYTHONIOENCODING=utf-8 ... python -m dfc.cli.api --migrate-only
+WARNING dfc.preflight api 环境含非本角色必需的 secret：DFC_SECRET_KEY；策略=告警不拒启
+INFO dfc.app 目标 schema 就绪：ready
+PY_EXIT=0
+```
+
+`ready`（而非 `initialized`）表示无 DDL 变更；复查询 `dfc_schema_version` 的 checksum 与 `applied_at`（14:06:20.803014）均未变，`dfc_setting` 仍 26、`dfc_user` 仍 1 → 幂等成立。
+
+### A.4 独立 API 实例（18994）
+
+```
+$ DFC_PORT=18994 PYTHONPATH=. python -m dfc.cli.api --host 127.0.0.1 --port 18994
+INFO dfc.app 数织云 DFC API 已启动：http://127.0.0.1:18994        (pid=82756)
+
+$ curl -s -o /dev/null -w "%{http_code}" http://127.0.0.1:18994/readyz   -> 200
+# 以下为节选：保留各依赖 state/reason_code，省略 checked_at
+{"ok": true, "role": "api", "instance": "api-0", "dependencies": {
+ "database": {"state":"ok"}, "schema": {"state":"ok"}, "keyring": {"state":"ok"},
+ "settings": {"state":"ok"},
+ "lease": {"state":"unknown","reason_code":"lease_missing"},
+ "backup": {"state":"unknown","reason_code":"backup_unknown"}}}
+
+$ curl -s -o /dev/null -w "%{http_code}" http://127.0.0.1:18994/healthz  -> 200
+{"ok": true, "role": "api", "instance": "api-0"}
+
+$ curl -s -X POST .../api/v1/auth/login -d '{"account":"admin","password":"DfcVerify27#2026"}'
+200 {"code":0,"message":"ok","data":{"token":"tk_...（46 字符）","expires_at":"2026-12-07 02:08:06",
+ "user":{"id":"u29d8401c2478","account":"admin","role":"super","role_title":"超级用户","must_change_password":true}}}
+
+$ curl -s ".../api/v1/nodes?page=1&size=3" -H "Authorization: Bearer <token>"       -> 403 err=auth.must_change_password
+$ curl -s ".../api/v1/workspaces?page=1&size=3" -H "Authorization: Bearer <token>"  -> 403 err=auth.must_change_password
+```
+
+首登门禁与上一节一致；本验证**未改口令**（不与现役账号口径混用）。
+探针期间有周期性 `control_log 上报失败：序列不连续` WARNING（local 总线 spool 与现役实例共用来源目录所致），与 PG 无关，不影响 ready。
+
+测完 `kill` pid 82756：`netstat -ano | grep :18994` 无输出、`tasklist` 无 82756、`curl` 返回 000 → 端口已释放。
+
+### A.5 三个关键查询（psql 直连该库）
+
+```
+$ psql ... -c "select count(*) from dfc_node"                     -> 0 (1 row)
+$ psql ... -c "select key, revision from dfc_setting order by key limit 5"
+ block_bytes_mb | 0
+ block_max_latency_ms | 0
+ block_rows | 0
+ bus_sample_interval_sec | 0
+ gc_batch_pause_ms | 0
+ (5 rows)      # 与现役 dfc 库同键同 revision=0，非 PG17 差异
+$ psql ... -c "select count(*) from dfc_service_log"
+ERROR: relation "dfc_service_log" does not exist
+LINE 1: select count(*) from dfc_service_log
+```
+
+第 3 个查询**表名不成立**：本仓库 schema 无 `dfc_service_log`；`service_log` 是第 17 个平台模块名，其存储是文件 spool（`dfc/services/system/service_log.py`，契约 §9.17 的 JSONL 目录），本就不落库。等价替代实测：
+
+```
+$ psql ... -c "select count(*) from dfc_exec_log"                 -> 0 (1 row)
+```
+
+### A.6 结论
+
+- **PASS**：PG 17.12 上「新建库 → 首遍迁移+种子 → 二遍幂等 → 独立 API 起服 / readyz / 登录 / 首登门禁 → dfc_node、dfc_setting 查询」全部通过；manifest `ed23b4b56822`、113 对象、26 设置项、1 个引导超管，与上一节 PG 17.12 结果及 Windows 本机 PG 19.0 的既有结论一致，未见 PG 版本相关差异。
+- **台账待修正**：第 27 条验证清单里的 `dfc_service_log` 表不存在（模块名 ≠ 表名），应按 `dfc_exec_log` 或文件 spool 口径改述。
+- 环境差异（非 PG）：控制台 GBK 代码页导致首遍中文日志乱码；`~/pg17/data` 实为 `~/pg17data`；local 总线共用 spool 引发 control_log 重投告警。
+- 清理：`dropdb dfc_pg17_verify27` 已执行（`pg_database` 仅剩 dfc/postgres/template0/template1，`dfc` 中 `dfc_setting` 仍 26 行）；临时 API 进程已终止、18994 已释放。PG 17.12 实例与 `dfc` 库保留。
