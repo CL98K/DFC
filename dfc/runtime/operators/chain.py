@@ -30,6 +30,10 @@ class OperatorChain:
     input_schema: Schema
     output_schema: Schema | None = None
     branch_schemas: dict[str, Schema] = dc_field(default_factory=dict)
+    #: 维表解析器（`lookup` 算子用，签名 `(base, table, key) -> [row]`）。算子本身
+    #: 不做 IO（C.2.4.3：块内算子必须纯函数），所以解析器由调用方注入；链持有它只是
+    #: 为了「一次注入、整链复用」——否则 `StepRunner` 得逐个算子传，而 `run` 只认一个。
+    lookup: Callable[..., Any] | None = None
 
     # ---- 编译 -------------------------------------------------------
     def compile(self) -> Schema:
@@ -57,6 +61,11 @@ class OperatorChain:
         self.output_schema = schema
         return schema
 
+    @property
+    def requires_lookup(self) -> bool:
+        """链里是否有 `lookup` 算子（决定「必须注入解析器」的失败提前到编译期）。"""
+        return any(operator.op == "lookup" for operator in self.operators)
+
     # ---- 运行 -------------------------------------------------------
     def run(
         self,
@@ -64,15 +73,28 @@ class OperatorChain:
         *,
         lookup: Callable[..., Any] | None = None,
         schema: Schema | None = None,
+        evaltx: Any = None,
     ) -> list[dict[str, Any]]:
         if self.output_schema is None:
             raise OperatorError("spec_invalid", "算子链还没 compile，不能 run")
         # 冻结块里是规范表示（decimal/date 记成字符串）：算子看到的值必须是声明类型。
         # 只做「还原」，不做 C.4.4 的隐式加宽（见 `types.decode_value`）。
+        # 调用方显式传的优先；否则用链自己持有的解析器（`compile_chain(lookup=…)`
+        # 注入这一处，`StepRunner` 才不用每个块都传）。两者都没有时，`LookupOp.run`
+        # 会以 `rejected` 明确失败——不能把「没有解析器」当成「维表为空」。
+        resolver = lookup if lookup is not None else self.lookup
         current_schema = schema or self.input_schema
         current = [decode_row(row, current_schema) for row in rows] if rows else rows
-        for operator in self.operators:
-            current = operator.run(current, current_schema, lookup=lookup)
+        for position, operator in enumerate(self.operators):
+            # O09: 执行上下文逐算子补实例标识；没有时传 None。
+            operator_evaltx = (
+                evaltx.with_operator(str(getattr(operator, "instance_id", "") or position))
+                if evaltx is not None
+                else None
+            )
+            current = operator.run(
+                current, current_schema, lookup=resolver, evaltx=operator_evaltx
+            )
             current_schema = operator.output_schema or current_schema
         return current
 
@@ -103,10 +125,19 @@ class OperatorChain:
         }
 
 
-def compile_chain(specs: Sequence[dict[str, Any]], input_schema: Schema) -> OperatorChain:
-    """按定义顺序造算子并编译；任何一个定义非法都在这里失败。"""
+def compile_chain(
+    specs: Sequence[dict[str, Any]],
+    input_schema: Schema,
+    *,
+    lookup: Callable[..., Any] | None = None,
+) -> OperatorChain:
+    """按定义顺序造算子并编译；任何一个定义非法都在这里失败。
+
+    `lookup` 是注入给 `lookup` 算子的维表解析器（R19：调用链原来只传两个位置参数，
+    解析器根本没有入口，导致带 lookup 的 step 必然 `rejected`）。
+    """
     operators = [build_operator(spec) for spec in specs]
-    chain = OperatorChain(operators=list(operators), input_schema=input_schema)
+    chain = OperatorChain(operators=list(operators), input_schema=input_schema, lookup=lookup)
     chain.compile()
     return chain
 
@@ -122,7 +153,7 @@ def run_chain_batches(
     这里**只做块内合并**，不做跨块聚合——跨块语义属于 sink/资源层，C.5 禁止算子做。
     """
     combined = merge_batches(batches, chain.input_schema)
-    return chain.run(combined, lookup=lookup)
+    return chain.run(combined, lookup=lookup if lookup is not None else chain.lookup)
 
 
 __all__ = [

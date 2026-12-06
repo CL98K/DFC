@@ -23,6 +23,7 @@ from dfc.runtime.step import selfcheck as selfcheck_mod
 from dfc.runtime.step.plan import StepPlan
 from dfc.runtime.step.runner import StepRunner
 from dfc.runtime.worker import ipc
+from dfc.runtime.worker import lookup as worker_lookup
 from dfc.runtime.transport import factory as bus_factory
 from dfc.runtime.transport.protocol import TransportError
 
@@ -101,6 +102,11 @@ async def _main(conn: Any, plan: StepPlan, dsn: str, *, worker: str, stage_paylo
             on_progress=on_progress,
             bus=bus,
             require_bus=plan.require_bus,
+            # C.2.4.3 / R19：`lookup` 算子不做 IO，解析器要连 PG 在父进程；
+            # 子进程不连库（§3.6.3），所以注入的是「一次 IPC 往返」的惰性桥。
+            lookup_resolver=worker_lookup.BlockingLookupBridge(
+                conn, step_id=plan.step_id, dispatch=store._dispatch
+            ),
         )
         result = await runner.run()
         data = result.to_json()

@@ -32,7 +32,8 @@ BACKUP_RPO_TARGET_SECONDS = 900
 #: 备份链保留目标（天）：与 ``dfc/services/system/backup.py:59`` 的
 #: ``RETENTION_DAYS = 30`` 同值，同上需同步。
 BACKUP_RETENTION_DAYS = 30
-#: 一次采样最多看多少条身份集合/预算目标（有界，避免监控自身变成负载）。
+#: 单批读取多少条身份集合/预算目标；每次采样按主键游标翻页读全（审查 C05），
+#: 既避免一次性把大表读进内存，也不再把第 201 个之后的节点永久漏掉。
 FACT_TARGET_LIMIT = 200
 
 #: 身份集合事实：只统计「未删除节点」名下的身份行；节点已删除的身份不参与
@@ -45,7 +46,8 @@ _IDENTITY_SQL = (
     " MAX(i.revoked_at) AS last_revoked_at"
     " FROM public.dfc_node_identity i"
     " LEFT JOIN public.dfc_node n ON n.id = i.node_id"
-    " WHERE n.id IS NULL OR n.deleted_at IS NULL"
+    " WHERE (n.id IS NULL OR n.deleted_at IS NULL)"
+    "   AND i.node_id > %s"
     " GROUP BY i.node_id"
     " ORDER BY i.node_id"
     " LIMIT %s"
@@ -73,6 +75,7 @@ _BACKUP_RETENTION_SQL = (
 _HOST_BUDGET_SQL = (
     "SELECT id AS node_id, quota, running, sampled_at FROM public.dfc_node"
     " WHERE deleted_at IS NULL"
+    "   AND id > %s"
     " ORDER BY id"
     " LIMIT %s"
 )
@@ -90,17 +93,23 @@ def _connect(dsn: str):
 def read_identity_facts(dsn: str) -> list[dict[str, Any]]:
     """每个登记节点的身份集合摘要（``active_identities`` / ``total_identities``）。"""
 
+    facts: list[dict[str, Any]] = []
+    cursor = ""
     with _connect(dsn) as conn:
-        rows = conn.execute(_IDENTITY_SQL, (FACT_TARGET_LIMIT,)).fetchall()
-    return [
-        {
-            "node_id": str(row["node_id"]),
-            "active_identities": int(row["active_identities"] or 0),
-            "total_identities": int(row["total_identities"] or 0),
-            "last_revoked_at": row["last_revoked_at"],
-        }
-        for row in rows
-    ]
+        while True:
+            rows = conn.execute(_IDENTITY_SQL, (cursor, FACT_TARGET_LIMIT)).fetchall()
+            facts.extend(
+                {
+                    "node_id": str(row["node_id"]),
+                    "active_identities": int(row["active_identities"] or 0),
+                    "total_identities": int(row["total_identities"] or 0),
+                    "last_revoked_at": row["last_revoked_at"],
+                }
+                for row in rows
+            )
+            if len(rows) < FACT_TARGET_LIMIT:
+                return facts
+            cursor = str(rows[-1]["node_id"])
 
 
 def read_backup_facts(dsn: str, *, now: datetime | None = None) -> dict[str, Any]:
@@ -145,18 +154,24 @@ def read_backup_facts(dsn: str, *, now: datetime | None = None) -> dict[str, Any
 def read_host_budget_facts(dsn: str) -> list[dict[str, Any]]:
     """每个未删除节点的一条 slot 预算事实：``quota``（硬配额）vs ``running``。"""
 
+    facts: list[dict[str, Any]] = []
+    cursor = ""
     with _connect(dsn) as conn:
-        rows = conn.execute(_HOST_BUDGET_SQL, (FACT_TARGET_LIMIT,)).fetchall()
-    return [
-        {
-            "node_id": str(row["node_id"]),
-            "resource": HOST_BUDGET_RESOURCE_EXEC_SLOTS,
-            "quota": int(row["quota"]),
-            "running": int(row["running"]),
-            "sampled_at": row["sampled_at"],
-        }
-        for row in rows
-    ]
+        while True:
+            rows = conn.execute(_HOST_BUDGET_SQL, (cursor, FACT_TARGET_LIMIT)).fetchall()
+            facts.extend(
+                {
+                    "node_id": str(row["node_id"]),
+                    "resource": HOST_BUDGET_RESOURCE_EXEC_SLOTS,
+                    "quota": int(row["quota"]),
+                    "running": int(row["running"]),
+                    "sampled_at": row["sampled_at"],
+                }
+                for row in rows
+            )
+            if len(rows) < FACT_TARGET_LIMIT:
+                return facts
+            cursor = str(rows[-1]["node_id"])
 
 
 def read_platform_facts(dsn: str, *, now: datetime | None = None) -> dict[str, Any]:

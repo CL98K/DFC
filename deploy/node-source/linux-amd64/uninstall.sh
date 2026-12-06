@@ -51,12 +51,14 @@ LOCK="$RUN_DIR/node.lock"
 [ -d "$ROOT" ] || { printf '%s 不存在；本机没有可卸载的安装。\n' "$ROOT"; exit 0; }
 
 # 第一步：确认没有任何监管/组件在跑；确认不了就拒绝删除（不猜、不强删）。
+# lock_opened 记录互斥是否拿到：拿到就一直持有到所有删除完成之后才释放（审计 D03）。
+lock_opened=0
 if [ -f "$LOCK" ]; then
   exec 9>>"$LOCK"
+  lock_opened=1
   if ! flock -n 9; then
     die "仍有监管进程持有 $LOCK；请先执行 stop.sh 并确认退出后再卸载"
   fi
-  exec 9>&-
 fi
 if [ -f "$RUN_DIR/supervisor.json" ]; then
   sup_pid="$("$PYTHON" - "$RUN_DIR/supervisor.json" <<'PY' 2>/dev/null || true
@@ -117,6 +119,24 @@ if [ -n "$manifest" ]; then
   while IFS= read -r rel; do
     [ -n "$rel" ] || continue
     target="$ROOT/$rel"
+    # 父路径里任何一级都不能是符号链接：登记项 `bin -> /usr/local/bin` 这种写法会让
+    # rm 顺着链接作用到安装目录之外的文件上（审计 D03）。父目录还不存在时无需校验。
+    parent_rel="$(dirname -- "$rel")"
+    if [ "$parent_rel" != "." ]; then
+      probe="$ROOT"
+      IFS='/' read -r -a parent_parts <<< "${parent_rel//\\//}"
+      if [ "${#parent_parts[@]}" -gt 0 ]; then
+        for part in "${parent_parts[@]}"; do
+          [ -n "$part" ] || continue
+          probe="$probe/$part"
+          if [ -L "$probe" ]; then
+            printf 'ERROR: 安装记录里的 %s 有一级父路径是符号链接（%s）；符号链接会把删除作用到安装目录之外，本入口拒绝执行\n' "$rel" "$probe" >&2
+            exit 1
+          fi
+          [ -d "$probe" ] || break
+        done
+      fi
+    fi
     if [ -L "$target" ]; then
       # 符号链接只删链接本身，绝不跟随。
       if [ "$DRY_RUN" -eq 1 ]; then
@@ -161,6 +181,12 @@ for protected in conf data; do
     kept_data=1
   fi
 done
+
+# 到这里所有登记项都已处理完，才释放互斥：提前释放会让 start.sh 在删除过程中
+# 把组件重新拉起来，留下删一半的安装（审计 D03）。
+if [ "$lock_opened" -eq 1 ]; then
+  exec 9>&-
+fi
 
 printf '已卸载 %s（保留数据模式）\n' "$ROOT"
 printf '已删除已登记的程序与服务定义：%d 个\n' "$deleted"

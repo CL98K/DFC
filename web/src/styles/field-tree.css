@@ -1,0 +1,430 @@
+/* 输入结构树：抽屉画布 + 配置面板缩略图（el-drawer 会 teleport 到 body，所以样式必须全局） */
+
+.ft-drawer {
+  max-width: none;
+}
+
+/* 结构树抽屉改近全屏（用户 23:12 第 2 点）：宽 min(1600px, 96vw) 由 size 传入，高 90vh */
+.ft-drawer.el-drawer {
+  height: 90vh;
+  top: 5vh;
+  /* 宽 min(1600px, 96vw) 时，右偏移取剩余空间的 1/2 → 左右边距相等 */
+  right: calc((100vw - min(1600px, 96vw)) / 2);
+  border-radius: var(--dfc-radius-sm);
+  box-shadow: var(--dfc-shadow-pop);
+}
+
+.ft-drawer .el-drawer__body {
+  padding: 0;
+  height: 100%;
+  overflow: hidden;
+}
+
+.ft-shell {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  min-height: 0;
+  background: var(--dfc-surface);
+}
+
+.ft-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--dfc-gap-sm);
+  flex-wrap: nowrap;
+  padding: 10px 14px;
+  min-height: 0;
+  border-bottom: 1px solid var(--dfc-line);
+  background: var(--dfc-surface);
+}
+
+.ft-head-title {
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--dfc-text);
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.ft-head-sub {
+  font-size: 12px;
+  font-weight: 400;
+  color: var(--dfc-text-2, #64748b);
+}
+
+.ft-head-actions {
+  display: flex;
+  align-items: center;
+  flex: 0 0 auto;
+  flex-wrap: nowrap;
+  gap: 6px;
+  white-space: nowrap;
+}
+
+/* 小屏（<1440px）再放宽一点：94vw × 92vh，头部按钮仍不换行（用户 23:12 第 2 点） */
+@media (max-width: 1439px) {
+  .ft-drawer.el-drawer {
+    width: 94vw !important;
+    height: 92vh;
+    top: 4vh;
+    right: 3vw;
+  }
+}
+
+.ft-notice {
+  margin: 0;
+  padding: 6px 14px;
+  font-size: 12px;
+  color: var(--dfc-warn);
+  background: var(--dfc-warn-soft);
+  border-bottom: 1px solid var(--dfc-line);
+}
+
+.ft-body {
+  display: flex;
+  flex: 1 1 auto;
+  min-height: 0;
+}
+
+.ft-stage {
+  flex: 1 1 auto;
+  min-width: 0;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  background: var(--dfc-bg);
+}
+
+.ft-side {
+  flex: 0 0 268px;
+  min-height: 0;
+  overflow: auto;
+  padding: 10px 12px 14px;
+  border-left: 1px solid var(--dfc-line);
+  background: var(--dfc-surface);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.ft-side-head {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--dfc-text);
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+}
+
+.ft-side-hint {
+  font-size: 12px;
+  font-weight: 400;
+  color: var(--dfc-text-2, #64748b);
+}
+
+.ft-field {
+  display: grid;
+  grid-template-columns: 88px minmax(0, 1fr);
+  align-items: center;
+  gap: 4px 8px;
+}
+
+.ft-field-inline {
+  grid-template-columns: 88px minmax(0, 1fr);
+  align-items: center;
+}
+
+.ft-label {
+  font-size: 12px;
+  color: var(--dfc-text-2, #64748b);
+}
+
+.ft-readonly {
+  padding: 4px 8px;
+  font-size: 12px;
+  line-height: 18px;
+  border: 1px dashed var(--dfc-line-strong);
+  border-radius: var(--dfc-radius-xs);
+  background: var(--dfc-bg);
+  color: var(--dfc-text);
+  word-break: break-all;
+}
+
+.ft-side-actions {
+  display: flex;
+  flex-wrap: nowrap;
+  align-items: center;
+  gap: 6px;
+  margin-top: 8px;
+  padding-top: 8px;
+  border-top: 1px dashed var(--dfc-border, #e2e8f0);
+}
+
+.ft-tool {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex: 0 0 auto;
+  height: 28px;
+  padding: 0 8px;
+  font-size: 12px;
+  line-height: 1;
+  white-space: nowrap;
+  color: var(--dfc-text, #0f172a);
+  background: var(--dfc-surface, #fff);
+  border: 1px solid var(--dfc-border, #e2e8f0);
+  border-radius: 6px;
+  cursor: pointer;
+}
+
+.ft-tool:hover:not(:disabled) {
+  color: #2563eb;
+  border-color: #93c5fd;
+  background: #f0f7ff;
+}
+
+.ft-tool:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+.ft-tool-icon {
+  font-size: 12px;
+  line-height: 1;
+}
+
+.ft-tool-danger {
+  margin-left: auto;
+  color: var(--dfc-danger, #dc2626);
+  border-color: #fecaca;
+  background: #fff5f5;
+}
+
+.ft-tool-danger:hover:not(:disabled) {
+  color: #b91c1c;
+  border-color: #f87171;
+  background: #fee2e2;
+}
+
+.ft-side-empty {
+  margin: 0;
+  font-size: 12px;
+  line-height: 1.7;
+  color: var(--dfc-text-2, #64748b);
+}
+
+.ft-error {
+  margin: 0;
+  font-size: 12px;
+  color: var(--dfc-danger);
+}
+
+.ft-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--dfc-gap-sm);
+  flex: 0 0 auto;
+  padding: 8px 14px;
+  border-top: 1px solid var(--dfc-border, #e2e8f0);
+  background: var(--dfc-surface);
+}
+
+.ft-foot-hint {
+  font-size: 12px;
+  color: var(--dfc-text-3, #94a3b8);
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.ft-foot-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex: 0 0 auto;
+  white-space: nowrap;
+}
+
+.ft-warn {
+  margin: 6px 0 0;
+  font-size: 12px;
+  line-height: 1.7;
+  color: var(--dfc-text-3, #94a3b8);
+}
+
+/* 画布 */
+.ft-canvas {
+  position: relative;
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow: hidden;
+  background:
+    radial-gradient(circle at 1px 1px, rgba(148, 163, 184, 0.22) 1px, transparent 0) 0 0 / 18px 18px,
+    var(--dfc-bg);
+}
+
+.ft-canvas.is-dragging {
+  cursor: grabbing;
+}
+
+.ft-canvas-svg {
+  display: block;
+  width: 100%;
+  height: 100%;
+  cursor: grab;
+  touch-action: none;
+  user-select: none;
+}
+
+.ft-canvas-tip {
+  position: absolute;
+  left: 10px;
+  bottom: 8px;
+  font-size: 11px;
+  color: var(--dfc-text-3, #94a3b8);
+  pointer-events: none;
+}
+
+.ft-canvas-empty {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  height: 100%;
+  font-size: 12px;
+  color: var(--dfc-text-3, #94a3b8);
+}
+
+.ft-edge {
+  fill: none;
+  stroke: #cbd5e1;
+  stroke-width: 1.4;
+}
+
+.ft-node {
+  cursor: pointer;
+}
+
+.ft-canvas.is-compact .ft-node {
+  cursor: default;
+}
+
+/* 缩略图里根 $ 是折叠开关（用户 22:58：根可折叠、默认展开） */
+.ft-canvas.is-compact .ft-node.is-root {
+  cursor: pointer;
+}
+
+/* 缩略图的缩进行比抽屉行矮，字号收一档才不挤 */
+.ft-canvas.is-compact .ft-node-name {
+  font-size: 11px;
+}
+
+.ft-node-body {
+  fill: #ffffff;
+  stroke: var(--dfc-line-strong);
+  stroke-width: 1.2;
+}
+
+.ft-node.is-group .ft-node-body,
+.ft-node.is-list .ft-node-body {
+  fill: var(--dfc-primary-soft);
+  stroke: var(--dfc-primary-line);
+}
+
+.ft-node.is-elem .ft-node-body {
+  fill: #ffffff;
+  stroke-dasharray: 3 2;
+}
+
+.ft-node.is-selected .ft-node-body {
+  stroke: var(--dfc-primary);
+  stroke-width: 2;
+}
+
+.ft-node-kind {
+  font-size: 9px;
+  fill: var(--dfc-text-3, #94a3b8);
+  letter-spacing: 0.3px;
+}
+
+.ft-node-type {
+  font-size: 9px;
+  fill: var(--dfc-primary);
+  font-weight: 600;
+}
+
+.ft-node-name {
+  font-size: 12px;
+  fill: var(--dfc-text);
+  font-weight: 600;
+}
+
+.ft-node-biz {
+  font-size: 10px;
+  fill: var(--dfc-text-2, #64748b);
+}
+
+/* 配置面板缩略图 */
+.ft-thumb {
+  position: relative;
+  height: 172px;
+  border: 1px solid var(--dfc-line);
+  border-radius: var(--dfc-radius-xs);
+  background: var(--dfc-bg);
+  overflow: hidden;
+  cursor: pointer;
+  transition: border-color 0.15s;
+}
+
+.ft-thumb:hover {
+  border-color: var(--dfc-primary-line);
+}
+
+.ft-thumb .ft-canvas {
+  height: 100%;
+}
+
+.ft-thumb-tip {
+  position: absolute;
+  right: 8px;
+  bottom: 6px;
+  font-size: 11px;
+  color: var(--dfc-primary);
+  background: rgba(255, 255, 255, 0.86);
+  padding: 1px 6px;
+  border-radius: 999px;
+  border: 1px solid var(--dfc-primary-line);
+}
+
+.ft-thumb-empty {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  height: 100%;
+  font-size: 12px;
+  color: var(--dfc-text-3, #94a3b8);
+}
+
+/* 虚拟根 $：中性底色 + 加粗名字，和「对象/列表」区分开（用户 22:45 第 3 点） */
+.ft-node.is-root .ft-node-body {
+  fill: var(--dfc-surface-2, #f1f5f9);
+  stroke: var(--dfc-line-strong);
+  stroke-dasharray: 4 3;
+}
+.ft-node.is-root .ft-node-name {
+  font-weight: 600;
+}
+
+/* 空结构时根 $ 下方的空态提示（不造虚拟节点，用户 22:58） */
+.ft-empty-hint {
+  font-size: 11px;
+  fill: var(--dfc-text-3, #94a3b8);
+}
