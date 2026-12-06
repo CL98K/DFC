@@ -144,6 +144,18 @@ def _contract_hash(asset_id: str, version: str, input_spec: Any, output_spec: An
     )
 
 
+def _legacy_model_spec(fields: list[dict[str, Any]]) -> dict[str, Any]:
+    """历史 `{fields}` 快照在共享投影里的形状（`dfc/services/model/shared.py:250`
+    `_project`：没有树时 `structure` 恒为 `None`，字段只留 name/type/nullable）。"""
+    return {
+        "structure": None,
+        "fields": [
+            {key: item[key] for key in ("name", "type", "nullable") if key in item}
+            for item in fields
+        ],
+    }
+
+
 # --------------------------------------------------------------------------- #
 # 种数据
 # --------------------------------------------------------------------------- #
@@ -541,13 +553,13 @@ async def _scenario_model_shared(api: support.Api, dsn: str) -> None:
     assert detail.status == 200, detail.raw
     assert set(detail.data) == SHARED_MODEL_KEYS
     assert "nodes" not in detail.data and "edges" not in detail.data
-    expected_input = {
-        "fields": [
+    expected_input = _legacy_model_spec(
+        [
             {"name": "order_id", "type": "string"},
             {"name": "amount", "type": "float"},
         ]
-    }
-    expected_output = {"fields": [{"name": "order_id", "type": "string"}]}
+    )
+    expected_output = _legacy_model_spec([{"name": "order_id", "type": "string"}])
     assert detail.data["input_spec"] == expected_input, "只保留对外字段名/类型，剥掉样本"
     assert detail.data["output_spec"] == expected_output
     expected_hash = _contract_hash("mdl_shared", "v3", expected_input, expected_output)
@@ -574,8 +586,8 @@ async def _scenario_model_shared(api: support.Api, dsn: str) -> None:
     assert versions.data[1]["contract_hash"] == _contract_hash(
         "mdl_shared",
         "v2",
-        {"fields": published_v2["nodes"][0]["spec"]["fields"]},
-        {"fields": published_v2["nodes"][2]["spec"]["fields"]},
+        _legacy_model_spec(published_v2["nodes"][0]["spec"]["fields"]),
+        _legacy_model_spec(published_v2["nodes"][2]["spec"]["fields"]),
     )
 
     # 6) 关 shared：新发现立即消失，详情/版本回到 404；既有成员不受影响。
@@ -937,8 +949,8 @@ async def _scenario_model_version_detail(api: support.Api, dsn: str) -> None:
     expected_v3 = _contract_hash(
         "mdl_v",
         "v3",
-        {"fields": snap_v3["nodes"][0]["spec"]["fields"]},
-        {"fields": snap_v3["nodes"][2]["spec"]["fields"]},
+        _legacy_model_spec(snap_v3["nodes"][0]["spec"]["fields"]),
+        _legacy_model_spec(snap_v3["nodes"][2]["spec"]["fields"]),
     )
 
     # 1) 成员：完整版本详情 16 键，冻结依赖可见。
@@ -1036,8 +1048,8 @@ async def _scenario_contract_hash_persisted(api: support.Api, dsn: str) -> None:
     expected = _contract_hash(
         "mdl_h",
         "v3",
-        {"fields": snap["nodes"][0]["spec"]["fields"]},
-        {"fields": snap["nodes"][2]["spec"]["fields"]},
+        _legacy_model_spec(snap["nodes"][0]["spec"]["fields"]),
+        _legacy_model_spec(snap["nodes"][2]["spec"]["fields"]),
     )
     column_sql = "SELECT contract_hash FROM dfc_model_version WHERE model_id = %s AND version = %s"
     # 历史行（永续发布之前的版本行）没有摘要列值。

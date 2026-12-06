@@ -201,9 +201,12 @@ def test_run_attaches_environment_check_on_every_cycle(monkeypatch) -> None:
     stop = threading.Event()
 
     def _fake_post(url, token, payload, timeout):  # noqa: ANN001 - 与 reporter._post 同签名
-        payloads.append(payload)
-        if len(payloads) >= 2:
-            stop.set()
+        # 心跳腿与状态报告共用模块级 `_post`（`HeartbeatLoop._post = post or _post`），
+        # 心跳体只有 `heartbeat_seq`；这里只收状态报告（带 `report_seq` 的那种）。
+        if "report_seq" in payload:
+            payloads.append(payload)
+            if len(payloads) >= 2:
+                stop.set()
         return 202, {"data": {"metric_quality": "good"}}
 
     monkeypatch.setattr(reporter, "_post", _fake_post)
