@@ -1,0 +1,5 @@
+$ umount ~/enospc
+[umount_exit=0]
+$ mount | grep enospc
+(no enospc mount)
+$ ls -A ~/enospc

@@ -1,0 +1,83 @@
+{
+  "phase": "recover",
+  "rounds": [
+    {
+      "tag": "R5-after-space-freed",
+      "exit": 0,
+      "before": {
+        "state_dir_listing": [
+          "dfc-report.state.json",
+          "dfc-worker.state.json"
+        ],
+        "dfc-worker": {
+          "log_size": 645,
+          "state_sha256": "3ebbc92806fe4fedd1bb4a37c17754348b6487d7154b24d4a8a610aa7fc92b77",
+          "state_size": 344,
+          "acked_offset": 306,
+          "accepted_through": 3,
+          "next_sequence": 4,
+          "gaps": [],
+          "stopped": null
+        },
+        "dfc-report": {
+          "log_size": 532,
+          "state_sha256": "7f245f9c02004fef879d34fc7b8d460e48fba3e119bbfba75d66d87b32c69e1d",
+          "state_size": 344,
+          "acked_offset": 306,
+          "accepted_through": 3,
+          "next_sequence": 4,
+          "gaps": [],
+          "stopped": null
+        }
+      },
+      "after": {
+        "state_dir_listing": [
+          "dfc-report.state.json",
+          "dfc-worker.state.json"
+        ],
+        "dfc-worker": {
+          "log_size": 645,
+          "state_sha256": "b48f6d837f97efd344ec8278c5258ad1c8c59f040b13965fb6921310a15b0a3e",
+          "state_size": 344,
+          "acked_offset": 645,
+          "accepted_through": 6,
+          "next_sequence": 7,
+          "gaps": [],
+          "stopped": null
+        },
+        "dfc-report": {
+          "log_size": 532,
+          "state_sha256": "22b3646b7171e7991e50c0054137e2498d1af1a0b153cdd3494c90cd00301754",
+          "state_size": 344,
+          "acked_offset": 532,
+          "accepted_through": 5,
+          "next_sequence": 6,
+          "gaps": [],
+          "stopped": null
+        }
+      }
+    }
+  ],
+  "sends": [
+    {
+      "round": "R5-after-space-freed",
+      "source_id": "node:node_c40a6b19785f:dfc-worker",
+      "generation": 1,
+      "entries": 3,
+      "gaps": 0,
+      "first_seq": 4,
+      "last_seq": 6,
+      "bytes": 504
+    },
+    {
+      "round": "R5-after-space-freed",
+      "source_id": "node:node_c40a6b19785f:dfc-report",
+      "generation": 1,
+      "entries": 2,
+      "gaps": 0,
+      "first_seq": 4,
+      "last_seq": 5,
+      "bytes": 367
+    }
+  ]
+}

@@ -1,0 +1,5 @@
+$ df -k ~/enospc (probe 结束后)
+Filesystem     1K-blocks  Used Available Use% Mounted on
+tmpfs               1024  1024         0 100% /home/xcl/enospc
+$ cat ~/enospc/state/dfc-worker.state.json
+{"accepted_through": 6, "acked_offset": 645, "acked_tail_sha256": "6950826aac2feec0e0409dd03a24b7bbdd9817822b898b065fecc38b918271d3", "file_dev": 105, "file_ino": 4, "gaps": [], "generation": 1, "next_sequence": 7, "pending_close": false, "source_id": "dfc-worker", "state_version": 1, "stopped": null, "updated_at": "2026-12-06T04:14:04.337Z"}

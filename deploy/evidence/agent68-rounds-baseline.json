@@ -1,0 +1,97 @@
+{
+  "phase": "baseline",
+  "rounds": [
+    {
+      "tag": "R1-baseline-space-ok",
+      "exit": 0,
+      "before": {
+        "state_dir_listing": [],
+        "dfc-worker": {
+          "log_size": 306,
+          "state_missing": true
+        },
+        "dfc-report": {
+          "log_size": 306,
+          "state_missing": true
+        }
+      },
+      "after": {
+        "state_dir_listing": [
+          "dfc-report.state.json",
+          "dfc-worker.state.json"
+        ],
+        "dfc-worker": {
+          "log_size": 306,
+          "state_sha256": "3ebbc92806fe4fedd1bb4a37c17754348b6487d7154b24d4a8a610aa7fc92b77",
+          "state_size": 344,
+          "acked_offset": 306,
+          "accepted_through": 3,
+          "next_sequence": 4,
+          "gaps": [],
+          "stopped": null
+        },
+        "dfc-report": {
+          "log_size": 306,
+          "state_sha256": "7f245f9c02004fef879d34fc7b8d460e48fba3e119bbfba75d66d87b32c69e1d",
+          "state_size": 344,
+          "acked_offset": 306,
+          "accepted_through": 3,
+          "next_sequence": 4,
+          "gaps": [],
+          "stopped": null
+        }
+      }
+    },
+    {
+      "tag": "R2-prep-before-fill",
+      "snapshot": {
+        "state_dir_listing": [
+          "dfc-report.state.json",
+          "dfc-worker.state.json"
+        ],
+        "dfc-worker": {
+          "log_size": 645,
+          "state_sha256": "3ebbc92806fe4fedd1bb4a37c17754348b6487d7154b24d4a8a610aa7fc92b77",
+          "state_size": 344,
+          "acked_offset": 306,
+          "accepted_through": 3,
+          "next_sequence": 4,
+          "gaps": [],
+          "stopped": null
+        },
+        "dfc-report": {
+          "log_size": 532,
+          "state_sha256": "7f245f9c02004fef879d34fc7b8d460e48fba3e119bbfba75d66d87b32c69e1d",
+          "state_size": 344,
+          "acked_offset": 306,
+          "accepted_through": 3,
+          "next_sequence": 4,
+          "gaps": [],
+          "stopped": null
+        }
+      }
+    }
+  ],
+  "sends": [
+    {
+      "round": "R1-baseline-space-ok",
+      "source_id": "node:node_c40a6b19785f:dfc-worker",
+      "generation": 1,
+      "entries": 3,
+      "gaps": 0,
+      "first_seq": 1,
+      "last_seq": 3,
+      "bytes": 471
+    },
+    {
+      "round": "R1-baseline-space-ok",
+      "source_id": "node:node_c40a6b19785f:dfc-report",
+      "generation": 1,
+      "entries": 3,
+      "gaps": 0,
+      "first_seq": 1,
+      "last_seq": 3,
+      "bytes": 471
+    }
+  ]
+}

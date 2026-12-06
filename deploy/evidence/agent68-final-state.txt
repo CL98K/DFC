@@ -1,0 +1,32 @@
+=== mount line ===
+tmpfs on /mnt/enospc type tmpfs (rw,relatime,size=1024k)
+
+=== df -h final (before umount) ===
+Filesystem      Size  Used Avail Use% Mounted on
+tmpfs           1.0M   36K  988K   4% /mnt/enospc
+
+=== df -k ===
+Filesystem     1K-blocks  Used Available Use% Mounted on
+tmpfs               1024    36       988   4% /mnt/enospc
+
+=== tree ===
+/mnt/enospc:
+total 0
+drwxr-xr-x 2 xcl xcl 80 Dec  6 11:08 logs
+drwxr-xr-x 2 xcl xcl 80 Dec  6 11:10 state
+
+/mnt/enospc/logs:
+total 28
+-rw-r--r-- 1 xcl xcl   742 Dec  6 11:09 dfc-report.log
+-rw-r--r-- 1 xcl xcl 21960 Dec  6 11:10 dfc-worker.log
+
+/mnt/enospc/state:
+total 8
+-rw-r--r-- 1 xcl xcl 344 Dec  6 11:10 dfc-report.state.json
+-rw-r--r-- 1 xcl xcl 533 Dec  6 11:10 dfc-worker.state.json
+
+=== state files final ===
+--- /mnt/enospc/state/dfc-report.state.json
+{"accepted_through": 7, "acked_offset": 742, "acked_tail_sha256": "0d0b040b51ab155b941396bf3d1c6737177d8499b4c33046b69077960f9f0914", "file_dev": 105, "file_ino": 9, "gaps": [], "generation": 1, "next_sequence": 8, "pending_close": false, "source_id": "dfc-report", "state_version": 1, "stopped": null, "updated_at": "2026-12-06T03:10:07.952Z"}
+--- /mnt/enospc/state/dfc-worker.state.json
+{"accepted_through": 209, "acked_offset": 21960, "acked_tail_sha256": "1d96deb3fe5fa84d0700f8cf0a59c6c636d7f644a8c2cd3ac84e573f3505034b", "file_dev": 105, "file_ino": 8, "gaps": [], "generation": 1, "next_sequence": 210, "pending_close": false, "source_id": "dfc-worker", "state_version": 1, "stopped": {"at": "2026-12-06T03:10:07.794Z", "code": "reporter.state_disk_full", "message": "状态文件所在磁盘已满，本源已停止上送且未推进水位；释放空间后重启采集"}, "updated_at": "2026-12-06T03:10:07.949Z"}

@@ -9,6 +9,7 @@ import App from './App.vue'
 import router from './router'
 import './assets/main.css'
 import './styles/list-table.css'
+import './styles/field-tree.css'
 
 const app = createApp(App)
 
