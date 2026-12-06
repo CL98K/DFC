@@ -183,7 +183,7 @@
           </template>
         </el-table-column>
 
-        <el-table-column label="操作" width="92" :fixed="narrow ? false : 'right'">
+        <el-table-column label="操作" align="left" width="92" :fixed="narrow ? false : 'right'" class-name="col-ops">
           <template #default="{ row }">
             <div class="row-actions">
               <el-button link type="primary" size="small" @click.stop="openDetail(row)">详情</el-button>

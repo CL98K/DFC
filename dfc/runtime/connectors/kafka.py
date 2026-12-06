@@ -268,9 +268,11 @@ class KafkaConnector(BaseConnector):
             partitions = consumer.partitions_for_topic(topic)
             if not partitions:
                 raise ConnError("not_found", f"主题 {topic} 不存在")
-            for partition in sorted(partitions):
-                consumer.assign([TopicPartition(topic, partition)])
-            consumer.seek_to_beginning(*[TopicPartition(topic, p) for p in sorted(partitions)])
+            # O02：`assign` 是**覆盖**语义，逐个分区调用只会留下最后一个分区，随后对
+            # 未分派的分区 `seek_to_beginning` 会抛 IllegalStateError。一次分派全部分区。
+            ordered = [TopicPartition(topic, p) for p in sorted(partitions)]
+            consumer.assign(ordered)
+            consumer.seek_to_beginning(*ordered)
             records: list[dict[str, Any]] = []
             for message in consumer:
                 value = message.value
@@ -556,12 +558,20 @@ class KafkaConnector(BaseConnector):
         try:
             batch: list[dict[str, Any]] = []
 
+            futures: list[Any] = []
+
             def send() -> int:
                 nonlocal batches, written
                 for record in batch:
                     key = "|".join(str(record.get(field)) for field in match_keys)
-                    producer.send(topic, key=key, value=record)
+                    futures.append(producer.send(topic, key=key, value=record))
                 producer.flush()
+                # O03：`flush()` 只保证「已交给 broker 的都回来了」，单条失败记在
+                # `send()` 返回的 Future 上。不逐个取结果就会把失败条数算成写入成功。
+                for future in futures:
+                    if future is not None:
+                        future.get(timeout=max(self.query_timeout, 30))
+                futures.clear()
                 count = len(batch)
                 written += count
                 batches += 1

@@ -46,7 +46,7 @@ from __future__ import annotations
 import hashlib
 import json
 import re
-from typing import Any
+from typing import Any, Mapping, Sequence
 
 from dfc import config
 
@@ -95,6 +95,22 @@ def _parts(key: str) -> tuple[str, ...]:
 def _is_ancestor_or_same(outer: tuple[str, ...], inner: tuple[str, ...]) -> bool:
     """``outer`` 是否等于 ``inner`` 或是它的祖先（**按路径段**，不是字符串前缀）。"""
     return len(outer) <= len(inner) and inner[: len(outer)] == outer
+
+
+def _is_root_key(key: str, *, windows: bool) -> bool:
+    """这个比较键是不是盘根/文件系统根（``/``、``C:/``）。
+
+    Linux 的 ``/`` 切段后是空元组；Windows 的 ``C:/`` 只剩盘符本身。两者都不是「某条
+    目录的真实位置」，把它们当受保护目录等于把所有位置都禁掉（§5.3-26：不把 ``C:/``
+    或 ``/`` 扩大成保护范围）。
+    """
+    parts = _parts(key)
+    if not parts:
+        return True
+    # 盘根判定与风格标志无关：`_require_absolute` 已经保证 Linux 条目以 `/` 开头，
+    # 所以单段 `c:` 不可能是一条合法的 Linux 目录，只可能是「解析落到盘根」的结果。
+    del windows
+    return len(parts) == 1 and len(parts[0]) == 2 and parts[0][1] == ":"
 
 
 def _reject_bad_text(raw: str, *, source: str) -> None:
@@ -157,6 +173,12 @@ def _path_entries(items: list[Any], *, source: str) -> tuple[str, ...]:
         windows = _looks_windows(item)
         _require_absolute(item, windows=windows, source=source)
         key = _key(item, windows=windows)
+        if _is_root_key(key, windows=windows):
+            raise InstallPolicyError(
+                f"安装目录策略配置里有一条是盘根或文件系统根（{source}）；把它当受保护"
+                "目录会让这台机器上没有一处可以安装，本次安装被拒绝。请让管理员按"
+                "《部署与运维》把它改成具体的数据/配置/恢复目录后再试"
+            )
         if key not in keys:
             keys.append(key)
     return tuple(keys)
@@ -371,6 +393,47 @@ def policy_digest(
     }
     blob = json.dumps(payload, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
     return hashlib.sha256(blob.encode("utf-8")).hexdigest()
+
+
+def protection_comparison_keys(
+    entries: Sequence[str],
+    *,
+    windows: bool,
+    resolved: Mapping[str, str] | None = None,
+) -> tuple[str, ...]:
+    """受保护目录在**目标 OS 上**的比较键（《部署与运维》:107，§5.3-26）。
+
+    两步：
+
+    1. 每条按目标 OS 口径规范化（``_key``：统一分隔符、去尾斜杠、Windows 折叠大小写），
+       条目本身是盘根/文件系统根则直接拒绝（否则等于禁掉整台机器）。
+    2. 给了 ``resolved[条目]``（目标机上解析出的真实路径）就用它替换字面键 —— 受保护目录
+       自己也可能是符号链接、卷挂载点或 reparse 点，只按字面比较会漏掉「装到链接目标里」
+       这条逃逸路径。``os.path.realpath`` / ``readlink -m`` 都按**最近既有祖先**解析，所以
+       还不存在的层级不会被猜出来；解析结果若规范化后落到盘根/``/``（这次解析没能给出比根
+       更具体的位置），退回字面键：最近既有祖先只当解析锚，绝不让 ``C:/`` 或 ``/`` 变成
+       受保护范围。
+
+    返回去重后的键序列，顺序与 ``entries`` 一致（便于把拒绝原因指回具体条目）。
+    """
+    keys: list[str] = []
+    for entry in entries:
+        literal = _key(entry, windows=windows)
+        if _is_root_key(literal, windows=windows):
+            raise InstallPolicyError(
+                f"受保护目录 {entry} 是盘根或文件系统根；把它当成受保护范围会让这台机器上"
+                "没有一处可以安装，因此本次安装被拒绝，请让管理员按《部署与运维》改成具体的"
+                "数据/配置/恢复目录后再试"
+            )
+        key = literal
+        real = None if resolved is None else resolved.get(entry)
+        if isinstance(real, str) and real.strip():
+            candidate = _key(real, windows=windows)
+            if not _is_root_key(candidate, windows=windows):
+                key = candidate
+        if key not in keys:
+            keys.append(key)
+    return tuple(keys)
 
 
 # --------------------------------------------------------------------------- #

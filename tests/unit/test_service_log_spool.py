@@ -99,6 +99,24 @@ def test_forward_read_only_returns_new_sequences():
     assert second["position"] == 5
 
 
+def test_forward_read_after_hole_does_not_skip_later_rows():
+    """审查 SYS06：段内显式 gap 让 sequence 不稠密，旧实现按
+    `position - first + 1` 算 offsets 下标会越过真实行、把洞后的行整段跳过。
+    """
+    ingest(batch(
+        [entry(1), entry(2), entry(10), entry(11)],
+        gaps=[{"from_sequence": 3, "to_sequence": 9, "reason": "capacity"}],
+    ))
+    meta = sl._read_meta(sl.source_dir(SRC))
+    segment = meta["segments"][-1]
+    assert segment["first"] == 1 and segment["last"] == 11
+    assert segment["count"] == 4  # 稠密度不同：1,2,10,11
+
+    page = sl.read_page(SRC, after=5, limit=100)
+    assert [item["sequence"] for item in page["items"]] == [10, 11]
+    assert page["position"] == 11
+
+
 def test_filters_are_applied_and_cursor_position_advances_without_matches():
     ingest(batch([entry(1, level="INFO"), entry(2, level="ERROR"), entry(3)]))
     page = sl.read_page(SRC, after=0, limit=100, level="ERROR")

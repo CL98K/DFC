@@ -160,6 +160,45 @@ def _timeout_seconds(alert: Mapping[str, Any]) -> float | None:
         return None
 
 
+def has_offline_lost(alerts: Sequence[Mapping[str, Any]], node_id: str) -> bool:
+    """窗口内是否已出现该节点的 `node.offline`(lost)。"""
+    return any(
+        alert_type(alert) == "node.offline"
+        and alert_node_id(alert) == node_id
+        and alert_state(alert) == "lost"
+        for alert in alerts
+    )
+
+
+def has_recovery(alerts: Sequence[Mapping[str, Any]], node_id: str) -> bool:
+    """解除阻断后是否已按 `heartbeat_recovered` 收口。"""
+    return any(
+        alert_type(alert) == "node.offline"
+        and alert_node_id(alert) == node_id
+        and alert_resolution(alert) == RECOVERY_REASON
+        for alert in alerts
+    )
+
+
+def _poll_until(
+    fetch: Callable[[], list[dict[str, Any]]],
+    predicate: Callable[[Sequence[Mapping[str, Any]]], bool],
+    *,
+    sleep: Callable[[float], None],
+    deadline_seconds: float,
+    interval: float = 5.0,
+) -> list[dict[str, Any]]:
+    """有界轮询：最多 ceil(deadline/interval) 次抓取，命中即止。"""
+    polls = max(1, int(deadline_seconds // interval) + 1)
+    alerts: list[dict[str, Any]] = []
+    for _ in range(polls):
+        alerts = fetch()
+        if predicate(alerts):
+            break
+        sleep(interval)
+    return alerts
+
+
 @dataclass(frozen=True)
 class Check:
     name: str
@@ -183,9 +222,15 @@ def evaluate_alerts(
     timeout_seconds: float = DEFAULT_TIMEOUT_SECONDS,
     window_seconds: float = DETECTION_WINDOW_SECONDS,
     require_recovery: bool = True,
+    recovery_alerts: Sequence[Mapping[str, Any]] | None = None,
     offset: int = 0,
 ) -> Assessment:
-    """对告警列表做「只一次 / 原因正确 / 时序正确 / 恢复正确」判定。"""
+    """对告警列表做「只一次 / 原因正确 / 时序正确 / 恢复正确」判定。
+
+    `alerts` 是**阻断窗口内**取到的快照，用于失联条数/原因/时序断言；
+    `recovery_alerts` 是**解除阻断之后**重新取到的当前事实，只用于恢复断言。
+    不传 `recovery_alerts` 时恢复断言退回同一份快照，仅供离线 `--alerts-json` 复核使用。
+    """
     offline = [
         alert
         for alert in alerts
@@ -249,22 +294,28 @@ def evaluate_alerts(
     )
 
     if require_recovery:
-        resolved = [
+        # 恢复证据必须来自解除阻断后的当前事实：阻断期间的旧快照里不可能有
+        # 「心跳回来后收口」；也不把任意 resolved 状态当作 heartbeat_recovered（审计 D07）。
+        source = alerts if recovery_alerts is None else recovery_alerts
+        scoped = [
             alert
-            for alert in offline
-            if alert_resolution(alert) == RECOVERY_REASON
-            or alert_condition(alert) == "resolved"
+            for alert in source
+            if alert_type(alert) == "node.offline" and alert_node_id(alert) == node_id
+        ]
+        resolved = [
+            alert for alert in scoped if alert_resolution(alert) == RECOVERY_REASON
         ]
         bad = [
             alert
-            for alert in offline
+            for alert in scoped
             if alert_resolution(alert) in FORBIDDEN_RESOLUTIONS
         ]
+        where = "解除阻断后快照" if recovery_alerts is not None else "同一份告警快照"
         checks.append(
             Check(
                 "heartbeat_recovered",
                 len(resolved) == 1 and not bad,
-                f"按 {RECOVERY_REASON} 收口={len(resolved)} 条；"
+                f"{where}：按 {RECOVERY_REASON} 收口={len(resolved)} 条 / 共 {len(scoped)} 条；"
                 f"禁止的收口原因={[alert_resolution(a) for a in bad]}",
             )
         )
@@ -459,6 +510,12 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--window", type=float, default=DETECTION_WINDOW_SECONDS)
     parser.add_argument("--alerts-json", help="离线判定：读取已抓取的告警 JSON（不联网）")
     parser.add_argument("--no-recovery-check", action="store_true")
+    parser.add_argument(
+        "--poll-wait",
+        type=float,
+        default=60.0,
+        help="抓取告警的最长等待秒（失联出现与解除阻断后恢复各一份，默认 60）",
+    )
     parser.add_argument("--execute", action="store_true")
     parser.add_argument("--confirm", action="store_true")
     parser.add_argument("--env", choices=("dev", "staging", "prod"), default="dev")
@@ -572,6 +629,7 @@ def main(
         print("# 然后按 --expected-reason 与 180..190s 窗口判定；恢复需心跳，不由本脚本伪造。", file=out)
 
     assessment: Assessment | None = None
+    unblock_ok = True
     if args.execute:
         token = os.environ.get(params.token_env)
         if not token:
@@ -582,38 +640,61 @@ def main(
         if code != 0:
             print(f"阻断命令失败（exit={code}）：{stderr.strip()[:500]}", file=err)
             return EXIT_FAIL
+        client = client or AlertsClient(params.api_base, token)
+        alerts: list[dict[str, Any]] = []
         try:
             sleep(params.duration)
-            client = client or AlertsClient(params.api_base, token)
-            alerts: list[dict[str, Any]] = []
-            deadline = time.monotonic() + 60
-            while time.monotonic() < deadline:
-                alerts = client.fetch()
-                if [
-                    a
-                    for a in alerts
-                    if alert_type(a) == "node.offline"
-                    and alert_node_id(a) == params.node_id
-                    and alert_state(a) == "lost"
-                ]:
-                    break
-                sleep(5.0)
+            alerts = _poll_until(
+                client.fetch,
+                lambda found: has_offline_lost(found, params.node_id),
+                sleep=sleep,
+                deadline_seconds=args.poll_wait,
+            )
         finally:
             code, stdout, stderr = runner.run(plan["unblock"], timeout=args.timeout_seconds)
             if code != 0:
+                unblock_ok = False
                 print(
                     f"严重：解除阻断失败（exit={code}），请立即手工删除规则 {params.rule_name}："
                     f"{stderr.strip()[:300]}",
                     file=err,
                 )
+        # 恢复必须由「解除阻断之后重取的当前事实」证明；规则还在时不假装观测得到。
+        if args.no_recovery_check:
+            recovery_alerts: list[dict[str, Any]] | None = None
+        elif not unblock_ok:
+            recovery_alerts = []
+        else:
+            recovery_alerts = _poll_until(
+                client.fetch,
+                lambda found: has_recovery(found, params.node_id),
+                sleep=sleep,
+                deadline_seconds=args.poll_wait,
+            )
         assessment = evaluate_alerts(
-            locals().get("alerts", []),
+            alerts,
             node_id=params.node_id,
             expected_reason=args.expected_reason,
             timeout_seconds=args.timeout,
             window_seconds=args.window,
             require_recovery=not args.no_recovery_check,
+            recovery_alerts=recovery_alerts,
         )
+        if not unblock_ok:
+            checks = assessment.checks + (
+                Check(
+                    "unblock_succeeded",
+                    False,
+                    f"解除阻断命令失败（exit={code}）；规则 {params.rule_name} 可能仍在生效，"
+                    "本次证据不可作为通过依据",
+                ),
+            )
+            assessment = Assessment(
+                ok=False,
+                checks=checks,
+                alerts=assessment.alerts,
+                message="FAIL：" + "、".join(c.name for c in checks if not c.ok),
+            )
         _print_assessment(assessment, out=out, as_json=args.json)
 
     if args.evidence_out:

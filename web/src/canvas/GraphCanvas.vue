@@ -562,8 +562,13 @@ defineExpose({ fit, zoomBy, getViewport })
   border-radius: 0;
 }
 .palette-wrap {
-  /* 宽度由内联 style 控制（可拖拽），这里不再写死 */
+  /* 宽度由内联 style 控制（可拖拽），这里不再写死；
+     高度必须由 .gc-shell 的拉伸约束（flex 列 + min-height:0），否则面板会随内容长高、
+     .pa-body 的 overflow:auto 失效，展开分组后既看不到也滚不动。 */
   flex: 0 0 auto;
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
   background: #fff;
   overflow: hidden;
   transition: width 0.18s ease, flex-basis 0.18s ease;

@@ -86,6 +86,8 @@ function nextFrameId() {
  * @property {(status: string, info: {message?: string, code?: number}) => void} [onStatus]
  * @property {() => void|Promise<void>} [onPoll] 降级轮询：由页面用 HTTP 拉一次全量
  * @property {(reason: string) => void} [onAuthLost] 4001/4002：会话没了，页面该跳登录
+ * @property {(topic: string, payload: any, seq: number|null) => void} [onRevoked]
+ *   权限被收回（topic.revoked）：页面必须停止使用该 topic 的数据并降级拉取；未接时退回 onEvent
  * @property {(topic: string, info: {kind?: string, reason?: string, snapshot_id?: string}, seq: number) => void} [onResync]
  *   服务端要求重取：整页快照超出单帧预算、页成员变化、快照页失效。`info.snapshot_id` 是**可复用的冻结页身份**，
  *   页面应用它走一次同参 HTTP（不许自己拼页）；为空表示该页身份已作废，只能重新取第一页。
@@ -404,6 +406,10 @@ export class RealtimeClient {
       // 失去权限：本地要停止用这个 topic 的数据（§8.14.4）
       this.topics.delete(topic)
       this.lastMessage = `已失去 ${topic} 的订阅权限`
+      // 只删本地订阅而不通知使用方：页面不知道权限没了，会继续展示已经不该看的旧数据（F17）。
+      // 优先走 onRevoked；页面没接就按普通事件透传（kind 仍是 topic.revoked），由页面自行处理。
+      if (this.handlers.onRevoked) this.handlers.onRevoked(topic, ev.payload, seq)
+      else if (this.handlers.onEvent) this.handlers.onEvent(topic, kind, ev.payload, seq, ev)
       return
     }
 

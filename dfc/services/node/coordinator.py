@@ -27,16 +27,18 @@
 `pending`（待注册，:1434 不派活）与 `draining`（授权下线）一律不碰——把 pending 判失联会
 把「从未接入」和「接入后失联」合并（:1432 明确要求分开）。
 
-重启安全：本模块不缓存任何状态，每轮判定都从 `dfc_node`（`heartbeat_at`，只由合格报告
-推进）与 `dfc_node_report_cursor`（报告游标）读权威值，旧接收轮次不会覆盖新状态（:1430）。
+重启安全：本模块不缓存任何状态，每轮判定都从 `dfc_node`（`heartbeat_at`，只由独立心跳
+`heartbeat_ingest` 推进，§9.13.0）与 `dfc_node_report_cursor`（报告游标）读
+权威值，旧接收轮次不会覆盖新状态（:1430）。
 """
 
 from __future__ import annotations
 
+import contextlib
 import logging
 from dataclasses import dataclass, field
 from datetime import datetime
-from typing import Any, Sequence
+from typing import Any, AsyncIterator, Sequence
 
 from dfc.common import timeutil
 from dfc.services.node import identity as identity_service
@@ -74,8 +76,15 @@ ALERT_TYPE = "node.offline"
 ALERT_SCOPE = "platform"
 ALERT_LEVEL = "warning"
 #: 恢复原因：合格且足够新的心跳恢复（`heartbeat_recovered`，`alerts.py:205-217`）。
-#: 逻辑删除走 `monitoring_ended`，见 `offline.terminate_deleted`。
 ALERT_RESOLUTION_REASON = offline_service.RESOLUTION_HEARTBEAT_RECOVERED
+
+#: 失联判定事务（标 `lost` + 写唯一 active 告警）的有界重试次数。
+#:
+#: 提交前失败必须整体回滚（`lost` 与告警一个都不落），下一轮扫描自愈；**不**在重试用尽后
+#: 单独提交 `lost`（交接表 §5.3-13：`lost` 与唯一 active incident 必须同一 PG 事务；单独
+#: 提交会留下「已 lost、告警一条没有」，而下一轮只选 `online`，那条告警永久丢失）。
+#: 失败原因落进 `SweepResult.alert_failures` 与 ERROR 日志，绝不谎报已写。
+ALERT_ATTEMPTS = 3
 
 #: 「这一行有可用的失联阈值」的唯一判据：`sweep` 的判定 CTE 与 `unjudged` 查询共用一份，
 #: 免得两处表达式漂移（一处收紧另一处没跟上就会把故障态算成正常）。
@@ -133,6 +142,31 @@ async def _execute(target: Any, sql: str, params: Sequence[Any] = ()) -> int:
         return int(await target.execute(sql, params) or 0)
     cursor = await target.execute(sql, params)
     return int(cursor.rowcount or 0)
+
+
+@contextlib.asynccontextmanager
+async def _marking_transaction(target: Any) -> AsyncIterator[Any]:
+    """把「标 `lost`」与「写失联告警」收进**同一个事务**（审计 N11）。
+
+    两条 SQL 分属两个事务时，进程死在中间就会留下「节点已 `lost`、告警一条没有」：下一轮
+    扫描只选 `status='online'`，这次跃迁再也不会被选中，失联告警**永久丢失**。同事务后崩溃
+    只会整体回滚，节点仍是 `online`，下一轮照常判失联并告警。
+
+    `Database` 与 `psycopg.AsyncConnection` 都有 `.transaction()`（前者借池连接开事务，后者
+    在当前事务上开嵌套事务/保存点）；只有没有该方法的最简适配层才沿用调用方事务。
+
+    告警写入失败时的语义（交接表 §5.3-13）：「提交前失败回滚，提交后外部通知失败不回滚
+    事实」。`sweep` 重放整段事务（有限次），用尽即**放弃本轮跃迁**——节点保持 `online`，
+    失败进 ERROR 与 `SweepResult.alert_failures`，下一轮扫描照常判定（自愈）；绝不提交
+    「无告警的 `lost`」。事务提交之后再发生的失败（COMMIT 回执未知、统计、通知）不回滚已
+    提交的事实。
+    """
+    opener = getattr(target, "transaction", None)
+    if not callable(opener):
+        yield target
+        return
+    async with opener() as conn:
+        yield conn
 
 
 # --------------------------------------------------------------------------- #
@@ -200,6 +234,9 @@ class SweepResult:
     #: 本轮落/续了 `node.offline` 告警的节点（= `marked_lost` 的投影，单独成键是为了让
     #: 事件消费方能直接看出「告警中心这一轮是否被写过」，不必再去查库）。
     alerted: tuple[str, ...] = ()
+    #: 写失联告警失败的尝试（`类型: 原因`），空元组表示这一轮告警写入没有出过错。
+    #: 非空而 `alerted` 为空 = **节点已判失联但这轮没写成告警**（失败可见，不是静默）。
+    alert_failures: tuple[str, ...] = ()
 
     @property
     def stale(self) -> int:
@@ -236,6 +273,24 @@ class SweepResult:
         }
 
 
+#: 「本轮谁该被判失联」的唯一一份 SQL：重试与兜底（只提交标 `lost`）共用同一份判据，
+#: 免得两处表达式漂移。只动 `online`，所以重复执行是幂等的（第二轮不会再多标一行）。
+_MARK_LOST_SQL = (
+    "WITH judged AS ("
+    "  SELECT id, COALESCE(heartbeat_at, registered_at) AS last_seen,"
+    f"         CASE WHEN {_USABLE_TIMEOUT}"
+    "              THEN (heartbeat_policy ->> 'node_timeout_seconds')::int END AS timeout_s"
+    "    FROM dfc_node WHERE status = 'online'"
+    ") "
+    "UPDATE dfc_node n SET status = 'lost', last_error = COALESCE(n.last_error, %s)"
+    "  FROM judged j"
+    " WHERE n.id = j.id AND n.status = 'online'"
+    "   AND j.timeout_s IS NOT NULL AND j.timeout_s > 0"
+    "   AND j.last_seen <= %s - make_interval(secs => j.timeout_s)"
+    " RETURNING n.id, n.name, j.timeout_s, j.last_seen"
+)
+
+
 async def sweep(
     target: Any,
     *,
@@ -254,7 +309,8 @@ async def sweep(
       `node_timeout_seconds` 不是正整数）时无法得知该节点的失联阈值，按架构 :3696
       「无快照不能上线/不能授租」处理——`sweep` 跳过它，并把它列进
       `SweepResult.unjudged` 供运维发现（`unjudged` 非空是故障态，不是正常空转）。
-    - 判据是 `heartbeat_at`（只由合格报告推进，:1428）；它为空时退回 `registered_at`——
+    - 判据是 `heartbeat_at`（只由独立心跳推进，§9.13.0；合格报告不再续租）；它为空时退回
+      `registered_at`——
       已经 online 却一次心跳都没记过的行不能永远免检。
     - `>= 阈值` 即判失联（文档说「满 180 秒」），因此恰好 180 秒也算失联。
     - 不用 `sampled_at`：样例龄与心跳龄是两件事（:1428「成功样本龄超过 180 s 后无效」讲的是
@@ -263,29 +319,49 @@ async def sweep(
     now_dt = now or timeutil.utcnow()
     # `_USABLE_TIMEOUT` 是「该行能否被判」的唯一判据：jsonb 类型必须是 number 且文本形如
     # 非负整数（`revision`/坏数据/手工写进去的字符串都不会被 ::int 打崩整轮扫描）。
-    rows = await _fetch_all(
-        target,
-        "WITH judged AS ("
-        "  SELECT id, COALESCE(heartbeat_at, registered_at) AS last_seen,"
-        f"         CASE WHEN {_USABLE_TIMEOUT}"
-        "              THEN (heartbeat_policy ->> 'node_timeout_seconds')::int END AS timeout_s"
-        "    FROM dfc_node WHERE status = 'online'"
-        ") "
-        "UPDATE dfc_node n SET status = 'lost', last_error = COALESCE(n.last_error, %s)"
-        "  FROM judged j"
-        " WHERE n.id = j.id AND n.status = 'online'"
-        "   AND j.timeout_s IS NOT NULL AND j.timeout_s > 0"
-        "   AND j.last_seen <= %s - make_interval(secs => j.timeout_s)"
-        " RETURNING n.id, n.name, j.timeout_s, j.last_seen",
-        (reason, now_dt),
-    )
-    marked = tuple(sorted(str(row["id"]) for row in rows))
+    # 标 `lost` 与写告警**同事务**（审计 N11）。分两个事务时，进程恰好死在中间会留下
+    # 「节点已 `lost`、告警一条没有」；而下一轮只选 `status='online'`，这次跃迁再也不会
+    # 被选中，失联告警永久丢失。同事务后崩溃只会整体回滚，下一轮照常判失联并告警。
+    # 告警**写入报错**（不是崩溃）时：重放 `ALERT_ATTEMPTS` 次；用尽即**放弃本轮跃迁**
+    # （不单独提交 `lost`）——交接表 §5.3-13 要求 `lost` 与唯一 active incident 同一事务，
+    # 提交前失败一律回滚：节点留在 `online` 等下一轮自愈，失败进 `alert_failures`。
+    marked: tuple[str, ...] = ()
     alerted: tuple[str, ...] = ()
-    if marked:
-        log.warning("超时扫描判失联：%s", "、".join(marked))
-        # 一次跃迁一条告警：这里只喂 `marked`（本轮真正从 online 变成 lost 的节点），
-        # 已经 lost 的节点不会重复进榜，所以连续扫描不会把告警中心刷成一串。
-        alerted = await _raise_lost_alerts(target, rows, now=now_dt, reason=reason)
+    failures: list[str] = []
+    committed = False
+    for attempt in range(1, ALERT_ATTEMPTS + 1):
+        try:
+            async with _marking_transaction(target) as conn:
+                rows = await _fetch_all(conn, _MARK_LOST_SQL, (reason, now_dt))
+                marked = tuple(sorted(str(row["id"]) for row in rows))
+                if marked:
+                    log.warning("超时扫描判失联：%s", "、".join(marked))
+                    # 一次跃迁一条告警：这里只喂 `marked`（本轮真正从 online 变成 lost 的
+                    # 节点），已经 lost 的节点不会重复进榜，所以连续扫描不会把告警中心刷成
+                    # 一串。写告警失败会连 `lost` 一起回滚，于是下面的重试重跑同一份判据。
+                    alerted = await _raise_lost_alerts(conn, rows, now=now_dt, reason=reason)
+            committed = True
+            break
+        except Exception as exc:  # noqa: BLE001 - 记录后重试；用尽即放弃本轮跃迁
+            detail = f"{type(exc).__name__}: {str(exc)[:200]}"
+            failures.append(detail)
+            log.error(
+                "失联判定事务（标 lost + 写失联告警）第 %d/%d 次失败：%s",
+                attempt,
+                ALERT_ATTEMPTS,
+                detail,
+            )
+            marked, alerted = (), ()
+    if not committed:
+        # 用尽：**不**单独提交 `lost`（交接表 §5.3-13）。节点仍是 `online`，下一轮扫描照常
+        # 判定；「已 lost、告警一条没有」不可自愈（下一轮只选 `online`），比晚一轮标失联
+        # 危险得多。若上一轮其实是「COMMIT 回执未知」，事实已提交、节点已 lost、告警也在
+        # 同一事务里写进去了，重试会看到 0 行 online 而不再重复跃迁。
+        log.error(
+            "失联判定事务连续 %d 次失败，本轮放弃标 lost（节点保持 online，下一轮重试）：%s",
+            ALERT_ATTEMPTS,
+            failures[-1] if failures else "unknown",
+        )
     unjudged_rows = await _fetch_all(
         target,
         "SELECT id FROM dfc_node WHERE status = 'online'"
@@ -307,6 +383,7 @@ async def sweep(
         marked_lost=marked,
         by_status=by_status,
         unjudged=unjudged,
+        alert_failures=tuple(failures),
         alerted=alerted,
     )
 

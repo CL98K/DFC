@@ -527,7 +527,7 @@ def _nodes(op: str, *, spec: dict[str, Any]) -> list[dict[str, Any]]:
             "y": 80,
             "w": 120,
             "h": 60,
-            "spec": {"fields": [dict(item) for item in FLOW_FIELDS]},
+            "spec": {"structure": support.io_structure([dict(item) for item in FLOW_FIELDS]), "mapping": support.io_mapping([dict(item) for item in FLOW_FIELDS])},
         },
         {
             "id": "n_mid",
@@ -549,7 +549,7 @@ def _nodes(op: str, *, spec: dict[str, Any]) -> list[dict[str, Any]]:
             "y": 80,
             "w": 120,
             "h": 60,
-            "spec": {"fields": [dict(item) for item in FLOW_FIELDS]},
+            "spec": {"structure": support.io_structure([dict(item) for item in FLOW_FIELDS]), "mapping": support.io_mapping([dict(item) for item in FLOW_FIELDS])},
         },
         {
             "id": "n_end",

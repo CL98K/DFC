@@ -26,6 +26,7 @@ from typing import Any, Awaitable, Callable
 from dfc.common import timeutil
 from dfc.common.errors import ApiError, bad_param
 from dfc.common.ids import new_id
+from dfc.runtime.resources import store as resource_store
 from dfc.services.auth import audit as audit_service
 from dfc.services.model import shared as shared_contract
 from dfc.services.model.model import (
@@ -37,9 +38,11 @@ from dfc.services.model.model import (
     can_see,
     flat_operator_problem,
     graph_semantics_problem,
+    lookup_gate_problem,
     operator_pin,
     visible_workspace_ids,
 )
+from dfc.services.resource.lookup import lookup_index_demands
 from dfc.services.workspace import guard as reference_guard
 
 #: 本实例标识：写进 `dfc_build_intent.owner_instance_id`，租约/重试按实例归属
@@ -152,6 +155,45 @@ def _canvas_problem(nodes: list[dict[str, Any]], edges: list[dict[str, Any]]) ->
     if visited != len(ids):
         return "画布里有环"
     return None
+
+
+async def _materialize_lookup_indexes(
+    conn: Any, demands: list[dict[str, Any]]
+) -> None:
+    """把 lookup 需要的唯一索引冻进对应资源版本的只读物化产物。
+
+    同一个资源版本可能被多个 lookup 节点用不同键引用，按 (resource_id, version_id)
+    合并成一次物化；索引列只取 lookup 的 `key` 一列且要求唯一——解析器
+    `lookup(base, table, key)` 只按单值命中，多列/重复值索引在这里就被拒掉。
+    """
+    grouped: dict[tuple[str, str], list[dict[str, Any]]] = {}
+    for demand in demands:
+        pair = (str(demand["resource_id"]), str(demand["resource_version_id"]))
+        grouped.setdefault(pair, []).append(
+            {
+                "binding_id": str(demand["binding_id"]),
+                "columns": [str(name) for name in demand["columns"]],
+                "unique": True,
+            }
+        )
+    for (resource_id, version_id), specs in sorted(grouped.items()):
+        try:
+            await resource_store.materialize_version(
+                conn,
+                resource_id,
+                version_id=version_id,
+                keep=True,
+                index_specs=specs,
+            )
+        except ApiError as exc:
+            raise ApiError(
+                "model.not_publishable",
+                f"lookup 要用的维表索引物化失败：{exc.message}",
+            ) from None
+        except OSError as exc:  # pragma: no cover - 磁盘满/权限等
+            raise ApiError(
+                "model.not_publishable", f"lookup 要用的维表索引物化失败：{exc}"
+            ) from None
 
 
 async def _frozen_candidates(one: Any, nodes: list[dict[str, Any]]) -> list[dict[str, Any]]:
@@ -321,6 +363,17 @@ async def request_publish(
     problem = _canvas_problem(nodes, edges)
     if problem is not None:
         raise ApiError("model.not_publishable", f"画布校验不通过：{problem}")
+    # lookup 能力门禁（架构 :318「发布/受理能力门禁核实冻结绑定、真实索引与 resolver」）：
+    # 运行期还没有解析器/索引时，在受理这一步就拒绝，不把「跑不起来」留到任务中途。
+    lookup_problem = lookup_gate_problem(nodes)
+    if lookup_problem is not None:
+        raise ApiError(
+            "model.not_publishable", f"画布校验不通过：{lookup_problem}"
+        )
+    # lookup 的维表索引是发布的一部分：读侧只认冻结在只读物化产物 manifest 里的索引，
+    # 所以这里必须真的把它物化出来（跨节点按基表版本合并）。物化/校验失败按发布失败
+    # 处理（409 `model.not_publishable`），不把 500 留给运行期。
+    await _materialize_lookup_indexes(conn, lookup_index_demands(nodes))
 
     # 历史旧键图（resource_kind/resource_version/datasource_id/datasource_table 或平铺 op）
     # 在读取/保存/构建/试算/发布时都必须 400 定位（契约 :917）。受理是最后一道，

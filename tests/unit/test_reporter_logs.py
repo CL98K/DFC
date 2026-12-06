@@ -584,3 +584,49 @@ def test_structured_event_line_becomes_log_entry_not_malformed() -> None:
     assert payload["logger"] == "dfc-worker"
     assert payload["ts"].startswith("2026-12-04T05:42:37")
     assert set(payload) <= ENTRY_KEYS
+
+
+def test_large_backlog_is_skipped_by_lines_with_capacity_gap(
+    tmp_path: Path, monkeypatch: Any
+) -> None:
+    """GB 级 backlog 只读尾部窗口：按行数声明 capacity gap，不把整份读进内存。"""
+    total = 400
+    _write_log(
+        tmp_path / "logs" / "dfc-worker.log",
+        *[_line(f"bulk-{index}") for index in range(total)],
+    )
+    monkeypatch.setattr(reporter, "MIN_READ_WINDOW", 512)
+    transport = Transport([_ack])
+    # 预算很小：窗口取 max(512, 2*256)=512，远小于整个文件
+    uploader = _uploader(tmp_path, transport, source_budget=256)
+
+    assert uploader.run_once() == 0
+    payload = transport.calls[0]["payload"]
+    assert payload["gaps"], "被跳过的前缀必须声明 gap，否则序号会凭空出现"
+    assert payload["gaps"][0]["reason"] == "capacity"
+    assert payload["gaps"][0]["from_sequence"] == 1
+    entries = payload["entries"]
+    assert 0 < len(entries) < total
+    assert entries[-1]["msg"] == f"bulk-{total - 1}"
+    # 跳过的行数 + 发出/再丢弃的行数要覆盖到文件尾
+    log_size = (tmp_path / "logs" / "dfc-worker.log").stat().st_size
+    assert _state(tmp_path)["acked_offset"] == log_size
+
+
+def test_retry_and_restart_keep_same_fallback_timestamp(tmp_path: Path) -> None:
+    """无 ts 的行：重试、进程重启都必须复用同一个批次回退时间。"""
+    _write_log(tmp_path / "logs" / "dfc-worker.log", "plain-a\n", "plain-b\n")
+    transport = Transport([_retry_429 for _ in range(8)])
+    first = _uploader(tmp_path, transport)
+
+    assert first.run_once() == 0
+    first_ts = transport.calls[0]["payload"]["entries"][0]["ts"]
+    assert first_ts
+    assert _state(tmp_path)["pending_fallback_ts"] == first_ts
+
+    # 重启 = 新实例，只共享磁盘上的日志与状态文件
+    transport.script = [_ack]
+    restarted = _uploader(tmp_path, transport)
+    assert restarted.run_once() == 0
+    assert transport.calls[-1]["payload"]["entries"][0]["ts"] == first_ts
+    assert _state(tmp_path)["pending_fallback_ts"] is None

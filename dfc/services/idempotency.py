@@ -124,6 +124,12 @@ class Result:
 
 Action = Callable[[Any], Awaitable[Any]]
 
+#: 幂等占位所有权（fence）：`(request_hash, created_at)`。
+#: 这两列在表上已有（`dfc_idempotency` 主键是四键），用它们精确标识「哪一次占位」：
+#: 接管会把 `created_at` 换成新瞬时，于是旧所有者的 fenced 写入/交还自然落空，
+#: 不会误删或误改新所有者正在跑的占位（审计 S03）。
+Fence = tuple[str, Any]
+
 
 def _coerce(value: Any) -> Result:
     if isinstance(value, Result):
@@ -274,23 +280,27 @@ async def _load(db: Any, params: Sequence[Any]) -> dict[str, Any] | None:
     )
 
 
-async def _claim(db: Any, params: Sequence[Any], digest: str) -> bool:
-    """尝试独占这枚幂等键；返回 True 表示本次受理拥有它。"""
+async def _claim(db: Any, params: Sequence[Any], digest: str) -> dt.datetime | None:
+    """尝试独占这枚幂等键；成功返回占位瞬时（fence 的一半），已被占用返回 None。"""
     row = await db.fetch_one(
         """
         INSERT INTO dfc_idempotency
             (user_id, method, canonical_path, key, request_hash, state, created_at, expires_at)
         VALUES (%s, %s, %s, %s, %s, 'in_progress', %s, %s)
         ON CONFLICT (user_id, method, canonical_path, key) DO NOTHING
-        RETURNING state
+        RETURNING created_at
         """,
         (*params, digest, now(), now() + COMPLETED_TTL),
     )
-    return row is not None
+    return None if row is None else row["created_at"]
 
 
-async def _takeover(db: Any, params: Sequence[Any], digest: str) -> bool:
-    """接管一条过期的 `in_progress` 残留行（上一次受理已随事务回滚）。"""
+async def _takeover(db: Any, params: Sequence[Any], digest: str) -> dt.datetime | None:
+    """接管一条过期的 `in_progress` 残留行（上一次受理已随事务回滚）。
+
+    成功返回**新的**占位瞬时：行上的 `created_at` 被换成这一刻，旧所有者手里的
+    旧瞬时随即失效（fence 换主）。
+    """
     cutoff = now() - IN_PROGRESS_GRACE
     row = await db.fetch_one(
         """
@@ -298,23 +308,47 @@ async def _takeover(db: Any, params: Sequence[Any], digest: str) -> bool:
            SET request_hash = %s, created_at = %s, expires_at = %s
          WHERE user_id = %s AND method = %s AND canonical_path = %s AND key = %s
            AND state = 'in_progress' AND request_hash = %s AND created_at < %s
-        RETURNING state
+        RETURNING created_at
         """,
         (digest, now(), now() + COMPLETED_TTL, *params, digest, cutoff),
     )
-    return row is not None
+    return None if row is None else row["created_at"]
 
 
-async def _finish(db: Any, params: Sequence[Any], status: int, data: Any) -> None:
-    await db.execute(
+async def _finish(
+    conn: Any,
+    params: Sequence[Any],
+    status: int,
+    payload: Any,
+    secret_not_replayable: bool,
+    fence: Fence,
+) -> int:
+    """在业务事务里把占位改成 completed；返回受影响行数（0 = 占位已不归本方）。
+
+    `state = 'in_progress'` 与 fence 两列一起进 `WHERE`：旁证是「这条占位此刻仍
+    属于本次受理」。被接管后旧所有者即便事务尚未结束，也拿不到 1 行，整个业务事务
+    随之回滚，不会出现「两个受理都提交副作用」。
+    """
+    digest, created_at = fence
+    cursor = await conn.execute(
         """
         UPDATE dfc_idempotency
            SET state = 'completed', response_status = %s, response_json = %s,
-               expires_at = %s
+               expires_at = %s, secret_not_replayable = %s
          WHERE user_id = %s AND method = %s AND canonical_path = %s AND key = %s
+           AND state = 'in_progress' AND request_hash = %s AND created_at = %s
         """,
-        (status, jsonx_dumps(prepare_response_for_storage(data)), now() + COMPLETED_TTL, *params),
+        (
+            status,
+            jsonx_dumps(payload),
+            now() + COMPLETED_TTL,
+            secret_not_replayable,
+            *params,
+            digest,
+            created_at,
+        ),
     )
+    return int(getattr(cursor, "rowcount", 0) or 0)
 
 
 def jsonx_dumps(data: Any) -> str:
@@ -499,42 +533,49 @@ async def run(
     params = (user["id"], method.upper(), canonical_path, key)
     digest = request_hash(request_body)
 
-    if not await _claim(db, params, digest):
+    # 先取权；拿到 fence（本次占位的 created_at）后，后续所有写入/交还都带上它，
+    # 于是从被接管的那一刻起，旧所有者再也动不了这行（审计 S03）。
+    stamp = await _claim(db, params, digest)
+    if stamp is None:
         row = await _load(db, params)
         if row is None:  # 竞态：行刚被清理，重试一次
-            if await _claim(db, params, digest):
-                return await _perform(
-                    db, params, key, action, canonical_path, user, operation, target_id, target_field
-                )
-            raise ApiError("idempotency.in_progress", IN_PROGRESS_MESSAGE)
-        if row["request_hash"] != digest:
-            raise ApiError("idempotency.conflict", CONFLICT_MESSAGE)
-        if row["state"] == "completed":
-            expires_at = row["expires_at"]
-            if expires_at is not None and expires_at > now():
-                if replay_guard is not None:
-                    # 复核不过由回调自己抛 ApiError（对象已删/已移出空间），
-                    # 幂等行保持 completed，不因一次不可见就改写历史结果。
-                    await replay_guard()
-                return Result(
-                    int(row["response_status"] or 200),
-                    replay_response(row["response_json"]),
-                    replayed=True,
-                )
-            # 已过期：按新请求重新受理
-            if not await _takeover(db, params, digest):
+            stamp = await _claim(db, params, digest)
+            if stamp is None:
                 raise ApiError("idempotency.in_progress", IN_PROGRESS_MESSAGE)
-            return await _perform(
-                db, params, key, action, canonical_path, user, operation, target_id, target_field
-            )
-        if await _takeover(db, params, digest):
-            await _audit_takeover(db, user, canonical_path, key)
-            return await _perform(
-                db, params, key, action, canonical_path, user, operation, target_id, target_field
-            )
-        raise ApiError("idempotency.in_progress", IN_PROGRESS_MESSAGE)
+        else:
+            if row["request_hash"] != digest:
+                raise ApiError("idempotency.conflict", CONFLICT_MESSAGE)
+            if row["state"] == "completed":
+                expires_at = row["expires_at"]
+                if expires_at is not None and expires_at > now():
+                    if replay_guard is not None:
+                        # 复核不过由回调自己抛 ApiError（对象已删/已移出空间），
+                        # 幂等行保持 completed，不因一次不可见就改写历史结果。
+                        await replay_guard()
+                    return Result(
+                        int(row["response_status"] or 200),
+                        replay_response(row["response_json"]),
+                        replayed=True,
+                    )
+            # 过期 completed 或残留 in_progress：接管（占位瞬时换主，旧 fence 失效）
+            stamp = await _takeover(db, params, digest)
+            if stamp is None:
+                raise ApiError("idempotency.in_progress", IN_PROGRESS_MESSAGE)
+            if row["state"] != "completed":
+                await _audit_takeover(db, user, canonical_path, key)
 
-    return await _perform(db, params, key, action, canonical_path, user, operation, target_id, target_field)
+    return await _perform(
+        db,
+        params,
+        key,
+        action,
+        canonical_path,
+        user,
+        operation,
+        target_id,
+        target_field,
+        fence=(digest, stamp),
+    )
 
 
 async def _perform(
@@ -547,10 +588,32 @@ async def _perform(
     operation: str | None = None,
     target_id: Any = None,
     target_field: str = DEFAULT_TARGET_FIELD,
+    *,
+    fence: Fence,
 ) -> Result:
-    """执行副作用并把响应与 completed 标记写在同一事务里。"""
+    """执行副作用并把响应与 completed 标记写在同一事务里。
+
+    `fence` 是本次占位的所有权凭据：事务开头先 `SELECT … FOR UPDATE` 复核占位仍
+    属于本方（同一 digest、同一 `created_at`、仍 `in_progress`），不属于就直接
+    回滚，**不执行**副作用（审计 S03：旧 owner 被接管后不得再跑业务）。行锁同时把
+    并发接管串行化——接管方的 `UPDATE` 会等本事务结束，届时占位已 `completed`，
+    它自然拿不到新 fence。
+    """
+    digest, created_at = fence
     try:
         async with db.transaction() as conn:
+            guard = await conn.execute(
+                """
+                SELECT 1 AS held
+                  FROM dfc_idempotency
+                 WHERE user_id = %s AND method = %s AND canonical_path = %s AND key = %s
+                   AND state = 'in_progress' AND request_hash = %s AND created_at = %s
+                   FOR UPDATE
+                """,
+                (*params, digest, created_at),
+            )
+            if await guard.fetchone() is None:
+                raise ApiError("idempotency.in_progress", IN_PROGRESS_MESSAGE)
             result = _coerce(await action(conn))
             # 固定回执在事务内生成：`committed_at` 就是这次提交的库时钟时间，
             # 业务变更、审计（action 里写）与回执一起提交，不留半截状态。
@@ -574,27 +637,18 @@ async def _perform(
                     canonical_path,
                     payload[REDACTION_MARKER],
                 )
-            await conn.execute(
-                """
-                UPDATE dfc_idempotency
-                   SET state = 'completed', response_status = %s, response_json = %s,
-                       expires_at = %s, secret_not_replayable = %s
-                 WHERE user_id = %s AND method = %s AND canonical_path = %s AND key = %s
-                """,
-                (
-                    result.status,
-                    jsonx_dumps(payload),
-                    now() + COMPLETED_TTL,
-                    secret_not_replayable,
-                    *params,
-                ),
+            affected = await _finish(
+                conn, params, result.status, payload, secret_not_replayable, fence
             )
+            if affected != 1:
+                # 占位在本次事务期间被接管或清理：提交前拦下，业务变更一起回滚
+                raise ApiError("idempotency.in_progress", IN_PROGRESS_MESSAGE)
     except ApiError:
         # 已判定的业务失败（校验不过、状态冲突…）：事务已整体回滚，没有留下任何副作用，
         # 因此必须交还幂等权，否则客户端用同一个键重试只会拿到误导性的
         # 409 idempotency.in_progress，白白等满 IN_PROGRESS_GRACE。
         # 契约 §5.3-5 的口径是「取权与写响应在同一事务，提交或回滚」——回滚即不留行。
-        await _release(db, params)
+        await _release(db, params, fence)
         raise
     except BaseException:
         # 提交结果未知（如 COMMIT 时连接中断）：保留 in_progress，等接管/人工终止，
@@ -638,16 +692,21 @@ def _attach_receipt(data: Any, receipt: dict[str, Any] | None) -> Any:
     return {**data, RECEIPT_FIELD: receipt}
 
 
-async def _release(db: Any, params: Sequence[Any]) -> None:
-    """交还幂等权（只删自己这条 in_progress 占位，绝不碰 completed）。"""
+async def _release(db: Any, params: Sequence[Any], fence: Fence) -> None:
+    """交还幂等权（只删自己这条 in_progress 占位，绝不碰 completed，也不碰接管后的占位）。
+
+    `fence` 里的 `created_at` 让「旧所有者」的交还落空：占位一旦被接管，
+    `created_at` 已换成新瞬时，旧所有者删不掉别人的行（审计 S03）。
+    """
+    digest, created_at = fence
     try:
         await db.execute(
             """
             DELETE FROM dfc_idempotency
              WHERE user_id = %s AND method = %s AND canonical_path = %s AND key = %s
-               AND state = 'in_progress'
+               AND state = 'in_progress' AND request_hash = %s AND created_at = %s
             """,
-            tuple(params),
+            (*params, digest, created_at),
         )
     except Exception:  # 交还失败不能让原始错误被盖住
         log.exception("幂等权交还失败 params=%s", format_key_hint(str(params[-1])))

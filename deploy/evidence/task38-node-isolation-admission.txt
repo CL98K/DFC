@@ -129,3 +129,278 @@ FAIL（未达设计 W-COMPONENT-STATUS-READ 的隔离证明口径）：
        PYTHONIOENCODING=utf-8 DFC_TOKEN="$TOKEN" python deploy/scripts/node_isolation_probe.py \
          --api-base http://127.0.0.1:8899 --json
     4) 仍未通过：OS/服务隔离证据（worker 未注册 Windows 服务/servicectl 单元）与调度准入对照组，需 NODE 侧安装与服务化后才能转 PASS。
+
+====================================================================================================
+以下为第二次复验（2026-12-06 10:59–11:24，执行人 real-38-40）：按「隔离 worker 准入」完整路径重跑
+（起 node agent + worker → 登记节点 → 看租约/各表 → 跑探针），并给出两处不可达原因的最小复现。
+保留上方历史记录原文，未删改。
+====================================================================================================
+
+# 任务 38「节点隔离准入」真机验证证据（dev / 127.0.0.1:5432/dfc）
+
+- 执行人：real-38-40（subagent）｜执行日期：2026-12-06 10:59–11:24（本机，MSYS bash + 本机 python 3.13.3）
+- 目标：验证台账第 38 条「节点隔离 worker 准入」能否在真机上跑通：起隔离 node 的 worker → API 登记节点并绑定 → worker 领任务/写心跳 → `deploy/scripts/node_isolation_probe.py` 不再 FAIL
+- 前置环境（不改产品代码）：既有 API `127.0.0.1:8899`（PID 81244，未触碰）、monitor（`python -m dfc.cli.monitor --role sched --role resource --role node`，PID 77592）、scheduler/resource 常驻进程、dev 库 `postgres/111111@127.0.0.1:5432/dfc`
+- 本轮自起进程（已在「清理」节全部回收）：node agent（PID 67464）、worker（PID 83092）
+- 通用环境前缀（下同）：
+  ```bash
+  export PYTHONIOENCODING=utf-8 DFC_ENV=dev
+  export DFC_DB_DSN='postgresql://postgres:111111@127.0.0.1:5432/dfc'
+  export DFC_SECRET_KEY=$(grep -m1 '^DFC_SECRET_KEY=' TEMP/dfc-dev.env | cut -d= -f2-)
+  ```
+
+## 结论（逐项）
+
+| 子项 | 结论 | 一句话 |
+| --- | --- | --- |
+| ① 隔离 node 下起 worker 进程 | **PASS（进程/租约）** / **FAIL（"隔离"无实现）** | worker 正常启动并持 `dfc_role_lease(role=worker, scope=node_44da59d412f1)`，但代码里不存在"隔离 node"态，worker 侧也不校验节点存在性/隔离状态 |
+| ② API 登记节点并绑定 worker | **PASS（登记）** / **无"绑定"接口（部分）** | `POST /api/v1/nodes` 201 建 `node_44da59d412f1`；worker 与节点的"绑定"仅由 `--node-id` 写进租约 scope，无独立绑定 API/校验 |
+| ③ worker 领任务 + 写心跳 + 六表有行 | **FAIL** | 环境无已发布 flow（`dfc_flow=0`）与 plan 文件，worker 只能 `worker_idle`；worker 不写 `dfc_component_status`；准入侧表 `dfc_flow/dfc_execution/dfc_exec_step/dfc_stage_admission/dfc_stage_node_reservation` 全 0 |
+| ④ 探针不再 FAIL | **FAIL（不可达）** | 两处独立原因：探针 roles 形状读错（恒 false）+ 产品 readiness 的 `worker_isolation` 硬编码 `unknown`，与探针 PASS 判据互斥 |
+
+**总结论：任务 38「隔离 worker 准入」在本实现上不可达，不是环境/操作问题。**两个最小复现与根因见文末「缺陷」。
+
+---
+
+## 步骤与原始输出
+
+### 0. 基线 readiness（未做任何改动时）
+
+```bash
+TOKEN=$(curl -s -X POST http://127.0.0.1:8899/api/v1/auth/login \
+  -H 'Content-Type: application/json' -d '{"account":"admin","password":"DfcAdmin#2026"}' \
+  | python -c "import sys,json;print(json.load(sys.stdin)['data']['token'])")
+curl -s http://127.0.0.1:8899/api/v1/readiness -H "Authorization: Bearer $TOKEN"
+```
+```json
+{"roles":[{"role":"api",...,"state":"active"},{"role":"sched",...,"state":"active"},
+          {"role":"resource",...,"state":"active"},
+          {"role":"node","instance_id":null,"state":"unknown"}],
+ "dependencies":{"worker_isolation":{"state":"unknown",
+   "detail":"worker 运行在 NODE 主机、由节点 OS/servicectl 监管，控制面不观测其进程"}}}
+```
+- 基线 `dfc_role_lease`：有 `resource/schedule`、`scheduler/main`、两条 `worker/*`，**无 `node/main`** → `roles.node.state=unknown`（探针 `node_role_active` 的初始成因）。
+
+### 1. API 登记节点（`POST /api/v1/nodes`）— 子项 ② 前半
+
+首次不带幂等头被拒（设计如此，`tests/integration/test_node_api.py:673` 有断言）：
+
+```bash
+curl -s -X POST http://127.0.0.1:8899/api/v1/nodes -H "Authorization: Bearer $TOKEN" \
+  -H 'Content-Type: application/json' -d '{"name":"isd-node-a38","ip":"10.38.0.11", ...}'
+```
+```json
+{"code":400,"message":"这次提交缺少重复提交标记，请刷新页面后重新提交","err":"common.bad_param"}
+```
+
+带 `Idempotency-Key` 重发：
+
+```bash
+curl -s -X POST http://127.0.0.1:8899/api/v1/nodes -H "Authorization: Bearer $TOKEN" \
+  -H 'Idempotency-Key: a38-node-1' -H 'Content-Type: application/json' \
+  -d '{"name":"isd-node-a38","ip":"10.38.0.11","install_dir":"/opt/dfc/nats","username":"dfcos","password":"Iso#Pass2026","ssh_port":22}'
+```
+```json
+HTTP 201
+{"code":200,"data":{"id":"node_44da59d412f1","name":"isd-node-a38","ip":"10.38.0.11",
+ "status":"pending","quota":1,"quota_source":"cpu_default","control_revision":1,
+ "scheduling_disabled":false,"heartbeat_at":null,"last_error":null}}
+```
+- 登记不建立 SSH 连接（凭据仅加密落库），因此"登记成功"不代表节点可达。
+
+### 2. node agent 与 worker 进程 — 子项 ①
+
+node agent 的配置门禁（逐条踩出的强制项，`dfc/cli/preflight.py:647 require_node_identity`）：
+
+```bash
+python -m dfc.cli.node_agent --node-id node_44da59d412f1
+```
+```
+配置错误：未配置 DFC_NODE_UPLOAD_STAGING_DIR      → exit 2
+配置错误：未配置 DFC_NODE_UPLOAD_MAX_STAGING_BYTES：无法校验暂存预算 → exit 2
+```
+四项齐备后 `--once` 成功：
+
+```bash
+export DFC_NODE_UPLOAD_STAGING_DIR='C:\Users\black\Desktop\WorkerSpace\DFC\TEMP\staging-a38'
+export DFC_NODE_UPLOAD_MAX_STAGING_BYTES=67108864 DFC_NODE_UPLOAD_MAX_BYTES=8388608
+export DFC_NODE_UPLOAD_MAX_CONCURRENT=4 DFC_NODE_UPLOAD_TIMEOUT=60
+python -m dfc.cli.node_agent --node-id node_44da59d412f1 --once
+```
+```json
+{"event":"node_agent_ready","node_id":"node_44da59d412f1","epoch":1,"lease_scope":"main"}
+{"event":"node_tick","node_id":"node_44da59d412f1","epoch":1,"nodes":2,"online":1,"platform_filled":1}
+```
+- `platform_filled=1`：平台给该节点补 `os=windows/arch=amd64`；节点 `status` 仍 `pending`，`heartbeat_at` 仍 NULL（agent 不推进 pending→online，也不写 heartbeat）。
+
+长跑 node agent（PID 67464）后 readiness 的 node 角色变为 active：
+
+```bash
+python -m dfc.cli.node_agent --node-id node_44da59d412f1    # PID 67464, 日志 TEMP/logs/node-a38.log
+python deploy/scripts/node_isolation_probe.py ...（见步骤 4）
+```
+
+worker（独立 instance，绑定到该节点）：
+
+```bash
+DFC_BUS=local python -m dfc.cli.worker --node-id node_44da59d412f1 \
+  --plan-dir TEMP/plans/a38 --interval 2                # PID 83092, 日志 TEMP/logs/worker-a38.log
+```
+```json
+{"ts":"2026-12-06 11:23:10","event":"worker_idle","node_id":"node_44da59d412f1",
+ "plan_dir":"...\\TEMP\\plans\\a38","idle_rounds":481}
+```
+- 未设 `DFC_BUS` 时 worker 直接退出（`bus_not_configured`，exit 2），`DFC_BUS=local` 可用于单机验证。
+- worker **不写 `dfc_component_status`**（LaunchSpec 未开 `self_report`），也不校验 `dfc_node` 是否存在/状态/是否隔离 —— 只要 `--node-id` 是任意字符串就能持租。
+
+### 3. 租约/组件状态/各表实际行数 — 子项 ③（11:23:34 快照）
+
+```sql
+select role,scope,owner_instance_id,epoch,lease_until from dfc_role_lease where role in ('node','worker');
+```
+```
+ node   | main                         | node@LAPTOP-VRCP42O5:85248         | 2 | 2026-12-06 11:24:42+08
+ worker | node_44da59d412f1            | node_44da59d412f1:83092            | 1 | 2026-12-06 11:25:02+08
+ worker | node_8596c4f06530            | node_8596c4f06530:86008            | 1 | 2026-12-06 10:50:23+08   (过期残留，节点行已不存在)
+ worker | worker@LAPTOP-VRCP42O5:54540 | worker@LAPTOP-VRCP42O5:54540:54540 | 1 | 2026-12-06 11:25:03+08   (他人 worker)
+```
+- worker 行 `lease_until` 每 2s 续租前进，说明 worker **心跳确实在写**，但只落在 `dfc_role_lease`（租约），不落 `dfc_component_status`。
+
+```sql
+select component,node_id,instance_id,liveness,readiness,evidence_source,quality from dfc_component_status;
+```
+```
+ dfc-api       | (null)            | api@LAPTOP-VRCP42O5:66012              | alive | ready   | self        | valid
+ dfc-monitor   | (null)            | monitor@LAPTOP-VRCP42O5:85456          | alive | ready   | self        | valid
+ dfc-node      | (null)            | node@LAPTOP-VRCP42O5:85248             | alive | ready   | self        | valid
+ dfc-resource  | (null)            | resource@LAPTOP-VRCP42O5:82244         | alive | ready   | self        | valid
+ dfc-scheduler | (null)            | scheduler@LAPTOP-VRCP42O5:75576        | alive | ready   | self        | valid
+ nats          | node_c40a6b19785f | (null)                                 | unknown| unknown | node_report | unknown
+ report        | node_c40a6b19785f | 31e4d2ce...:84012                      | alive | unknown | node_report | valid
+ worker        | node_c40a6b19785f | 31e4d2ce...:54540                      | alive | unknown | node_report | valid
+```
+- 8 行里没有我起的 `node_44da59d412f1` worker（`node_id` 列也全空）→ worker 心跳不产生组件状态行。
+
+```sql
+select 'dfc_node',count(*) from dfc_node union all select 'dfc_role_lease',count(*) from dfc_role_lease
+union all select 'dfc_component_status',count(*) from dfc_component_status
+union all select 'dfc_flow',count(*) from dfc_flow union all select 'dfc_execution',count(*) from dfc_execution
+union all select 'dfc_exec_step',count(*) from dfc_exec_step
+union all select 'dfc_stage_admission',count(*) from dfc_stage_admission
+union all select 'dfc_stage_node_reservation',count(*) from dfc_stage_node_reservation;
+```
+```
+ dfc_node                   | 5
+ dfc_role_lease             | 6
+ dfc_component_status       | 8
+ dfc_flow                   | 0      ← 无已发布 flow
+ dfc_execution              | 0
+ dfc_exec_step              | 0      ← 第 3 条「worker 领任务」无行可写
+ dfc_stage_admission        | 0
+ dfc_stage_node_reservation | 0
+```
+- 表名澄清：仓库里**不存在** `dfc_node_role / dfc_worker / dfc_worker_lease` 三张表（`dfc_worker` 查询返回 0 表）。节点/租约侧真实表是 `dfc_node`、`dfc_role_lease`、`dfc_component_status`；"准入六表"实为 `dfc_flow / dfc_execution / dfc_exec_step / dfc_stage_admission / dfc_stage_node_reservation / dfc_model_version`（均为 0）。
+- 领任务链路要求"已发布 flow + execution + plan 文件"，本环境 `dfc_flow=0`、`data/plans/` 为空，worker 只能空转 `worker_idle`；不造数据就无法产生 `dfc_exec_step`（用户要求不改产品代码、不伪造执行，故不做）。
+
+### 4. 探针实跑 — 子项 ④
+
+```bash
+DFC_TOKEN=$(cat TEMP/token.txt) python deploy/scripts/node_isolation_probe.py \
+  --api-base http://127.0.0.1:8899 --json        # 输出存 TEMP/probe-a38.json
+```
+```
+ok= False
+FAIL：worker_isolation=unknown。控制面不观测 worker 进程，必须补 NODE 侧 OS/服务证据；本项当前不满足调度隔离准入。
+ - ready True  ready=True
+ - node_role_active False  roles.node.state='<缺失>'
+ - worker_isolation_present True
+ - worker_isolation_known False  state='unknown'：控制面未观测到 worker 隔离。readiness 200 / roles.active 都不是隔离证明；需 NODE 侧 OS/服务证据
+ - worker_isolation_detail True
+exit=1
+```
+
+同一时刻手工取 readiness，`roles.node` 明明是 active（说明 `node_role_active` 是探针自身缺陷）：
+
+```json
+{"role":"node","instance_id":"node@LAPTOP-VRCP42O5:85248","state":"active"}
+```
+
+#### 4a. 最小复现：探针把 roles 列表当字典读
+
+只改包装、不改任何值（`TEMP/mk_readiness_shapes.py`：把 `data.roles` 由 list 转成 `{role: {...}}`），再用 `--from-file` 对照：
+
+```bash
+python deploy/scripts/node_isolation_probe.py --from-file TEMP/readiness-asis.json --json
+python deploy/scripts/node_isolation_probe.py --from-file TEMP/readiness-roles-as-dict.json --json
+```
+```
+=== 原样（roles 为 list） ===
+ - node_role_active False  roles.node.state='<缺失>'
+=== roles 转 dict（值不变，node.state=active） ===
+ - node_role_active True   roles.node.state='active'
+（两者其余 checks 完全相同，整体仍 FAIL：worker_isolation state='unknown'）
+```
+- 根因：`deploy/scripts/node_isolation_probe.py:101`
+  `roles = _as_dict(body.get("roles"))` —— `_as_dict` 对 list 返回 `{}`，于是 `roles.get("node")` 恒为空 → `node_role_active` 恒 False，即使 node 角色 active。
+
+#### 4b. 产品侧硬编码使该项**不可达**
+
+`dfc/services/node/identity.py:2461-2465`（`readiness()` 内 `dependencies` 组装）：
+
+```python
+"worker_isolation": {
+    "state": "unknown",
+    "detail": "worker 运行在 NODE 主机、由节点 OS/servicectl 监管，控制面不观测其进程",
+},
+```
+- 无任何分支能产出 `ok / isolated / verified`；`tests/integration/test_node_identity_api.py:791` 还明确断言 `state == "unknown"`（"观测项且不冒充隔离结论"）。
+- 而探针 `deploy/scripts/node_isolation_probe.py:62` 的 PASS 集合是 `{"ok","isolated","verified"}`，`unknown/error/failed/not_isolated` 一律 FAIL。
+- ⇒ 判据与产品设计互斥：**在当前实现下该探针 100% 失败**，与运维操作无关。
+
+### 5. roles.node 为什么长期 unknown（旁证，非缺陷结论）
+
+`logs/monitor.out.log` 中 monitor 每 ~66s 拉起一次 node 角色子进程，典型记录：
+
+```json
+{"event":"node_agent_stopped","epoch":0}      // 11:08:00 pid 86476 / 11:09:10 pid 86540 / 11:10:21 pid 86848
+```
+在我让出 `node/main` 租约（停 67464）之后，同一路径立即成功：
+
+```json
+{"ts":"2026-12-06 11:20:43","event":"node_tick","node_id":"node@LAPTOP-VRCP42O5:85248","epoch":2,"nodes":5,"online":3,...}
+select role,scope,owner_instance_id,epoch: node | main | node@LAPTOP-VRCP42O5:85248 | 2
+```
+- 结论：monitor 的 node 子进程以 **instance_id 形式**（`node@HOST:PID`）作 node_id，并非缺 `--node-id`；之前反复 `epoch=0` 退出是**与我这轮 67464 抢同一 `node/main` 单主租约失败**（EXIT_LEASE），让出即恢复。
+- 因此「roles.node=unknown」的长期成因是"单主席位被占/持有者退出后空窗"，不是配置缺失；探针把它当硬判据会导致噪声告警。
+
+---
+
+## 缺陷（不改代码，交给产品侧）
+
+### D38-1 探针 roles 形状不匹配 → `node_role_active` 恒 False
+- 位置：`deploy/scripts/node_isolation_probe.py:101`（`assess()` 内），及 `:95-165` 的判据组装
+- 复现：上文 4a（`--from-file` 原样 vs `roles` 转 dict 对照，仅包装不同）
+- 影响：readiness 正常时探针仍报 `roles.node.state='<缺失>'`，误导排查方向（我最初也据此怀疑 monitor）
+- 建议（待产品定）：`roles` 兼容 list/dict 两种形状（`{r["role"]: r for r in roles}`）；顺带把 readiness 的 roles 形状在契约里写清
+
+### D38-2 readiness 的 `worker_isolation` 硬编码 `unknown`，与探针 PASS 判据互斥
+- 位置：`dfc/services/node/identity.py:2461-2465`；探针判据 `deploy/scripts/node_isolation_probe.py:62`
+- 复现：任意健康实例上跑探针 → 恒 FAIL；单测 `tests/integration/test_node_identity_api.py:791` 反向锁定 unknown
+- 影响：任务 38 的成功标准（探针 PASS）在实现上不可达；要么 readiness 提供真实 NODE 侧证据源（servicectl 上报、进程/端口探测）并升为 `verified`，要么探针接受 `unknown` 为"未验证但非失败"，二者必须取一
+
+### D38-3 worker 准入不校验节点存在性/状态/隔离
+- 位置：`dfc/runtime/worker/supervisor.py:323-362`（`acquire_lease()`）、`dfc/cli/worker.py`（`--node-id` 直接成为租约 scope）
+- 复现：`DFC_BUS=local python -m dfc.cli.worker --node-id node_does_not_exist` → 照样拿到 `dfc_role_lease(role=worker, scope=node_does_not_exist)`；同理 `dfc_role_lease` 现有 `worker/node_8596c4f06530` 行，其节点行早已不存在（`lease_until` 停在 10:50）
+- 影响：所谓"隔离节点准入"在 worker 侧没有闸门；任意字符串即可自称在某节点上工作
+
+### D38-4 worker 不上报组件状态
+- 位置：`dfc/cli/worker.py`（自报心跳 LaunchSpec 未开 `self_report`）；对照 `dfc/services/system/self_status.py` 的 `role=dfc-node` 心跳
+- 影响：`dfc_component_status` 里看不到 worker，控制面无法判断"该节点上是否真有 worker 在跑"，而这正是 `worker_isolation` 想回答的问题
+
+## 清理
+
+- 停掉自起 node agent（PID 67464，`--node-id node_44da59d412f1`），让出 `node/main` 单主租约；monitor 的 node 子进程随后接管（epoch 2），现网 node 角色由它持有
+- 停掉自起 worker（PID 83092）；`dfc_role_lease` 中 `worker/node_44da59d412f1` 行会保留到 `lease_until` 过期（约 11:25）
+- 未触碰：既有 API 8899（PID 81244）、monitor（PID 77592）、scheduler/resource、他人 worker（`worker@LAPTOP-VRCP42O5:54540`）
+- 遗留测试数据（dev 库，可留可删）：`dfc_node` 行 `node_44da59d412f1`（name=isd-node-a38, status=pending）；无其他节点被改名/改状态
+- 未执行任何 git 操作；未修改 `dfc/`、`tests/`、`docs/`、`web/`

@@ -135,8 +135,15 @@ def _spawn_python(script: str, *args: str) -> subprocess.CompletedProcess:
     )
 
 
+def _row_file(artifact: str) -> str:
+    """产物是版本目录（`rows.bin` / `offsets.bin` / meta / manifest）；篡改行区就找 `rows.bin`。"""
+    rows = os.path.join(artifact, materialize.ROWS_FILE)
+    return rows if os.path.isdir(artifact) else artifact
+
+
 def _flip_byte(path: str) -> tuple[int, int, int]:
-    """改产物里的一个字节（先读原值得知改前改后不同，保证「真的变了」）。"""
+    """改产物行区里的一个字节（先读原值得知改前改后不同，保证「真的变了」）。"""
+    path = _row_file(path)
     size = os.path.getsize(path)
     assert size > 0
     offset = size - 1
@@ -155,6 +162,20 @@ def _flip_byte(path: str) -> tuple[int, int, int]:
 # --------------------------------------------------------------------------- #
 # 种子：执行行 + step 行 + 冻结资源（真实 PostgreSQL）
 # --------------------------------------------------------------------------- #
+async def _register_node(db: Database, node_id: str) -> None:
+    """worker 取租约前要核节点已登记（`WorkerSupervisor.require_node_admission`）。"""
+
+    await db.execute(
+        "INSERT INTO dfc_node (id, name, ip, status, registered_at, quota_source,"
+        " install_dir, os_username_cipher, os_password_cipher)"
+        " VALUES (%s, %s, '127.0.0.1', 'online', now(), 'cpu_default', '/opt/dfc/nats',"
+        " 'v1:k1:AAAAAAAAAAAAAAAA:BBBBBBBBBBBBBBBB',"
+        " 'v1:k1:CCCCCCCCCCCCCCCC:DDDDDDDDDDDDDDDD')"
+        " ON CONFLICT (id) DO NOTHING",
+        (node_id, f"节点-{node_id}"),
+    )
+
+
 async def _seed_execution(db: Database, execution_id: str, step_id: str) -> None:
     owner = await db.fetch_value(
         "SELECT id FROM dfc_user WHERE account = %s", (support.ADMIN_ACCOUNT,)
@@ -381,6 +402,7 @@ def test_full_execution_with_frozen_inputs_succeeds(api_db, tmp_path) -> None:
 
         async def body(db: Database) -> None:
             await _seed_execution(db, execution_id, step_id)
+            await _register_node(db, "rt-child-e2e")
             await _seed_frozen_resource(db, execution_id, step_id)
 
             # 生产入口：把冻结成员物化成清单（派工路径与两条执行入口都经过它）
@@ -463,6 +485,7 @@ def test_missing_manifest_fails_the_step(api_db, tmp_path) -> None:
 
         async def body(db: Database) -> None:
             await _seed_execution(db, execution_id, step_id)
+            await _register_node(db, "rt-child-e2e")
             await _seed_frozen_resource(db, execution_id, step_id)
             await resource_update.register_lease_input(
                 db, execution_id=execution_id, step_id=step_id, node_id="rt-child-e2e"
@@ -512,6 +535,7 @@ def test_tampered_artifact_fails_the_step(api_db, tmp_path) -> None:
 
         async def body(db: Database) -> None:
             await _seed_execution(db, execution_id, step_id)
+            await _register_node(db, "rt-child-e2e")
             await _seed_frozen_resource(db, execution_id, step_id)
             await resource_update.register_lease_input(
                 db, execution_id=execution_id, step_id=step_id, node_id="rt-child-e2e"
@@ -630,8 +654,8 @@ def test_read_only_mmap_is_not_a_cross_process_lock(api_db, tmp_path) -> None:
             "    except OSError as again:\n"
             "        print('locked ' + type(again).__name__)\n"
         )
-        offset = os.path.getsize(artifact) - 1
-        completed = _spawn_python(writer, artifact, str(offset))
+        offset = os.path.getsize(_row_file(artifact)) - 1
+        completed = _spawn_python(writer, _row_file(artifact), str(offset))
         assert completed.returncode == 0, completed.stderr
         outcome = completed.stdout.strip().splitlines()[-1]
         # 如实记录实测（三种结果里只有 locked 才说明「跨进程被挡住」）

@@ -579,10 +579,15 @@ def _check_columns(
     cte_names: set[str],
     authorized: Mapping[str, frozenset[str]] | None,
 ) -> None:
-    """列白名单：`别名.列` 必查；只有一张表时裸列名也查（别名/关键字/类型除外）。"""
+    """列白名单：`别名.列` 必查；裸列名按查询涉及表的授权列并集校验。
+
+    审计 Q01：此前「被转换的表达式」（`x::text` 里的 `x`）与多表查询里的裸列都被
+    直接跳过，`orders={id}` 因此接受 `SELECT password::text FROM orders`。
+    """
     if not authorized:
         return
     scoped = [name for _, name in refs if name not in cte_names]
+    known = [name for name in scoped if name in authorized]
     skip = _defined_aliases(tokens)
     for idx, token in enumerate(tokens):
         if token.kind not in ("word", "qident"):
@@ -597,10 +602,7 @@ def _check_columns(
             if target is not None and target in authorized and column not in authorized[target]:
                 raise _source_invalid(f"列 {column} 不在表 {target} 的授权列集合内")
             continue
-        if len(scoped) != 1:
-            continue
-        table = scoped[0]
-        if table not in authorized:
+        if not known:
             continue
         if token.kind == "word" and token.upper in _SQL_KEYWORDS:
             continue
@@ -610,15 +612,19 @@ def _check_columns(
             (prev.kind == "punct" and prev.text == ".") or (prev.kind == "op" and prev.text == "::")
         ):
             continue  # 限定名的后半段 / 类型转换目标
-        if nxt is not None and nxt.kind == "op" and nxt.text == "::":
-            continue  # 被转换的表达式
         if token.kind == "word" and token.upper == "AS":
             continue
         name = _ident(token)
-        if name in skip or name in cte_names or name in aliases or name == table:
+        if name in skip or name in cte_names or name in aliases or name in scoped:
             continue
-        if name not in authorized[table]:
-            raise _source_invalid(f"列 {name} 不在表 {table} 的授权列集合内")
+        if len(known) == 1:
+            table = known[0]
+            if name not in authorized[table]:
+                raise _source_invalid(f"列 {name} 不在表 {table} 的授权列集合内")
+            continue
+        allowed = frozenset().union(*(authorized[item] for item in known))
+        if name not in allowed:
+            raise _source_invalid(f"列 {name} 不在查询涉及的表 {', '.join(known)} 的授权列集合内")
 
 
 def validate_sql(sql: Any, *, authorized: Mapping[str, frozenset[str]] | None = None) -> str:

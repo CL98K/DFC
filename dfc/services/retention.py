@@ -86,8 +86,32 @@ ALERT_TYPE = "retention.failed"
 #: 保留配置未就绪（缺键/非法值）的告警类型
 ALERT_TYPE_CONFIG = "retention.config_not_ready"
 
-#: 连续失败轮数（模块级计数器，任一轮成功即清零）
+#: 连续失败轮数（模块级计数器，任一轮成功即清零）。
+#:
+#: 审计 SYS11（`dfc/services/retention.py:473-481`）：原实现发完告警就 `_failed_passes = 0`，
+#: 于是「连续失败」永远只显示 3，下一轮又从 1 开始数——既丢了真实连续轮数，也让「同一个
+#: 故障一直在坏」看起来像「刚坏了一次」。现在计数器只增不减、成功才清零；告警按
+#: ``ALERT_AFTER_FAILURES`` 的整数倍节流（3、6、9…），节流不再靠复位计数器实现。
 _failed_passes = 0
+
+
+class RetentionPassIncomplete(RuntimeError):
+    """一轮清理里有类别失败，其余类别已照常完成。
+
+    审计 SYS11（`:551-562`）：原实现把审计归档失败降级成 ``dfc_audit: 0`` 后继续往下走，
+    这一轮于是「看起来成功」——``run_once`` 不累加失败轮数、不发 P2 告警、还照样写一条
+    ``RESULT_OK`` 审计。归档失败必须可见（``run_once`` 的 docstring 本来就写着「任何表处理
+    失败都会向上抛」），但也不该因为审计导出坏掉就停掉其余类别的清理，所以把失败汇总到
+    轮末抛出：计数/告警/审计结果都按失败处理，别的类别该删的照删。
+
+    ``counts`` 是失败前已完成的部分，``failures`` 是「类别键 → 异常」明细。
+    """
+
+    def __init__(self, counts: dict[str, int], failures: list[tuple[str, Exception]]) -> None:
+        detail = "；".join(f"{key}: {type(exc).__name__}: {exc}" for key, exc in failures)
+        super().__init__(f"保留期清理有 {len(failures)} 个类别失败（已完成的删除不回滚）：{detail}")
+        self.counts = dict(counts)
+        self.failures = list(failures)
 
 
 # ---------------------------------------------------------------------------
@@ -314,9 +338,7 @@ async def _archive_and_delete_audit(
 #: 可删的执行：已 finalize 且到期、恢复态安全、没有未确认的消费/未发布产物、
 #: 且没有被资源版本 pin 钉住（设计 §10.6.1「finalized 且无 consumer/recovery/
 #: unknown/pins 后显式子→父删除」）。
-_EXECUTION_CANDIDATES_SQL = """
-SELECT e.id FROM dfc_execution e
- WHERE e.finalized_at IS NOT NULL
+_EXECUTION_CANDIDATE_PREDICATE = """e.finalized_at IS NOT NULL
    AND e.finalized_at < %s
    AND e.recovery_state = 'ready'
    AND NOT EXISTS (SELECT 1 FROM dfc_resource_version_pin p
@@ -333,9 +355,28 @@ SELECT e.id FROM dfc_execution e
                     JOIN dfc_source_partition pa ON pa.plan_id = p2.plan_id
                     JOIN dfc_source_chunk sc ON sc.plan_id = pa.plan_id
                                             AND sc.partition_id = pa.partition_id
-                    WHERE p2.execution_id = e.id AND sc.state = 'PREPARED')
+                    WHERE p2.execution_id = e.id AND sc.state = 'PREPARED')"""
+
+_EXECUTION_CANDIDATES_SQL = f"""
+SELECT e.id FROM dfc_execution e
+ WHERE {_EXECUTION_CANDIDATE_PREDICATE}
  ORDER BY e.finalized_at
  LIMIT %s
+"""
+
+#: 事务内重验（审计 SYS11 / `:368,372-376`）。候选是在事务外读的，到真正删子表之间
+#: 状态可能已经变了（新落一条 `PREPARED` 块、被 pin 钉住、恢复态不再是 ready）；只按
+#: 外面那份候选删，就会删掉「此刻已经不合格」的执行记录的子行。
+#:
+#: `FOR UPDATE` 锁的是父行本身：子表的外键插入要对父行取 `FOR KEY SHARE`，与
+#: `FOR UPDATE` 冲突，所以并发写入的那条新引用会被挡到本事务结束——重验与删除之间
+#: 不再有窗口。谓词与候选共用同一份 `_EXECUTION_CANDIDATE_PREDICATE`，免得两处漂移。
+_EXECUTION_RELOCK_SQL = f"""
+SELECT e.id FROM dfc_execution e
+ WHERE {_EXECUTION_CANDIDATE_PREDICATE}
+   AND e.id = ANY(%s)
+ ORDER BY e.finalized_at
+ FOR UPDATE
 """
 
 #: 子表删除顺序（必须先清子再删父；`dfc_exec_log` 有自己的保留期，这里不动）
@@ -370,10 +411,25 @@ async def _delete_expired_executions(
             return total
         exec_ids = [row["id"] for row in rows]
         async with db.transaction() as conn:
+            # 重验：只有此刻仍然满足全部删除条件、且被本事务锁住的父行才允许删子行。
+            cursor = await conn.execute(_EXECUTION_RELOCK_SQL, (cutoff, exec_ids))
+            locked = [row["id"] for row in await cursor.fetchall()]
+            if len(locked) != len(exec_ids):
+                log.info(
+                    "执行记录候选在事务内重验后不再满足删除条件：候选 %s 条，通过 %s 条",
+                    len(exec_ids),
+                    len(locked),
+                )
+            if not locked:
+                # 全部失效：本轮不再对这批做任何删除，交给下一轮重新选（避免空转）。
+                if len(rows) < budget.batch_size:
+                    return total
+                await asyncio.sleep(budget.pause_seconds)
+                continue
             for sql in _CHILD_DELETE_SQL:
-                await conn.execute(sql, (exec_ids,))
+                await conn.execute(sql, (locked,))
             cursor = await conn.execute(
-                "DELETE FROM dfc_execution WHERE id = ANY(%s)", (exec_ids,)
+                "DELETE FROM dfc_execution WHERE id = ANY(%s)", (locked,)
             )
             removed = cursor.rowcount
         total += removed
@@ -474,9 +530,10 @@ async def run_once(
         except Exception:
             _failed_passes += 1
             log.exception("保留期清理第 %s 轮连续失败", _failed_passes)
-            if _failed_passes >= ALERT_AFTER_FAILURES:
+            if _failed_passes % ALERT_AFTER_FAILURES == 0:
+                # 按阈值整数倍节流（3、6、9…），不再把计数器清零：清零会把「连续 30 轮
+                # 都在失败」报成「连续 3 轮」，也丢掉真实连续轮数（审计 SYS11）。
                 await _raise_failure_alert(db, _failed_passes)
-                _failed_passes = 0  # 告警后重新计数，避免每小时重复刷同一条
             raise
     _failed_passes = 0
     await audit_service.record(
@@ -524,6 +581,8 @@ async def _run_pass(db, moment: datetime) -> dict[str, int]:
         key: moment - timedelta(days=value) for key, value in days.items()
     }
     counts: dict[str, int] = {}
+    #: 本轮失败的类别（键 → 异常）；轮末统一抛出，见 `RetentionPassIncomplete`。
+    failures: list[tuple[str, Exception]] = []
 
     # 1) 无外键依赖的三张流水表：直接按时间列分批删
     for key, table, ts_column in (
@@ -548,7 +607,8 @@ async def _run_pass(db, moment: datetime) -> dict[str, int]:
             budget=budget,
         )
 
-    # 3) 审计表：先归档再删；归档失败则不删（下一轮重试）
+    # 3) 审计表：先归档再删；归档失败则不删（下一轮重试），但**不能**把它记成 0 行静默
+    #    通过（审计 SYS11）：失败留到轮末抛出，失败轮数与 P2 告警才看得见。
     if ready("retention_audit_days"):
         try:
             counts["dfc_audit"] = await _archive_and_delete_audit(
@@ -557,13 +617,16 @@ async def _run_pass(db, moment: datetime) -> dict[str, int]:
                 now=moment,
                 budget=budget,
             )
-        except Exception:
-            counts["dfc_audit"] = 0
+        except Exception as exc:
             log.warning("审计归档导出失败，本轮不删除 dfc_audit 过期行", exc_info=True)
+            failures.append(("dfc_audit", exc))
 
     # 4) 执行记录：子 → 父显式删除，且只删无引用者
     if ready("retention_execution_days"):
         counts["dfc_execution"] = await _delete_expired_executions(
             db, cutoffs["retention_execution_days"], budget=budget
         )
+    if failures:
+        # 其余类别已经删完（幂等，下一轮不会重复删），这里只把失败如实报上去。
+        raise RetentionPassIncomplete(counts, failures)
     return counts

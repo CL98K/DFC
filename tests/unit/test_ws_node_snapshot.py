@@ -223,6 +223,7 @@ def test_pump_closes_slow_consumer_with_1013() -> None:
         class _FakeHandler:
             conn_id = "c1"
             _closed = False
+            _pumping = False
 
             def __init__(self) -> None:
                 self.sent: list[str] = []
@@ -238,7 +239,7 @@ def test_pump_closes_slow_consumer_with_1013() -> None:
         ws_handler._RUNTIME.hub = hub
         fake = _FakeHandler()
         try:
-            ws_handler.WSHandler._pump(fake)  # type: ignore[arg-type]
+            await ws_handler.WSHandler._pump(fake)  # type: ignore[arg-type]
         finally:
             ws_handler._RUNTIME.hub = previous
 

@@ -120,7 +120,7 @@ def _nodes_ok(prefix: str = "n") -> list[dict[str, Any]]:
             "y": 80,
             "w": 120,
             "h": 60,
-            "spec": {"fields": [dict(item) for item in FIELDS]},
+            "spec": {"structure": support.io_structure([dict(item) for item in FIELDS]), "mapping": support.io_mapping([dict(item) for item in FIELDS])},
         },
         {
             "id": mid,
@@ -142,7 +142,7 @@ def _nodes_ok(prefix: str = "n") -> list[dict[str, Any]]:
             "y": 80,
             "w": 120,
             "h": 60,
-            "spec": {"fields": [dict(item) for item in FIELDS]},
+            "spec": {"structure": support.io_structure([dict(item) for item in FIELDS]), "mapping": support.io_mapping([dict(item) for item in FIELDS])},
         },
         {
             "id": end,
@@ -195,7 +195,7 @@ def _resource_graph(prefix: str, resources: list[dict[str, Any]]) -> tuple[list,
             "y": 80,
             "w": 120,
             "h": 60,
-            "spec": {"fields": [dict(item) for item in FIELDS]},
+            "spec": {"structure": support.io_structure([dict(item) for item in FIELDS]), "mapping": support.io_mapping([dict(item) for item in FIELDS])},
         },
     ]
     edges: list[dict[str, Any]] = [
@@ -245,7 +245,7 @@ def _resource_graph(prefix: str, resources: list[dict[str, Any]]) -> tuple[list,
             "y": 80,
             "w": 120,
             "h": 60,
-            "spec": {"fields": [dict(item) for item in FIELDS]},
+            "spec": {"structure": support.io_structure([dict(item) for item in FIELDS]), "mapping": support.io_mapping([dict(item) for item in FIELDS])},
         }
     )
     edges.append(

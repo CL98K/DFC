@@ -385,7 +385,9 @@ def test_first_good_report_establishes_online_period_snapshot(api_db: str) -> No
 
     row = _scenario(body)
     assert row["status"] == "online"
-    assert row["heartbeat_at"] is not None
+    # §9.13.0（定稿 83）：「普通 reports 永不推进 heartbeat_at 或续租」——报告只建
+    # 快照与采样，心跳列的唯一写入方是独立心跳通道。
+    assert row["heartbeat_at"] is None
     _assert_policy(row["heartbeat_policy"], _POLICY)
 
 

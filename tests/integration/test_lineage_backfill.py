@@ -739,3 +739,59 @@ def test_publish_backfill_never_breaks_publish(api_db: str) -> None:
         assert stats["fields"] == 0
         assert stats["unknown"] == 0
     assert _count(api_db, "dfc_lineage_field") == 0
+
+
+# ---------------------------------------------------------------------------
+# 发布后回填失败：库内留可重放的待办意图（审计 B22）
+# ---------------------------------------------------------------------------
+def _retry_pending(dsn: str) -> dict:
+    """跑一次「待办重放」：把库里未完成的回填意图补掉。"""
+
+    async def wrapper() -> dict:
+        db = Database(dsn, name="lineage-retry", min_size=1, max_size=2)
+        await db.open()
+        try:
+            return await gate.retry_pending_lineage_backfills(db)
+        finally:
+            await db.close()
+
+    return support.run(wrapper)
+
+
+def _pending_events(dsn: str, event_code: str) -> int:
+    with psycopg.connect(dsn) as conn:
+        row = conn.execute(
+            "SELECT count(*) FROM dfc_ops_event WHERE event_code = %s", (event_code,)
+        ).fetchone()
+    return int(row[0])
+
+
+def test_failed_backfill_leaves_durable_intent(api_db: str, monkeypatch) -> None:
+    """回填失败不能只留一行进程日志：库里要有可重放的待办意图。"""
+    _seed(api_db)
+
+    def _boom(db, *, flow_id, release):
+        raise RuntimeError("解析器崩了")
+
+    monkeypatch.setattr(writer, "backfill_release", _boom)
+
+    assert _publish_backfill(api_db) is None
+    assert _count(api_db, "dfc_lineage_field") == 0
+    assert _pending_events(api_db, gate.LINEAGE_PENDING_EVENT) == 1
+
+
+def test_pending_backfill_can_be_retried(api_db: str, monkeypatch) -> None:
+    """待办重放一次就把血缘补上；补过之后不再重复出现在待办里。"""
+    _seed(api_db)
+
+    def _boom(db, *, flow_id, release):
+        raise RuntimeError("解析器崩了")
+
+    monkeypatch.setattr(writer, "backfill_release", _boom)
+    assert _publish_backfill(api_db) is None
+    monkeypatch.undo()
+
+    assert _retry_pending(api_db) == {"pending": 1, "succeeded": 1, "failed": 0}
+    assert _count(api_db, "dfc_lineage_field") == 8
+    assert _pending_events(api_db, gate.LINEAGE_DONE_EVENT) == 1
+    assert _retry_pending(api_db)["pending"] == 0

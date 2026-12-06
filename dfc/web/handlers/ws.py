@@ -79,6 +79,10 @@ class _Runtime:
             async def _revision() -> int:
                 return await snapshot_provider.revision(db)
 
+            async def _can_view_entity(user: dict, ref: ws.TopicRef) -> bool:
+                # 实体级复核（审计 R02）：delta 重放与周期复核都要过它
+                return await snapshot_provider.can_view_entity(db, user, ref)
+
             async def _alert_visibility(user: dict) -> frozenset[str] | None:
                 return await snapshot_provider.alert_visibility(db, user)
 
@@ -88,6 +92,7 @@ class _Runtime:
             self.hub = Hub(
                 snapshot_provider=_snapshot,
                 authorizer=snapshot_provider.authorize,
+                entity_authorizer=_can_view_entity,
                 revision_provider=_revision,
                 alert_visibility=_alert_visibility,
                 node_page_provider=_node_page,
@@ -155,7 +160,8 @@ def _tick() -> None:
     except Exception:  # 滴答必须自愈，不能把整个进程拖死
         log.exception("WS 滴答失败（flush/sweep）")
     for conn_id, handler in list(_RUNTIME.connections.items()):
-        handler._pump()
+        # `_pump` 现在要在出队前 `await` 实体谓词（契约 §496），滴答本身是同步回调
+        tornado.ioloop.IOLoop.current().add_callback(handler._pump)
     _maybe_recheck_revision()
     _maybe_check_session()
     _maybe_scan()
@@ -289,6 +295,7 @@ class WSHandler(tornado.websocket.WebSocketHandler):
         self.authenticated = False
         self._auth_timer: Any = None
         self._closed = False
+        self._pumping = False
         self._last_session_check = 0.0
 
     # -- 连接生命周期 ---------------------------------------------------------
@@ -443,7 +450,7 @@ class WSHandler(tornado.websocket.WebSocketHandler):
                 self.close(exc.close_code, str(exc))
             return
         self._send(ws.frame(ws.TYPE_SUBSCRIBED, {"topics": answer}, reply_id=frame.reply_id))
-        self._pump()
+        await self._pump()
 
     async def _handle_unsubscribe(self, frame: ws.ClientFrame) -> None:
         hub = _RUNTIME.hub
@@ -531,8 +538,15 @@ class WSHandler(tornado.websocket.WebSocketHandler):
         except Exception:
             log.exception("WS 写帧失败：%s", self.conn_id)
 
-    def _pump(self) -> None:
-        """把队列里的帧尽量发出去；慢消费者按 §8.18.1 处理。"""
+    async def _pump(self) -> None:
+        """把队列里的帧尽量发出去；慢消费者按 §8.18.1 处理。
+
+        帧经 `hub.take_frames()` 出队：execution topic 的每一帧在下发前重新过实体
+        谓词（契约 §496），撤权后排队中的 delta 被丢弃；同一连接串行 pump，避免
+        两次排队的帧交错。
+        """
+        if self._pumping:
+            return
         hub = _RUNTIME.hub
         if hub is None or self._closed:
             return
@@ -545,8 +559,12 @@ class WSHandler(tornado.websocket.WebSocketHandler):
             self._send(ws.closing_frame(reason, ws.CLOSE_CONSUMER_TOO_SLOW))
             self.close(ws.CLOSE_CONSUMER_TOO_SLOW, reason)
             return
-        for text in sub.queue.drain():
-            self._send(text)
+        self._pumping = True
+        try:
+            for text in await hub.take_frames(self.conn_id):
+                self._send(text)
+        finally:
+            self._pumping = False
 
 
 #: 路由表（Lead 在 `dfc/web/routes.py` 里合并）。WS 不做 required_perms，故不参与

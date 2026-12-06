@@ -383,8 +383,13 @@ def test_duplicate_and_out_of_order_across_instances(api_db: str, pair) -> None:
         assert code == 200, replay
         assert replay["data"] == first_receipt, (replay, first_receipt)
         after_replay = _node_row(api_db, node_id)
-        assert after_replay["heartbeat_at"] == after_first["heartbeat_at"]
-        assert after_replay["sampled_at"] == after_first["sampled_at"]
+        # §9.13.0：普通 reports 永不推进 heartbeat_at（唯一写入方是独立心跳通道），
+        # 采样时间列才由 reports 单调推进；重放不推进任何一列。
+        assert after_replay["heartbeat_at"] is None, after_replay
+        assert after_replay["sampled_at"] == after_first["sampled_at"], (
+            after_replay,
+            after_first,
+        )
 
         # 序号 2 先在 A 落库；随后序号 2 的**不同内容**到 B → 409 冲突，状态不动。
         report2 = reporter.build_report(
@@ -425,7 +430,7 @@ def test_duplicate_and_out_of_order_across_instances(api_db: str, pair) -> None:
         # 库里的游标只认序号 2；receipt 是序号 2 的那份。
         seq, received_at, _sha, cursor_receipt = _cursor_row(api_db, node_id, boot_id)
         assert seq == 2, seq
-        assert received_at == after_second["heartbeat_at"], (received_at, after_second)
+        assert received_at == after_second["sampled_at"], (received_at, after_second)
         # 游标里存的就是序号 2 那份 receipt（jsonb → dict）
         assert cursor_receipt["report_seq"] == 2, cursor_receipt
 
@@ -533,7 +538,7 @@ def test_late_report_with_older_received_at_does_not_regress(api_db: str, monkey
         code, receipt = await asyncio.to_thread(reporter._post, url, token, newer, 10.0)
         assert code == 202, receipt
         first = _node_row(api_db, node_id)
-        assert first["heartbeat_at"] == received_base, first
+        assert first["heartbeat_at"] is None, first
         assert first["sampled_at"] == received_base, first
 
         # 第二个实例的时钟慢 30 秒（仍在 60s 偏差容忍内）：序号更大 → 接受，
@@ -549,7 +554,9 @@ def test_late_report_with_older_received_at_does_not_regress(api_db: str, monkey
         code, receipt2 = await asyncio.to_thread(reporter._post, url, token, older, 10.0)
         assert code == 202, receipt2
         second = _node_row(api_db, node_id)
-        assert second["heartbeat_at"] == received_base, second
+        # 序号更大的迟到报告：采样列只前进不回退（received_at 被时钟垫慢 30s），
+        # 而 heartbeat_at 由独立心跳通道独占写，普通 reports 不碰（§9.13.0）。
+        assert second["heartbeat_at"] is None, second
         assert second["sampled_at"] == received_base, second
         assert second["cpu_pct"] == 8, second
         assert _cursor_row(api_db, node_id, boot_id)[0] == 2

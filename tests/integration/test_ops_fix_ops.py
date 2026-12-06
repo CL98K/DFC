@@ -21,6 +21,7 @@
 from __future__ import annotations
 
 import json
+import re
 import uuid
 
 import psycopg
@@ -374,14 +375,22 @@ def test_catalog_lists_deploy_items_and_scope_links(api_db: str) -> None:
         assert any(item["restart_required"] for item in deploy)
         assert any(item["status"] == "unknown" for item in deploy)
 
-        # 秘密类项只报「已配置/未配置」或指纹，不回显连接串/路径
+        # 秘密类项只报「已配置/未配置」或指纹，不回显连接串/路径。
+        # 早前这里写成 `value in (...) or isinstance(value, str)`，任何字符串都能过，
+        # 等于没断言；下面按每项的契约口径收紧：连接串/证书/私钥/数据目录只能是一个
+        # 二元 flag，密钥环只能是「未配置」或 8 位小写十六进制指纹。
         by_key = {item["key"]: item for item in deploy}
-        for key in ("db_dsn", "tls_certfile", "tls_keyfile", "data_dir", "secret_keyring"):
+        for key in ("db_dsn", "tls_certfile", "tls_keyfile", "data_dir"):
             assert by_key[key]["sensitive"] is True, by_key[key]
-            assert by_key[key]["value"] in ("已配置", "未配置") or isinstance(
-                by_key[key]["value"], str
-            ), by_key[key]
-        assert by_key["db_dsn"]["value"] in ("已配置", "未配置"), by_key["db_dsn"]
+            value = by_key[key]["value"]
+            assert value in ("已配置", "未配置"), by_key[key]
+            for leak in ("://", "/", "\\", ".pem", ".key", ":"):
+                assert leak not in value, (key, value)
+        assert by_key["secret_keyring"]["sensitive"] is True, by_key["secret_keyring"]
+        keyring_value = by_key["secret_keyring"]["value"]
+        assert keyring_value == "未配置" or re.fullmatch(
+            r"[0-9a-f]{8}", keyring_value
+        ), by_key["secret_keyring"]
         assert "://" not in json.dumps(by_key["db_dsn"], ensure_ascii=False), by_key["db_dsn"]
 
         # 各域导航：链接到现有模块，不复制成全局设置

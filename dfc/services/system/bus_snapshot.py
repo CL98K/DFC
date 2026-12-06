@@ -30,6 +30,7 @@ from __future__ import annotations
 import hashlib
 import logging
 import math
+import secrets
 from collections import OrderedDict, deque
 from dataclasses import dataclass
 from datetime import datetime
@@ -336,7 +337,13 @@ def leg_dto(leg: str, ring: Sequence[Mapping[str, Any]], *, at: datetime | None 
     moment = at or _now()
     last = ring[-1]
     epoch = last.get("counter_epoch")
-    same_epoch = [row for row in ring if row.get("counter_epoch") == epoch]
+    if epoch is None:
+        # 契约 `docs/design/接口契约.md:2010`：计数器 reset 会换 epoch，只有同代的
+        # 两个样本才能相减。epoch 未知（null）时无法证明同代——旧实现把「都是 null」
+        # 的样本当成同一窗口，跨 reset 的计数器会被算成一个巨大的窗口增量。
+        same_epoch = [last]
+    else:
+        same_epoch = [row for row in ring if row.get("counter_epoch") == epoch]
     first = same_epoch[0]
     sample_count = len(same_epoch)
     has_pair = len(same_epoch) >= 2
@@ -356,8 +363,10 @@ def leg_dto(leg: str, ring: Sequence[Mapping[str, Any]], *, at: datetime | None 
     rate = None
     if window_bytes is not None and covered:
         rate = window_bytes / covered
-    if rate is None:
-        rate = _float_or_none(last.get("payload_bytes_per_sec"))
+    # 算不出来就是 null：客户端上报的 `payload_bytes_per_sec` 只是它自己的估计值，
+    # 只做透传（契约 `:2010`「未观测、不可证明的指标为 null」，见
+    # `tests/integration/test_bus_api.py:8`）。旧实现在这里回落，把「不可证」
+    # 说成了「已测」，首页速率会跟着上报端的口径漂。
 
     expected_samples = 1
     if covered:
@@ -373,7 +382,10 @@ def leg_dto(leg: str, ring: Sequence[Mapping[str, Any]], *, at: datetime | None 
     quality = str(last.get("quality") or "unknown")
     quality_reason = last.get("quality_reason")
     age = _age_seconds(last, moment)
-    if quality != "blocked" and age is not None and age > stale_seconds():
+    if age is not None and age > stale_seconds():
+        # blocked 不能豁免过期：样本停了就不可证（契约 `:2002` 的 stale 定义是
+        # 「3 × 采样节拍无新样本 → 当前数值 unknown/null」，没有给 blocked 开例外）。
+        # 否则一个卡死在上报端的链路会永远顶着 blocked 和一份过期数值。
         # 契约：stale = 3 × 采样节拍（默认 30 秒）无新样本 → stale，当前数值 unknown/null（不续心跳、不填 0）
         quality = "stale"
         quality_reason = "sample_not_updated"
@@ -456,8 +468,18 @@ class Snapshot:
 
 
 _snapshots: OrderedDict[str, Snapshot] = OrderedDict()
-#: 同桶同指纹的同一次构建（幂等：bucket+fingerprint 决定 snapshot_id）
+#: 同桶同指纹的同一次构建（幂等：本进程内只固化一份，不为同一请求建第二份）
 _builds: dict[tuple[int, str], Snapshot] = {}
+
+#: 本进程的启动代：不可复用（重启/另一实例必然不同），进 `snapshot_id` 让旧 cursor 失效
+_INCIDENT: str = secrets.token_hex(8)
+#: 启动代内的快照序列：单调递增，同进程内不同构建不会撞 id
+_SEQUENCE: int = 0
+
+
+def start_incarnation() -> str:
+    """当前进程的启动代 token（诊断/日志用；不可复用、不进任何持久化）。"""
+    return _INCIDENT
 
 
 def fingerprint(*parts: Any) -> str:
@@ -498,6 +520,9 @@ def build(
     cached = _builds.get(cache_key)
     if cached is not None:
         return cached
+
+    global _SEQUENCE
+    _SEQUENCE += 1
 
     ordered = tuple(sorted(execution_ids))
     capped = ordered[:SNAPSHOT_MAX_EXECUTIONS]
@@ -542,7 +567,7 @@ def build(
         quality_reason = "no_samples"
 
     snapshot = Snapshot(
-        snapshot_id=f"{bucket}-{scope_fingerprint}",
+        snapshot_id=f"{bucket}-{scope_fingerprint}-{_INCIDENT}-{_SEQUENCE}",
         bucket=bucket,
         sampled_at=sampled_at,
         quality=quality,
@@ -578,7 +603,11 @@ def load(snapshot_id: str, *, at: datetime | None = None) -> Snapshot | None:
 
 
 def encode_cursor(snapshot_id: str, offset: int) -> str:
-    """cursor = `snapshot_id.offset`：绑定快照，不携带任何历史数据。"""
+    """cursor = `snapshot_id.offset`：绑定快照，不携带任何历史数据。
+
+    `snapshot_id` 已含「启动代 + 序列」（`build()` 生成），所以重启或换实例后同一
+    采样桶同指纹也不会复用旧 id：旧 cursor 在 `load()` 里取不到 → 上层 409。
+    """
     return f"{snapshot_id}.{max(offset, 0)}"
 
 

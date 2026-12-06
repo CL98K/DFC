@@ -60,10 +60,10 @@
         </g>
       </g>
 
-      <!-- 任务星球 / 角色占位 / broker 网关 -->
+      <!-- 任务星球 / 角色占位 / broker 网关：必须走 bodiesRender（= tasks + bodies） -->
       <g class="bodies">
         <g
-          v-for="b in bodies"
+          v-for="b in bodiesRender"
           :key="b.id"
           class="body"
           :class="b.tone"
@@ -425,6 +425,11 @@ const bodiesAll = computed(() => {
   }))
   return [...taskBodies, ...bodies.value]
 })
+/**
+ * 模板唯一渲染源（F16）：tasks 只进 bodiesAll，而 bodies 里只有角色占位/网关，
+ * 模板若直接 v-for="bodies" 就永远画不出任务星球（且 @click/select-execution 也失效）。
+ * 角色占位在同执行有任务时本来就跳过，所以这里不会与任务星球重叠。
+ */
 const bodiesRender = computed(() => bodiesAll.value)
 
 function stateText(s) {

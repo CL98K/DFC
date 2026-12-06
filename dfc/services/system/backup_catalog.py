@@ -578,18 +578,40 @@ class Catalog:
         self._write_state(generation_id, state)
         return head
 
-    def reopen_head(self, generation_id: str) -> dict[str, Any]:
-        """重新打开一个已 released 的 HEAD（§6.4 的最小实现：只允许回到已验证的代）。"""
+    def reopen_head(
+        self,
+        generation_id: str,
+        *,
+        keyring: Any = None,
+        root: Path | str | None = None,
+    ) -> dict[str, Any]:
+        """重新打开一个已 released 的恢复点（§6.4：必须重新通过回读校验才能再开放）。
+
+        审计 SYS09：旧实现只断言有 ``manifest_hash``，就把状态改回
+        ``verified/usable=True`` 并推进 HEAD，一次回读都不做。released 之后对象
+        可能已被保留期清理删掉、被就地改坏或密钥已轮换——用这样的代开放恢复点
+        等于谎报「可恢复」，所以这里先落不可用，再交给 ``verify_generation``
+        重新回读，校验通过才允许 ``promote``。
+        """
         state = self.state(generation_id)
         if state.get("state") != "released":
             raise ApiError("common.not_ready", f"备份链 {generation_id} 不是 released 状态，无需重开")
         if not state.get("manifest_hash"):
             raise ApiError("common.not_ready", f"备份链 {generation_id} 缺 manifest_hash，不能重开")
-        state["state"] = "verified"
-        state["usable"] = True
-        state["reason"] = ""
+        # 先把这一代降成 quarantined：`verify_generation` 对 released 代只回填证据、
+        # 不改可用性（它拒绝为已释放的代背书），不先降级就无法重新校验。
+        state["state"] = "quarantined"
+        state["usable"] = False
+        state["reason"] = "重开前待回读校验（未推进 HEAD）"
         state.pop("released_at", None)
         self._write_state(generation_id, state)
+        evidence = self.verify_generation(generation_id, keyring=keyring, root=root)
+        if not evidence.get("usable"):
+            raise ApiError(
+                "common.not_ready",
+                f"备份链 {generation_id} 重开后回读校验不通过，不能恢复为可用：{evidence.get('problems')}",
+                data={"generation_id": generation_id, "state": evidence.get("state")},
+            )
         return self.promote(generation_id)
 
     # -- 引用 ------------------------------------------------------------- #

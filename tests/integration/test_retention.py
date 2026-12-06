@@ -22,6 +22,7 @@ from datetime import timedelta
 from pathlib import Path
 from typing import Any, Awaitable, Callable
 
+import pytest
 import support
 from dfc.common import timeutil
 from dfc.services import idempotency, retention
@@ -322,7 +323,13 @@ def test_run_once_archives_audit_before_delete(api_db: str) -> None:
 # 7b) 归档失败就不删（§10.6.3-3「有归档的删除」）
 # ---------------------------------------------------------------------------
 def test_run_once_keeps_audit_when_archive_fails(api_db: str, monkeypatch, tmp_path: Path) -> None:
-    """导出失败时 `dfc_audit` 的过期行必须原地留着，等下一轮再试。"""
+    """导出失败时 `dfc_audit` 的过期行必须原地留着，等下一轮再试。
+
+    审计 SYS11（`dfc/services/retention.py:551-562`）：这一轮**不能**被记成成功——修前它
+    把失败降级成 `counts["dfc_audit"] = 0` 继续走完，于是 `run_once` 不累加失败轮数、
+    不发 P2 告警，还照样写一条 `RESULT_OK` 的 `retention.run` 审计。现在整轮按失败上报
+    （`RetentionPassIncomplete`），成功审计不写。
+    """
 
     # 让归档路径落在一个「文件」下面，`mkdir(parents=True)` 必然失败
     blocked = tmp_path / "blocked"
@@ -343,10 +350,13 @@ def test_run_once_keeps_audit_when_archive_fails(api_db: str, monkeypatch, tmp_p
                 (ancient, f"stuck-{index}"),
             )
 
-        counts = await retention.run_once(db, now=moment)
-        assert counts["dfc_audit"] == 0, counts
-        # 一行都没删掉（外加本轮写的 retention.run 审计，共 4 条）
-        assert await db.fetch_value("SELECT count(*) FROM dfc_audit") == 4
+        with pytest.raises(retention.RetentionPassIncomplete) as caught:
+            await retention.run_once(db, now=moment)
+        reported = caught.value
+        assert [key for key, _exc in reported.failures] == ["dfc_audit"]
+        assert "dfc_audit" not in reported.counts
+        # 一行都没删掉，也没写「retention.run 成功」这条审计：只剩最初那 3 条。
+        assert await db.fetch_value("SELECT count(*) FROM dfc_audit") == 3
 
     _run_plain(api_db, _scenario)
 

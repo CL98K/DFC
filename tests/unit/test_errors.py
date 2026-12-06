@@ -319,6 +319,19 @@ EXTRA_REGISTERED_ERRS = {
     # PGDATA 同卷时拒绝执行，由 `dfc/services/system/backup_paths.py` 抛出；契约 §3.2
     # 表只列了端点级错误，这条是实现细化码，待设计方回填。
     "common.bad_config",
+    # 模型 I/O（裁决第 88 条第 4 项）：`dfc/runtime/io_adapter.py:57-68` 的对外码矩阵
+    # 早已用这三个常量（PUBLIC_UNSUPPORTED/PUBLIC_VALUE_INVALID/PUBLIC_BUDGET），
+    # 契约 §4.2.1 的码表尚未回填，按「实现细化码先登记、等设计回填」的既有做法记在这里。
+    "model.io_unsupported",
+    "model.io_value_invalid",
+    "model.io_budget_exceeded",
+    # 设计 §8.2.6（61 项定稿）：目录查询语法、注册表条目积压、产物回收未完成三条专用拒绝。
+    # 本批已登记进 `ERR_SPEC`，但仓库内暂无抛点（没有 catalog/registry 服务、resource
+    # 也无产物回收概念），契约 §3.2 表也还没回填（本批不改 docs），先照既有「实现细化码
+    # 先登记、等设计回填」的做法记在这里；设计方回填 §3.2 后从本集合删除。
+    "catalog.query.invalid",
+    "registry.entry_backlog",
+    "resource.artifact_reclaim_pending",
 }
 
 #: 契约 §2.2 的 HTTP 状态码封闭集合（429 由 §9.17.2 的 common.rate_limited 引入）

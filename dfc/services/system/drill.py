@@ -36,6 +36,7 @@ psycopg 助手、口令只走 `PGPASSWORD` 的纪律），不在服务层再复�
 
 from __future__ import annotations
 
+import asyncio
 import inspect
 import json
 import os
@@ -329,6 +330,30 @@ def _evidence_name(moment: datetime) -> str:
     return f"{EVIDENCE_PREFIX}-{moment.astimezone().strftime('%Y%m%d-%H%M%S')}.json"
 
 
+def describe_interrupt(exc: BaseException) -> str:
+    """取消/中断的可读说明（`CancelledError` 单独措辞，别的按异常名）。"""
+    kind = type(exc).__name__
+    label = "被取消" if isinstance(exc, asyncio.CancelledError) else "被中断"
+    detail = str(exc).strip()
+    return f"执行{label}（{kind}）：{detail}" if detail else f"执行{label}（{kind}）"
+
+
+def _write_evidence(
+    report: dict[str, Any],
+    *,
+    evidence_dir: str | Path | None,
+    moment: datetime,
+) -> Path:
+    """把报告落成证据 JSON；路径先写进报告，文件里也要能看出它落在哪。"""
+    target_dir = (
+        Path(evidence_dir).expanduser() if evidence_dir is not None else default_evidence_dir()
+    )
+    path = target_dir / _evidence_name(moment)
+    report["evidence_path"] = str(path)
+    _write_json_atomic(path, report)
+    return path
+
+
 async def execute(
     plan: DrillPlan,
     runner: DrillRunner,
@@ -346,6 +371,8 @@ async def execute(
     - 已授权：逐步调用 runner；任一步失败即中止后续（cleanup 仍执行），
       结束时写证据 JSON `drill-<yyyymmdd-HHMMSS>.json`（授权执行就留证；确实不想落盘
       的嵌入调用方传 `write_evidence=False`）。
+    - 等待中被取消或抛 `BaseException`（Ctrl-C 等）：仍补跑一次 cleanup、写下终态报告
+      （`interrupted=true`）后**原样上抛**，`CancelledError` 不被吞（SYS04）。
     """
     moment = now or timeutil.utcnow()
     local_at, utc_at = _now_pair(moment)
@@ -370,6 +397,7 @@ async def execute(
         "duration_s": None,
         "steps": _planned_rows(plan),
         "aborted_at": None,
+        "interrupted": False,
         "evidence_path": None,
         "protects": PROTECTS,
         "plan": plan.to_dict(),
@@ -389,49 +417,133 @@ async def execute(
     rows: list[dict[str, Any]] = []
     aborted_at: str | None = None
 
-    for item in plan.steps:
-        # 中止后只允许 cleanup 继续跑：留下隔离库比少一步更糟
-        if aborted_at is not None and item.name != CLEANUP_STEP:
-            rows.append(
-                {
-                    "step": item.name,
-                    "title": item.title,
-                    "status": "skipped",
-                    "duration_s": None,
-                    "evidence": None,
-                    "error": f"已在 {aborted_at} 中止",
-                }
-            )
-            continue
-        row: dict[str, Any] = {
-            "step": item.name,
-            "title": item.title,
-            "status": "ok",
-            "duration_s": None,
-            "evidence": None,
-            "error": None,
-        }
-        step_clock = clock()
-        try:
-            evidence = await runner.run_step(item, plan)
-        except Exception as exc:  # noqa: BLE001 - 每一步的失败都要留证据，不能冒泡掉
-            row["status"] = "failed"
-            row["error"] = describe_error(exc)
-            if item.name != CLEANUP_STEP:
-                aborted_at = item.name
-        else:
-            data = dict(evidence or {})
-            if data.get("ok") is False:
-                row["status"] = "failed"
-                row["error"] = str(
-                    data.get("error") or data.get("detail") or "步骤自报失败（ok=false）"
+    current: DrillStep | None = None
+    try:
+        for item in plan.steps:
+            # 中止后只允许 cleanup 继续跑：留下隔离库比少一步更糟
+            if aborted_at is not None and item.name != CLEANUP_STEP:
+                rows.append(
+                    {
+                        "step": item.name,
+                        "title": item.title,
+                        "status": "skipped",
+                        "duration_s": None,
+                        "evidence": None,
+                        "error": f"已在 {aborted_at} 中止",
+                    }
                 )
+                continue
+            current = item
+            row: dict[str, Any] = {
+                "step": item.name,
+                "title": item.title,
+                "status": "ok",
+                "duration_s": None,
+                "evidence": None,
+                "error": None,
+            }
+            step_clock = clock()
+            try:
+                evidence = await runner.run_step(item, plan)
+            except Exception as exc:  # noqa: BLE001 - 每一步的失败都要留证据，不能冒泡掉
+                row["status"] = "failed"
+                row["error"] = describe_error(exc)
                 if item.name != CLEANUP_STEP:
                     aborted_at = item.name
-            row["evidence"] = data
-        row["duration_s"] = round(clock() - step_clock, 3)
-        rows.append(row)
+            else:
+                data = dict(evidence or {})
+                if data.get("ok") is False:
+                    row["status"] = "failed"
+                    row["error"] = str(
+                        data.get("error") or data.get("detail") or "步骤自报失败（ok=false）"
+                    )
+                    if item.name != CLEANUP_STEP:
+                        aborted_at = item.name
+                row["evidence"] = data
+            row["duration_s"] = round(clock() - step_clock, 3)
+            rows.append(row)
+            current = None
 
+    except BaseException as exc:  # noqa: BLE001 - 取消/中断也必须补 cleanup 并落终态
+        # cleanup 原本只是循环里的最后一步：取消/中断时循环走不到它，这里显式补跑，
+        # 否则隔离库会残留。CancelledError 不吞：补完 cleanup 后原样上抛（SYS04）。
+        note = describe_interrupt(exc)
+        if aborted_at is None:
+            aborted_at = current.name if current is not None else "interrupt"
+        if current is not None and not any(row["step"] == current.name for row in rows):
+            rows.append(
+                {
+                    "step": current.name,
+                    "title": current.title,
+                    "status": "failed",
+                    "duration_s": None,
+                    "evidence": None,
+                    "error": note,
+                }
+            )
+        if not any(row["step"] == CLEANUP_STEP for row in rows):
+            cleanup_step = next(
+                (item for item in plan.steps if item.name == CLEANUP_STEP), None
+            )
+            if cleanup_step is not None:
+                cleanup_row: dict[str, Any] = {
+                    "step": cleanup_step.name,
+                    "title": cleanup_step.title,
+                    "status": "ok",
+                    "duration_s": None,
+                    "evidence": None,
+                    "error": None,
+                }
+                cleanup_clock = clock()
+                try:
+                    cleanup_evidence = await runner.run_step(cleanup_step, plan)
+                except Exception as cleanup_exc:  # noqa: BLE001 - 清理失败留证据，但不盖掉原始异常
+                    cleanup_row["status"] = "failed"
+                    cleanup_row["error"] = describe_error(cleanup_exc)
+                except BaseException as cleanup_exc:  # 清理自己也被取消：记下，仍上抛原始取消
+                    cleanup_row["status"] = "failed"
+                    cleanup_row["error"] = describe_interrupt(cleanup_exc)
+                else:
+                    cleanup_data = dict(cleanup_evidence or {})
+                    if cleanup_data.get("ok") is False:
+                        cleanup_row["status"] = "failed"
+                        cleanup_row["error"] = str(
+                            cleanup_data.get("error")
+                            or cleanup_data.get("detail")
+                            or "步骤自报失败（ok=false）"
+                        )
+                    cleanup_row["evidence"] = cleanup_data
+                cleanup_row["duration_s"] = round(clock() - cleanup_clock, 3)
+                rows.append(cleanup_row)
+        report["steps"] = rows
+        report["aborted_at"] = aborted_at
+        report["duration_s"] = round(clock() - clock_start, 3)
+        report["finished_at"] = _now_pair(timeutil.utcnow())[0]
+        report["ok"] = False
+        report["interrupted"] = True
+        cleanup_error = next(
+            (
+                row.get("error")
+                for row in rows
+                if row["step"] == CLEANUP_STEP and row["status"] == "failed"
+            ),
+            None,
+        )
+        report["conclusion"] = (
+            f"演练中断（{note}）：在 {aborted_at} 处中止，已尝试清理隔离库 {plan.drill_db}"
+        )
+        if cleanup_error:
+            report["conclusion"] += (
+                f"；清理未完成：{cleanup_error}。隔离库 {plan.drill_db} 可能残留，"
+                "需人工 DROP DATABASE"
+            )
+        if write_evidence:
+            try:
+                _write_evidence(report, evidence_dir=evidence_dir, moment=moment)
+            except OSError as write_exc:  # 中断路径上写证据失败不能盖掉原始异常
+                report["evidence_path"] = None
+                report["evidence_error"] = describe_error(write_exc)
+        raise
     report["steps"] = rows
     report["aborted_at"] = aborted_at
     report["duration_s"] = round(clock() - clock_start, 3)
@@ -459,11 +571,7 @@ async def execute(
         )
 
     if write_evidence:
-        target_dir = Path(evidence_dir).expanduser() if evidence_dir is not None else default_evidence_dir()
-        path = target_dir / _evidence_name(moment)
-        # 先把自己的路径写进报告再落盘：证据文件里也要能看出它落在哪
-        report["evidence_path"] = str(path)
-        _write_json_atomic(path, report)
+        _write_evidence(report, evidence_dir=evidence_dir, moment=moment)
     return report
 
 

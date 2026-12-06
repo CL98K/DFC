@@ -621,13 +621,30 @@ def test_supervisor_read_failure_does_not_block_supervision() -> None:
     assert errors and errors[0]["error_type"] == "RuntimeError"
 
 
-def test_supervisor_is_lazy_without_reader_or_dsn() -> None:
-    writer = RecordingWriter()
-    supervisor = monitor.Supervisor(
-        node_id="node-abc", roles=(), platform_writer=RecordingWriter()
-    )
-    assert supervisor.tick() == [] or writer.calls == []
-    assert writer.calls == []
+def test_supervisor_is_lazy_without_reader_or_dsn(monkeypatch: pytest.MonkeyPatch) -> None:
+    """没有组件 reader、也没有平台 DSN：tick() 不落库、不碰库、不返回事件。
+
+    早前这条写成 ``assert supervisor.tick() == [] or writer.calls == []``，而
+    ``writer`` 建了却没接进 Supervisor —— ``or`` 两侧都是空调用，恒真。这里改为
+    把「真落库入口」换成会失败的探针：任何一条路径绕过惰性闸门去写库，
+    本用例都会红，而不是继续绿。
+    """
+    forbidden: list[dict[str, object]] = []
+
+    def spy_write(*_args: object, **kwargs: object) -> dict:
+        forbidden.append(dict(kwargs))
+        raise AssertionError("monitor 在既无平台写者又无 DSN 时仍试图写库")
+
+    monkeypatch.setattr(monitor, "write_platform_health", spy_write)
+    supervisor = monitor.Supervisor(node_id="node-abc", roles=(), clock=FakeClock())
+
+    # 语义前提：本用例测的就是「没注入写者」，写者闸门应当走 DSN/惰性分支。
+    assert supervisor._platform_writer is None
+    assert supervisor._platform_dsn is None
+    assert supervisor.tick() == []
+    assert forbidden == [], forbidden
+    # 写失败会被 _platform_write 吞掉并只 +1 计数：这个断言把「被吞掉的连库尝试」也抓出来。
+    assert supervisor._platform_errors == 0
 
 
 def test_supervisor_passes_scanner_id_and_node_filter() -> None:

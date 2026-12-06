@@ -57,6 +57,13 @@ WINDOW_MEMO = 2_000_000
 #: 行内嵌套深度上限（行值按 schema 是标量或有限结构的容器）。
 MAX_DEPTH = 64
 
+#: 单批行数上限：读取侧自己的边界，不靠生产者的批次约定（审计 §2 R08）。
+#:
+#: 生产者按 `codec.BATCH_ROWS`（1000 行）切批，这里留 4 倍余量以免因批次策略微调
+#: 误拒；关键是**在把整批搬成 list 之前**就判上限，否则恶意载荷可以先用一个巨大的
+#: APPENDS 把内存撑起来，再被节点数检查判超限——那就是「先分配后计量」。
+MAX_BATCH_ROWS = 4000
+
 #: 从路径/文件对象读取时的缓冲区大小。
 READ_CHUNK = 1024 * 1024
 
@@ -343,6 +350,23 @@ class _StreamingUnpickler(pickle._Unpickler):
             raise RestrictedPickleError("资源快照的 APPEND 没有容器")
 
     def load_appends(self) -> None:
+        # 先量后配：`pop_mark()` 会把整批行搬进一个新 list，那是与批次同阶的第二份
+        # 内存。批次多大之前只由生产者约定，读取侧没有上限（审计 §2 R08）。这里在
+        # 建这份 list **之前**先按栈深判上限；只对「根列表下的整批行」生效——栈底是
+        # 根列表、且待回收的项全是行字典时才是行批次，行值里的嵌套列表不算。
+        # `pickle` 在 MARK..APPENDS 期间把当前栈压在 `metastack` 里、栈上只留待回收
+        # 项，所以「这批是不是根列表的整批行」= `metastack` 只有一层（行批次本身），
+        # 且栈上待回收的项全是行字典。行值里的嵌套列表会有更深的 `metastack`，不算。
+        pending = self.stack
+        if (
+            len(self.metastack) == 1
+            and len(pending) > MAX_BATCH_ROWS
+            and all(type(item) is dict for item in pending[: MAX_BATCH_ROWS + 1])
+        ):
+            raise ResourceWorksetError(
+                f"单个批次的行数超过 {MAX_BATCH_ROWS}：读取侧只接受与生产者批次同阶的批，"
+                "不把整份资源当成一批"
+            )
         items = self.pop_mark()
         if len(self.stack) == 1:
             self._absorb(items)

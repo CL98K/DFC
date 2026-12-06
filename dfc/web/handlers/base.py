@@ -16,7 +16,13 @@ import tornado.web
 
 from dfc.common import jsonx
 from dfc.common import logging as logconf
-from dfc.common.errors import ERR_SPEC, INTERNAL_ERR, INTERNAL_MESSAGE, ApiError
+from dfc.common.errors import (
+    ERR_SPEC,
+    INTERNAL_ERR,
+    INTERNAL_MESSAGE,
+    INTERNAL_ONLY_CODES,
+    ApiError,
+)
 from dfc.common.ids import new_trace_id
 from dfc.services.auth import perm
 from dfc.services.auth import session as sessions
@@ -324,17 +330,37 @@ class ApiHandler(tornado.web.RequestHandler):
             err: str | None = exc.err
             message = exc.message
             data = exc.data
+            if exc.err in INTERNAL_ONLY_CODES:
+                # 契约 §3.2.1：内部七条不得成为公开顶层 `err`。命中即降级成通用 500——
+                # 状态码不再暴露「403/409/503 中的哪一个」，`data` 一并清空；原码与
+                # 调用方给的 detail 只进服务端日志（`log_exception` 已记过一行摘要，
+                # 这里补 detail 供排障，二者都不出现在响应体里）。
+                log.error(
+                    "内部错误码不外泄 %s %s trace_id=%s code=%s detail=%s",
+                    self.request.method,
+                    self.request.path,
+                    self.trace_id,
+                    exc.err,
+                    exc.message,
+                )
+                status = 500
+                err = INTERNAL_ERR
+                message = INTERNAL_MESSAGE
+                data = None
         else:
             status = status_code if status_code in _HTTP_FALLBACK_MESSAGES else 500
             err = INTERNAL_ERR if status >= 500 else _FRAMEWORK_ERRS.get(status)
             message = _HTTP_FALLBACK_MESSAGES.get(status, INTERNAL_MESSAGE)
             data = None
             if exc is not None:
+                # 日志必须带 `code=`：响应体只有安全信封（`err` 可能为 None 的 4xx），
+                # 排障时靠这一行把「哪条码」与堆栈对上；`detail` 只进日志不进响应。
                 log.exception(
-                    "未处理异常 %s %s trace_id=%s",
+                    "未处理异常 %s %s trace_id=%s code=%s",
                     self.request.method,
                     self.request.path,
                     self.trace_id,
+                    err or "common.internal_error",
                     exc_info=(type(exc), exc, exc.__traceback__),
                 )
 

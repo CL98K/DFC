@@ -350,8 +350,8 @@ def test_step_runner_end_to_end(api_db: str) -> None:
             (execution_id,),
         ).fetchall()
         effects = conn.execute(
-            "SELECT chunk_id, idempotency_key, state, payload_sha256 FROM dfc_sink_effect"
-            " WHERE execution_id = %s",
+            "SELECT chunk_id, idempotency_key, state, payload_sha256, target_receipt"
+            " FROM dfc_sink_effect WHERE execution_id = %s",
             (execution_id,),
         ).fetchall()
         logs = conn.execute(
@@ -372,6 +372,13 @@ def test_step_runner_end_to_end(api_db: str) -> None:
     assert len(effects) == result.blocks_out, "每写一块必须留一条副作用收据（§5）"
     assert {row[2] for row in effects} == {"SUCCEEDED"}  # CHECK 约束要求大写（0009_runtime_ledger.sql）
     assert {row[0] for row in effects} == {row[0] for row in data_digests}
+    # R18：收据必须指认写回目标 —— 只有行数/字节/耗时的事后无法证明这行效果发往何处
+    for row in effects:
+        target = (row[4] or {}).get("target") or {}
+        assert target.get("ds_type") == "postgresql"
+        assert target.get("table") == DST_TABLE
+        assert target.get("mode"), "收据要带写回模式"
+        assert "secret" not in (target.get("ds") or {}), "目标标识里不许出现凭据"
     assert any(row[0] in ("info", "warn", "error") for row in logs), "执行面必须留结构化日志"
 
     assert _count(api_db, DST_TABLE) == ROW_COUNT
