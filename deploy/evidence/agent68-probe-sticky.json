@@ -1,0 +1,2131 @@
+{
+  "phase": "probe-sticky",
+  "rounds": [
+    {
+      "tag": "R6-sticky-stop-probe",
+      "exit": 0,
+      "before": {
+        "state_dir_listing": [
+          "dfc-report.state.json",
+          "dfc-worker.state.json"
+        ],
+        "dfc-worker": {
+          "log_size": 21960,
+          "state_sha256": "75f53f50b8929b5e7b320202adc5b95bff87acbd512b401e897de178a29b30ff",
+          "state_size": 345,
+          "acked_offset": 960,
+          "accepted_through": 9,
+          "next_sequence": 10,
+          "gaps": [],
+          "stopped": null
+        },
+        "dfc-report": {
+          "log_size": 742,
+          "state_sha256": "e051bf60e213880011f32a252588d2bd5ee2d2b874b6dad5725e555e148ade76",
+          "state_size": 344,
+          "acked_offset": 742,
+          "accepted_through": 7,
+          "next_sequence": 8,
+          "gaps": [],
+          "stopped": null
+        }
+      },
+      "after": {
+        "state_dir_listing": [
+          "dfc-report.state.json",
+          "dfc-worker.state.json"
+        ],
+        "dfc-worker": {
+          "log_size": 21960,
+          "state_sha256": "524395d77d6db6da674998a46aebe180592bf87c0b80415a5a9d70149c019db0",
+          "state_size": 533,
+          "acked_offset": 21960,
+          "accepted_through": 209,
+          "next_sequence": 210,
+          "gaps": [],
+          "stopped": {
+            "at": "2026-12-06T03:10:07.794Z",
+            "code": "reporter.state_disk_full",
+            "message": "状态文件所在磁盘已满，本源已停止上送且未推进水位；释放空间后重启采集"
+          }
+        },
+        "dfc-report": {
+          "log_size": 742,
+          "state_sha256": "af84ee0147886700aba90086cdd09a985006bd380859d6fb4451f94e0153785e",
+          "state_size": 344,
+          "acked_offset": 742,
+          "accepted_through": 7,
+          "next_sequence": 8,
+          "gaps": [],
+          "stopped": null
+        }
+      }
+    },
+    {
+      "tag": "R7-probe-next-round",
+      "exit": 0,
+      "before": {
+        "state_dir_listing": [
+          "dfc-report.state.json",
+          "dfc-worker.state.json"
+        ],
+        "dfc-worker": {
+          "log_size": 21960,
+          "state_sha256": "524395d77d6db6da674998a46aebe180592bf87c0b80415a5a9d70149c019db0",
+          "state_size": 533,
+          "acked_offset": 21960,
+          "accepted_through": 209,
+          "next_sequence": 210,
+          "gaps": [],
+          "stopped": {
+            "at": "2026-12-06T03:10:07.794Z",
+            "code": "reporter.state_disk_full",
+            "message": "状态文件所在磁盘已满，本源已停止上送且未推进水位；释放空间后重启采集"
+          }
+        },
+        "dfc-report": {
+          "log_size": 742,
+          "state_sha256": "af84ee0147886700aba90086cdd09a985006bd380859d6fb4451f94e0153785e",
+          "state_size": 344,
+          "acked_offset": 742,
+          "accepted_through": 7,
+          "next_sequence": 8,
+          "gaps": [],
+          "stopped": null
+        }
+      },
+      "after": {
+        "state_dir_listing": [
+          "dfc-report.state.json",
+          "dfc-worker.state.json"
+        ],
+        "dfc-worker": {
+          "log_size": 21960,
+          "state_sha256": "524395d77d6db6da674998a46aebe180592bf87c0b80415a5a9d70149c019db0",
+          "state_size": 533,
+          "acked_offset": 21960,
+          "accepted_through": 209,
+          "next_sequence": 210,
+          "gaps": [],
+          "stopped": {
+            "at": "2026-12-06T03:10:07.794Z",
+            "code": "reporter.state_disk_full",
+            "message": "状态文件所在磁盘已满，本源已停止上送且未推进水位；释放空间后重启采集"
+          }
+        },
+        "dfc-report": {
+          "log_size": 742,
+          "state_sha256": "873374d777363d917e48cbea84bdfa0ead0d128e640a890ed5e296d00064c4af",
+          "state_size": 344,
+          "acked_offset": 742,
+          "accepted_through": 7,
+          "next_sequence": 8,
+          "gaps": [],
+          "stopped": null
+        }
+      }
+    }
+  ],
+  "sends": [
+    {
+      "round": "R6-sticky-stop-probe",
+      "source_id": "node:node_c40a6b19785f:dfc-worker",
+      "generation": 1,
+      "entries": 1,
+      "gaps": 0,
+      "first_seq": 10,
+      "last_seq": 10,
+      "bytes": 223
+    },
+    {
+      "round": "R6-sticky-stop-probe",
+      "source_id": "node:node_c40a6b19785f:dfc-worker",
+      "generation": 1,
+      "entries": 1,
+      "gaps": 0,
+      "first_seq": 11,
+      "last_seq": 11,
+      "bytes": 223
+    },
+    {
+      "round": "R6-sticky-stop-probe",
+      "source_id": "node:node_c40a6b19785f:dfc-worker",
+      "generation": 1,
+      "entries": 1,
+      "gaps": 0,
+      "first_seq": 12,
+      "last_seq": 12,
+      "bytes": 223
+    },
+    {
+      "round": "R6-sticky-stop-probe",
+      "source_id": "node:node_c40a6b19785f:dfc-worker",
+      "generation": 1,
+      "entries": 1,
+      "gaps": 0,
+      "first_seq": 13,
+      "last_seq": 13,
+      "bytes": 223
+    },
+    {
+      "round": "R6-sticky-stop-probe",
+      "source_id": "node:node_c40a6b19785f:dfc-worker",
+      "generation": 1,
+      "entries": 1,
+      "gaps": 0,
+      "first_seq": 14,
+      "last_seq": 14,
+      "bytes": 223
+    },
+    {
+      "round": "R6-sticky-stop-probe",
+      "source_id": "node:node_c40a6b19785f:dfc-worker",
+      "generation": 1,
+      "entries": 1,
+      "gaps": 0,
+      "first_seq": 15,
+      "last_seq": 15,
+      "bytes": 223
+    },
+    {
+      "round": "R6-sticky-stop-probe",
+      "source_id": "node:node_c40a6b19785f:dfc-worker",
+      "generation": 1,
+      "entries": 1,
+      "gaps": 0,
+      "first_seq": 16,
+      "last_seq": 16,
+      "bytes": 223
+    },
+    {
+      "round": "R6-sticky-stop-probe",
+      "source_id": "node:node_c40a6b19785f:dfc-worker",
+      "generation": 1,
+      "entries": 1,
+      "gaps": 0,
+      "first_seq": 17,
+      "last_seq": 17,
+      "bytes": 223
+    },
+    {
+      "round": "R6-sticky-stop-probe",
+      "source_id": "node:node_c40a6b19785f:dfc-worker",
+      "generation": 1,
+      "entries": 1,
+      "gaps": 0,
+      "first_seq": 18,
+      "last_seq": 18,
+      "bytes": 223
+    },
+    {
+      "round": "R6-sticky-stop-probe",
+      "source_id": "node:node_c40a6b19785f:dfc-worker",
+      "generation": 1,
+      "entries": 1,
+      "gaps": 0,
+      "first_seq": 19,
+      "last_seq": 19,
+      "bytes": 223
+    },
+    {
+      "round": "R6-sticky-stop-probe",
+      "source_id": "node:node_c40a6b19785f:dfc-worker",
+      "generation": 1,
+      "entries": 1,
+      "gaps": 0,
+      "first_seq": 20,
+      "last_seq": 20,
+      "bytes": 223
+    },
+    {
+      "round": "R6-sticky-stop-probe",
+      "source_id": "node:node_c40a6b19785f:dfc-worker",
+      "generation": 1,
+      "entries": 1,
+      "gaps": 0,
+      "first_seq": 21,
+      "last_seq": 21,
+      "bytes": 223
+    },
+    {
+      "round": "R6-sticky-stop-probe",
+      "source_id": "node:node_c40a6b19785f:dfc-worker",
+      "generation": 1,
+      "entries": 1,
+      "gaps": 0,
+      "first_seq": 22,
+      "last_seq": 22,
+      "bytes": 223
+    },
+    {
+      "round": "R6-sticky-stop-probe",
+      "source_id": "node:node_c40a6b19785f:dfc-worker",
+      "generation": 1,
+      "entries": 1,
+      "gaps": 0,
+      "first_seq": 23,
+      "last_seq": 23,
+      "bytes": 223
+    },
+    {
+      "round": "R6-sticky-stop-probe",
+      "source_id": "node:node_c40a6b19785f:dfc-worker",
+      "generation": 1,
+      "entries": 1,
+      "gaps": 0,
+      "first_seq": 24,
+      "last_seq": 24,
+      "bytes": 223
+    },
+    {
+      "round": "R6-sticky-stop-probe",
+      "source_id": "node:node_c40a6b19785f:dfc-worker",
+      "generation": 1,
+      "entries": 1,
+      "gaps": 0,
+      "first_seq": 25,
+      "last_seq": 25,
+      "bytes": 223
+    },
+    {
+      "round": "R6-sticky-stop-probe",
+      "source_id": "node:node_c40a6b19785f:dfc-worker",
+      "generation": 1,
+      "entries": 1,
+      "gaps": 0,
+      "first_seq": 26,
+      "last_seq": 26,
+      "bytes": 223
+    },
+    {
+      "round": "R6-sticky-stop-probe",
+      "source_id": "node:node_c40a6b19785f:dfc-worker",
+      "generation": 1,
+      "entries": 1,
+      "gaps": 0,
+      "first_seq": 27,
+      "last_seq": 27,
+      "bytes": 223
+    },
+    {
+      "round": "R6-sticky-stop-probe",
+      "source_id": "node:node_c40a6b19785f:dfc-worker",
+      "generation": 1,
+      "entries": 1,
+      "gaps": 0,
+      "first_seq": 28,
+      "last_seq": 28,
+      "bytes": 223
+    },
+    {
+      "round": "R6-sticky-stop-probe",
+      "source_id": "node:node_c40a6b19785f:dfc-worker",
+      "generation": 1,
+      "entries": 1,
+      "gaps": 0,
+      "first_seq": 29,
+      "last_seq": 29,
+      "bytes": 223
+    },
+    {
+      "round": "R6-sticky-stop-probe",
+      "source_id": "node:node_c40a6b19785f:dfc-worker",
+      "generation": 1,
+      "entries": 1,
+      "gaps": 0,
+      "first_seq": 30,
+      "last_seq": 30,
+      "bytes": 223
+    },
+    {
+      "round": "R6-sticky-stop-probe",
+      "source_id": "node:node_c40a6b19785f:dfc-worker",
+      "generation": 1,
+      "entries": 1,
+      "gaps": 0,
+      "first_seq": 31,
+      "last_seq": 31,
+      "bytes": 223
+    },
+    {
+      "round": "R6-sticky-stop-probe",
+      "source_id": "node:node_c40a6b19785f:dfc-worker",
+      "generation": 1,
+      "entries": 1,
+      "gaps": 0,
+      "first_seq": 32,
+      "last_seq": 32,
+      "bytes": 223
+    },
+    {
+      "round": "R6-sticky-stop-probe",
+      "source_id": "node:node_c40a6b19785f:dfc-worker",
+      "generation": 1,
+      "entries": 1,
+      "gaps": 0,
+      "first_seq": 33,
+      "last_seq": 33,
+      "bytes": 223
+    },
+    {
+      "round": "R6-sticky-stop-probe",
+      "source_id": "node:node_c40a6b19785f:dfc-worker",
+      "generation": 1,
+      "entries": 1,
+      "gaps": 0,
+      "first_seq": 34,
+      "last_seq": 34,
+      "bytes": 223
+    },
+    {
+      "round": "R6-sticky-stop-probe",
+      "source_id": "node:node_c40a6b19785f:dfc-worker",
+      "generation": 1,
+      "entries": 1,
+      "gaps": 0,
+      "first_seq": 35,
+      "last_seq": 35,
+      "bytes": 223
+    },
+    {
+      "round": "R6-sticky-stop-probe",
+      "source_id": "node:node_c40a6b19785f:dfc-worker",
+      "generation": 1,
+      "entries": 1,
+      "gaps": 0,
+      "first_seq": 36,
+      "last_seq": 36,
+      "bytes": 223
+    },
+    {
+      "round": "R6-sticky-stop-probe",
+      "source_id": "node:node_c40a6b19785f:dfc-worker",
+      "generation": 1,
+      "entries": 1,
+      "gaps": 0,
+      "first_seq": 37,
+      "last_seq": 37,
+      "bytes": 223
+    },
+    {
+      "round": "R6-sticky-stop-probe",
+      "source_id": "node:node_c40a6b19785f:dfc-worker",
+      "generation": 1,
+      "entries": 1,
+      "gaps": 0,
+      "first_seq": 38,
+      "last_seq": 38,
+      "bytes": 223
+    },
+    {
+      "round": "R6-sticky-stop-probe",
+      "source_id": "node:node_c40a6b19785f:dfc-worker",
+      "generation": 1,
+      "entries": 1,
+      "gaps": 0,
+      "first_seq": 39,
+      "last_seq": 39,
+      "bytes": 223
+    },
+    {
+      "round": "R6-sticky-stop-probe",
+      "source_id": "node:node_c40a6b19785f:dfc-worker",
+      "generation": 1,
+      "entries": 1,
+      "gaps": 0,
+      "first_seq": 40,
+      "last_seq": 40,
+      "bytes": 223
+    },
+    {
+      "round": "R6-sticky-stop-probe",
+      "source_id": "node:node_c40a6b19785f:dfc-worker",
+      "generation": 1,
+      "entries": 1,
+      "gaps": 0,
+      "first_seq": 41,
+      "last_seq": 41,
+      "bytes": 223
+    },
+    {
+      "round": "R6-sticky-stop-probe",
+      "source_id": "node:node_c40a6b19785f:dfc-worker",
+      "generation": 1,
+      "entries": 1,
+      "gaps": 0,
+      "first_seq": 42,
+      "last_seq": 42,
+      "bytes": 223
+    },
+    {
+      "round": "R6-sticky-stop-probe",
+      "source_id": "node:node_c40a6b19785f:dfc-worker",
+      "generation": 1,
+      "entries": 1,
+      "gaps": 0,
+      "first_seq": 43,
+      "last_seq": 43,
+      "bytes": 223
+    },
+    {
+      "round": "R6-sticky-stop-probe",
+      "source_id": "node:node_c40a6b19785f:dfc-worker",
+      "generation": 1,
+      "entries": 1,
+      "gaps": 0,
+      "first_seq": 44,
+      "last_seq": 44,
+      "bytes": 223
+    },
+    {
+      "round": "R6-sticky-stop-probe",
+      "source_id": "node:node_c40a6b19785f:dfc-worker",
+      "generation": 1,
+      "entries": 1,
+      "gaps": 0,
+      "first_seq": 45,
+      "last_seq": 45,
+      "bytes": 223
+    },
+    {
+      "round": "R6-sticky-stop-probe",
+      "source_id": "node:node_c40a6b19785f:dfc-worker",
+      "generation": 1,
+      "entries": 1,
+      "gaps": 0,
+      "first_seq": 46,
+      "last_seq": 46,
+      "bytes": 223
+    },
+    {
+      "round": "R6-sticky-stop-probe",
+      "source_id": "node:node_c40a6b19785f:dfc-worker",
+      "generation": 1,
+      "entries": 1,
+      "gaps": 0,
+      "first_seq": 47,
+      "last_seq": 47,
+      "bytes": 223
+    },
+    {
+      "round": "R6-sticky-stop-probe",
+      "source_id": "node:node_c40a6b19785f:dfc-worker",
+      "generation": 1,
+      "entries": 1,
+      "gaps": 0,
+      "first_seq": 48,
+      "last_seq": 48,
+      "bytes": 223
+    },
+    {
+      "round": "R6-sticky-stop-probe",
+      "source_id": "node:node_c40a6b19785f:dfc-worker",
+      "generation": 1,
+      "entries": 1,
+      "gaps": 0,
+      "first_seq": 49,
+      "last_seq": 49,
+      "bytes": 223
+    },
+    {
+      "round": "R6-sticky-stop-probe",
+      "source_id": "node:node_c40a6b19785f:dfc-worker",
+      "generation": 1,
+      "entries": 1,
+      "gaps": 0,
+      "first_seq": 50,
+      "last_seq": 50,
+      "bytes": 223
+    },
+    {
+      "round": "R6-sticky-stop-probe",
+      "source_id": "node:node_c40a6b19785f:dfc-worker",
+      "generation": 1,
+      "entries": 1,
+      "gaps": 0,
+      "first_seq": 51,
+      "last_seq": 51,
+      "bytes": 223
+    },
+    {
+      "round": "R6-sticky-stop-probe",
+      "source_id": "node:node_c40a6b19785f:dfc-worker",
+      "generation": 1,
+      "entries": 1,
+      "gaps": 0,
+      "first_seq": 52,
+      "last_seq": 52,
+      "bytes": 223
+    },
+    {
+      "round": "R6-sticky-stop-probe",
+      "source_id": "node:node_c40a6b19785f:dfc-worker",
+      "generation": 1,
+      "entries": 1,
+      "gaps": 0,
+      "first_seq": 53,
+      "last_seq": 53,
+      "bytes": 223
+    },
+    {
+      "round": "R6-sticky-stop-probe",
+      "source_id": "node:node_c40a6b19785f:dfc-worker",
+      "generation": 1,
+      "entries": 1,
+      "gaps": 0,
+      "first_seq": 54,
+      "last_seq": 54,
+      "bytes": 223
+    },
+    {
+      "round": "R6-sticky-stop-probe",
+      "source_id": "node:node_c40a6b19785f:dfc-worker",
+      "generation": 1,
+      "entries": 1,
+      "gaps": 0,
+      "first_seq": 55,
+      "last_seq": 55,
+      "bytes": 223
+    },
+    {
+      "round": "R6-sticky-stop-probe",
+      "source_id": "node:node_c40a6b19785f:dfc-worker",
+      "generation": 1,
+      "entries": 1,
+      "gaps": 0,
+      "first_seq": 56,
+      "last_seq": 56,
+      "bytes": 223
+    },
+    {
+      "round": "R6-sticky-stop-probe",
+      "source_id": "node:node_c40a6b19785f:dfc-worker",
+      "generation": 1,
+      "entries": 1,
+      "gaps": 0,
+      "first_seq": 57,
+      "last_seq": 57,
+      "bytes": 223
+    },
+    {
+      "round": "R6-sticky-stop-probe",
+      "source_id": "node:node_c40a6b19785f:dfc-worker",
+      "generation": 1,
+      "entries": 1,
+      "gaps": 0,
+      "first_seq": 58,
+      "last_seq": 58,
+      "bytes": 223
+    },
+    {
+      "round": "R6-sticky-stop-probe",
+      "source_id": "node:node_c40a6b19785f:dfc-worker",
+      "generation": 1,
+      "entries": 1,
+      "gaps": 0,
+      "first_seq": 59,
+      "last_seq": 59,
+      "bytes": 223
+    },
+    {
+      "round": "R6-sticky-stop-probe",
+      "source_id": "node:node_c40a6b19785f:dfc-worker",
+      "generation": 1,
+      "entries": 1,
+      "gaps": 0,
+      "first_seq": 60,
+      "last_seq": 60,
+      "bytes": 223
+    },
+    {
+      "round": "R6-sticky-stop-probe",
+      "source_id": "node:node_c40a6b19785f:dfc-worker",
+      "generation": 1,
+      "entries": 1,
+      "gaps": 0,
+      "first_seq": 61,
+      "last_seq": 61,
+      "bytes": 223
+    },
+    {
+      "round": "R6-sticky-stop-probe",
+      "source_id": "node:node_c40a6b19785f:dfc-worker",
+      "generation": 1,
+      "entries": 1,
+      "gaps": 0,
+      "first_seq": 62,
+      "last_seq": 62,
+      "bytes": 223
+    },
+    {
+      "round": "R6-sticky-stop-probe",
+      "source_id": "node:node_c40a6b19785f:dfc-worker",
+      "generation": 1,
+      "entries": 1,
+      "gaps": 0,
+      "first_seq": 63,
+      "last_seq": 63,
+      "bytes": 223
+    },
+    {
+      "round": "R6-sticky-stop-probe",
+      "source_id": "node:node_c40a6b19785f:dfc-worker",
+      "generation": 1,
+      "entries": 1,
+      "gaps": 0,
+      "first_seq": 64,
+      "last_seq": 64,
+      "bytes": 223
+    },
+    {
+      "round": "R6-sticky-stop-probe",
+      "source_id": "node:node_c40a6b19785f:dfc-worker",
+      "generation": 1,
+      "entries": 1,
+      "gaps": 0,
+      "first_seq": 65,
+      "last_seq": 65,
+      "bytes": 223
+    },
+    {
+      "round": "R6-sticky-stop-probe",
+      "source_id": "node:node_c40a6b19785f:dfc-worker",
+      "generation": 1,
+      "entries": 1,
+      "gaps": 0,
+      "first_seq": 66,
+      "last_seq": 66,
+      "bytes": 223
+    },
+    {
+      "round": "R6-sticky-stop-probe",
+      "source_id": "node:node_c40a6b19785f:dfc-worker",
+      "generation": 1,
+      "entries": 1,
+      "gaps": 0,
+      "first_seq": 67,
+      "last_seq": 67,
+      "bytes": 223
+    },
+    {
+      "round": "R6-sticky-stop-probe",
+      "source_id": "node:node_c40a6b19785f:dfc-worker",
+      "generation": 1,
+      "entries": 1,
+      "gaps": 0,
+      "first_seq": 68,
+      "last_seq": 68,
+      "bytes": 223
+    },
+    {
+      "round": "R6-sticky-stop-probe",
+      "source_id": "node:node_c40a6b19785f:dfc-worker",
+      "generation": 1,
+      "entries": 1,
+      "gaps": 0,
+      "first_seq": 69,
+      "last_seq": 69,
+      "bytes": 223
+    },
+    {
+      "round": "R6-sticky-stop-probe",
+      "source_id": "node:node_c40a6b19785f:dfc-worker",
+      "generation": 1,
+      "entries": 1,
+      "gaps": 0,
+      "first_seq": 70,
+      "last_seq": 70,
+      "bytes": 223
+    },
+    {
+      "round": "R6-sticky-stop-probe",
+      "source_id": "node:node_c40a6b19785f:dfc-worker",
+      "generation": 1,
+      "entries": 1,
+      "gaps": 0,
+      "first_seq": 71,
+      "last_seq": 71,
+      "bytes": 223
+    },
+    {
+      "round": "R6-sticky-stop-probe",
+      "source_id": "node:node_c40a6b19785f:dfc-worker",
+      "generation": 1,
+      "entries": 1,
+      "gaps": 0,
+      "first_seq": 72,
+      "last_seq": 72,
+      "bytes": 223
+    },
+    {
+      "round": "R6-sticky-stop-probe",
+      "source_id": "node:node_c40a6b19785f:dfc-worker",
+      "generation": 1,
+      "entries": 1,
+      "gaps": 0,
+      "first_seq": 73,
+      "last_seq": 73,
+      "bytes": 223
+    },
+    {
+      "round": "R6-sticky-stop-probe",
+      "source_id": "node:node_c40a6b19785f:dfc-worker",
+      "generation": 1,
+      "entries": 1,
+      "gaps": 0,
+      "first_seq": 74,
+      "last_seq": 74,
+      "bytes": 223
+    },
+    {
+      "round": "R6-sticky-stop-probe",
+      "source_id": "node:node_c40a6b19785f:dfc-worker",
+      "generation": 1,
+      "entries": 1,
+      "gaps": 0,
+      "first_seq": 75,
+      "last_seq": 75,
+      "bytes": 223
+    },
+    {
+      "round": "R6-sticky-stop-probe",
+      "source_id": "node:node_c40a6b19785f:dfc-worker",
+      "generation": 1,
+      "entries": 1,
+      "gaps": 0,
+      "first_seq": 76,
+      "last_seq": 76,
+      "bytes": 223
+    },
+    {
+      "round": "R6-sticky-stop-probe",
+      "source_id": "node:node_c40a6b19785f:dfc-worker",
+      "generation": 1,
+      "entries": 1,
+      "gaps": 0,
+      "first_seq": 77,
+      "last_seq": 77,
+      "bytes": 223
+    },
+    {
+      "round": "R6-sticky-stop-probe",
+      "source_id": "node:node_c40a6b19785f:dfc-worker",
+      "generation": 1,
+      "entries": 1,
+      "gaps": 0,
+      "first_seq": 78,
+      "last_seq": 78,
+      "bytes": 223
+    },
+    {
+      "round": "R6-sticky-stop-probe",
+      "source_id": "node:node_c40a6b19785f:dfc-worker",
+      "generation": 1,
+      "entries": 1,
+      "gaps": 0,
+      "first_seq": 79,
+      "last_seq": 79,
+      "bytes": 223
+    },
+    {
+      "round": "R6-sticky-stop-probe",
+      "source_id": "node:node_c40a6b19785f:dfc-worker",
+      "generation": 1,
+      "entries": 1,
+      "gaps": 0,
+      "first_seq": 80,
+      "last_seq": 80,
+      "bytes": 223
+    },
+    {
+      "round": "R6-sticky-stop-probe",
+      "source_id": "node:node_c40a6b19785f:dfc-worker",
+      "generation": 1,
+      "entries": 1,
+      "gaps": 0,
+      "first_seq": 81,
+      "last_seq": 81,
+      "bytes": 223
+    },
+    {
+      "round": "R6-sticky-stop-probe",
+      "source_id": "node:node_c40a6b19785f:dfc-worker",
+      "generation": 1,
+      "entries": 1,
+      "gaps": 0,
+      "first_seq": 82,
+      "last_seq": 82,
+      "bytes": 223
+    },
+    {
+      "round": "R6-sticky-stop-probe",
+      "source_id": "node:node_c40a6b19785f:dfc-worker",
+      "generation": 1,
+      "entries": 1,
+      "gaps": 0,
+      "first_seq": 83,
+      "last_seq": 83,
+      "bytes": 223
+    },
+    {
+      "round": "R6-sticky-stop-probe",
+      "source_id": "node:node_c40a6b19785f:dfc-worker",
+      "generation": 1,
+      "entries": 1,
+      "gaps": 0,
+      "first_seq": 84,
+      "last_seq": 84,
+      "bytes": 223
+    },
+    {
+      "round": "R6-sticky-stop-probe",
+      "source_id": "node:node_c40a6b19785f:dfc-worker",
+      "generation": 1,
+      "entries": 1,
+      "gaps": 0,
+      "first_seq": 85,
+      "last_seq": 85,
+      "bytes": 223
+    },
+    {
+      "round": "R6-sticky-stop-probe",
+      "source_id": "node:node_c40a6b19785f:dfc-worker",
+      "generation": 1,
+      "entries": 1,
+      "gaps": 0,
+      "first_seq": 86,
+      "last_seq": 86,
+      "bytes": 223
+    },
+    {
+      "round": "R6-sticky-stop-probe",
+      "source_id": "node:node_c40a6b19785f:dfc-worker",
+      "generation": 1,
+      "entries": 1,
+      "gaps": 0,
+      "first_seq": 87,
+      "last_seq": 87,
+      "bytes": 223
+    },
+    {
+      "round": "R6-sticky-stop-probe",
+      "source_id": "node:node_c40a6b19785f:dfc-worker",
+      "generation": 1,
+      "entries": 1,
+      "gaps": 0,
+      "first_seq": 88,
+      "last_seq": 88,
+      "bytes": 223
+    },
+    {
+      "round": "R6-sticky-stop-probe",
+      "source_id": "node:node_c40a6b19785f:dfc-worker",
+      "generation": 1,
+      "entries": 1,
+      "gaps": 0,
+      "first_seq": 89,
+      "last_seq": 89,
+      "bytes": 223
+    },
+    {
+      "round": "R6-sticky-stop-probe",
+      "source_id": "node:node_c40a6b19785f:dfc-worker",
+      "generation": 1,
+      "entries": 1,
+      "gaps": 0,
+      "first_seq": 90,
+      "last_seq": 90,
+      "bytes": 223
+    },
+    {
+      "round": "R6-sticky-stop-probe",
+      "source_id": "node:node_c40a6b19785f:dfc-worker",
+      "generation": 1,
+      "entries": 1,
+      "gaps": 0,
+      "first_seq": 91,
+      "last_seq": 91,
+      "bytes": 223
+    },
+    {
+      "round": "R6-sticky-stop-probe",
+      "source_id": "node:node_c40a6b19785f:dfc-worker",
+      "generation": 1,
+      "entries": 1,
+      "gaps": 0,
+      "first_seq": 92,
+      "last_seq": 92,
+      "bytes": 223
+    },
+    {
+      "round": "R6-sticky-stop-probe",
+      "source_id": "node:node_c40a6b19785f:dfc-worker",
+      "generation": 1,
+      "entries": 1,
+      "gaps": 0,
+      "first_seq": 93,
+      "last_seq": 93,
+      "bytes": 223
+    },
+    {
+      "round": "R6-sticky-stop-probe",
+      "source_id": "node:node_c40a6b19785f:dfc-worker",
+      "generation": 1,
+      "entries": 1,
+      "gaps": 0,
+      "first_seq": 94,
+      "last_seq": 94,
+      "bytes": 223
+    },
+    {
+      "round": "R6-sticky-stop-probe",
+      "source_id": "node:node_c40a6b19785f:dfc-worker",
+      "generation": 1,
+      "entries": 1,
+      "gaps": 0,
+      "first_seq": 95,
+      "last_seq": 95,
+      "bytes": 223
+    },
+    {
+      "round": "R6-sticky-stop-probe",
+      "source_id": "node:node_c40a6b19785f:dfc-worker",
+      "generation": 1,
+      "entries": 1,
+      "gaps": 0,
+      "first_seq": 96,
+      "last_seq": 96,
+      "bytes": 223
+    },
+    {
+      "round": "R6-sticky-stop-probe",
+      "source_id": "node:node_c40a6b19785f:dfc-worker",
+      "generation": 1,
+      "entries": 1,
+      "gaps": 0,
+      "first_seq": 97,
+      "last_seq": 97,
+      "bytes": 223
+    },
+    {
+      "round": "R6-sticky-stop-probe",
+      "source_id": "node:node_c40a6b19785f:dfc-worker",
+      "generation": 1,
+      "entries": 1,
+      "gaps": 0,
+      "first_seq": 98,
+      "last_seq": 98,
+      "bytes": 223
+    },
+    {
+      "round": "R6-sticky-stop-probe",
+      "source_id": "node:node_c40a6b19785f:dfc-worker",
+      "generation": 1,
+      "entries": 1,
+      "gaps": 0,
+      "first_seq": 99,
+      "last_seq": 99,
+      "bytes": 223
+    },
+    {
+      "round": "R6-sticky-stop-probe",
+      "source_id": "node:node_c40a6b19785f:dfc-worker",
+      "generation": 1,
+      "entries": 1,
+      "gaps": 0,
+      "first_seq": 100,
+      "last_seq": 100,
+      "bytes": 224
+    },
+    {
+      "round": "R6-sticky-stop-probe",
+      "source_id": "node:node_c40a6b19785f:dfc-worker",
+      "generation": 1,
+      "entries": 1,
+      "gaps": 0,
+      "first_seq": 101,
+      "last_seq": 101,
+      "bytes": 224
+    },
+    {
+      "round": "R6-sticky-stop-probe",
+      "source_id": "node:node_c40a6b19785f:dfc-worker",
+      "generation": 1,
+      "entries": 1,
+      "gaps": 0,
+      "first_seq": 102,
+      "last_seq": 102,
+      "bytes": 224
+    },
+    {
+      "round": "R6-sticky-stop-probe",
+      "source_id": "node:node_c40a6b19785f:dfc-worker",
+      "generation": 1,
+      "entries": 1,
+      "gaps": 0,
+      "first_seq": 103,
+      "last_seq": 103,
+      "bytes": 224
+    },
+    {
+      "round": "R6-sticky-stop-probe",
+      "source_id": "node:node_c40a6b19785f:dfc-worker",
+      "generation": 1,
+      "entries": 1,
+      "gaps": 0,
+      "first_seq": 104,
+      "last_seq": 104,
+      "bytes": 224
+    },
+    {
+      "round": "R6-sticky-stop-probe",
+      "source_id": "node:node_c40a6b19785f:dfc-worker",
+      "generation": 1,
+      "entries": 1,
+      "gaps": 0,
+      "first_seq": 105,
+      "last_seq": 105,
+      "bytes": 224
+    },
+    {
+      "round": "R6-sticky-stop-probe",
+      "source_id": "node:node_c40a6b19785f:dfc-worker",
+      "generation": 1,
+      "entries": 1,
+      "gaps": 0,
+      "first_seq": 106,
+      "last_seq": 106,
+      "bytes": 224
+    },
+    {
+      "round": "R6-sticky-stop-probe",
+      "source_id": "node:node_c40a6b19785f:dfc-worker",
+      "generation": 1,
+      "entries": 1,
+      "gaps": 0,
+      "first_seq": 107,
+      "last_seq": 107,
+      "bytes": 224
+    },
+    {
+      "round": "R6-sticky-stop-probe",
+      "source_id": "node:node_c40a6b19785f:dfc-worker",
+      "generation": 1,
+      "entries": 1,
+      "gaps": 0,
+      "first_seq": 108,
+      "last_seq": 108,
+      "bytes": 224
+    },
+    {
+      "round": "R6-sticky-stop-probe",
+      "source_id": "node:node_c40a6b19785f:dfc-worker",
+      "generation": 1,
+      "entries": 1,
+      "gaps": 0,
+      "first_seq": 109,
+      "last_seq": 109,
+      "bytes": 224
+    },
+    {
+      "round": "R6-sticky-stop-probe",
+      "source_id": "node:node_c40a6b19785f:dfc-worker",
+      "generation": 1,
+      "entries": 1,
+      "gaps": 0,
+      "first_seq": 110,
+      "last_seq": 110,
+      "bytes": 224
+    },
+    {
+      "round": "R6-sticky-stop-probe",
+      "source_id": "node:node_c40a6b19785f:dfc-worker",
+      "generation": 1,
+      "entries": 1,
+      "gaps": 0,
+      "first_seq": 111,
+      "last_seq": 111,
+      "bytes": 224
+    },
+    {
+      "round": "R6-sticky-stop-probe",
+      "source_id": "node:node_c40a6b19785f:dfc-worker",
+      "generation": 1,
+      "entries": 1,
+      "gaps": 0,
+      "first_seq": 112,
+      "last_seq": 112,
+      "bytes": 224
+    },
+    {
+      "round": "R6-sticky-stop-probe",
+      "source_id": "node:node_c40a6b19785f:dfc-worker",
+      "generation": 1,
+      "entries": 1,
+      "gaps": 0,
+      "first_seq": 113,
+      "last_seq": 113,
+      "bytes": 224
+    },
+    {
+      "round": "R6-sticky-stop-probe",
+      "source_id": "node:node_c40a6b19785f:dfc-worker",
+      "generation": 1,
+      "entries": 1,
+      "gaps": 0,
+      "first_seq": 114,
+      "last_seq": 114,
+      "bytes": 224
+    },
+    {
+      "round": "R6-sticky-stop-probe",
+      "source_id": "node:node_c40a6b19785f:dfc-worker",
+      "generation": 1,
+      "entries": 1,
+      "gaps": 0,
+      "first_seq": 115,
+      "last_seq": 115,
+      "bytes": 224
+    },
+    {
+      "round": "R6-sticky-stop-probe",
+      "source_id": "node:node_c40a6b19785f:dfc-worker",
+      "generation": 1,
+      "entries": 1,
+      "gaps": 0,
+      "first_seq": 116,
+      "last_seq": 116,
+      "bytes": 224
+    },
+    {
+      "round": "R6-sticky-stop-probe",
+      "source_id": "node:node_c40a6b19785f:dfc-worker",
+      "generation": 1,
+      "entries": 1,
+      "gaps": 0,
+      "first_seq": 117,
+      "last_seq": 117,
+      "bytes": 224
+    },
+    {
+      "round": "R6-sticky-stop-probe",
+      "source_id": "node:node_c40a6b19785f:dfc-worker",
+      "generation": 1,
+      "entries": 1,
+      "gaps": 0,
+      "first_seq": 118,
+      "last_seq": 118,
+      "bytes": 224
+    },
+    {
+      "round": "R6-sticky-stop-probe",
+      "source_id": "node:node_c40a6b19785f:dfc-worker",
+      "generation": 1,
+      "entries": 1,
+      "gaps": 0,
+      "first_seq": 119,
+      "last_seq": 119,
+      "bytes": 224
+    },
+    {
+      "round": "R6-sticky-stop-probe",
+      "source_id": "node:node_c40a6b19785f:dfc-worker",
+      "generation": 1,
+      "entries": 1,
+      "gaps": 0,
+      "first_seq": 120,
+      "last_seq": 120,
+      "bytes": 224
+    },
+    {
+      "round": "R6-sticky-stop-probe",
+      "source_id": "node:node_c40a6b19785f:dfc-worker",
+      "generation": 1,
+      "entries": 1,
+      "gaps": 0,
+      "first_seq": 121,
+      "last_seq": 121,
+      "bytes": 224
+    },
+    {
+      "round": "R6-sticky-stop-probe",
+      "source_id": "node:node_c40a6b19785f:dfc-worker",
+      "generation": 1,
+      "entries": 1,
+      "gaps": 0,
+      "first_seq": 122,
+      "last_seq": 122,
+      "bytes": 224
+    },
+    {
+      "round": "R6-sticky-stop-probe",
+      "source_id": "node:node_c40a6b19785f:dfc-worker",
+      "generation": 1,
+      "entries": 1,
+      "gaps": 0,
+      "first_seq": 123,
+      "last_seq": 123,
+      "bytes": 224
+    },
+    {
+      "round": "R6-sticky-stop-probe",
+      "source_id": "node:node_c40a6b19785f:dfc-worker",
+      "generation": 1,
+      "entries": 1,
+      "gaps": 0,
+      "first_seq": 124,
+      "last_seq": 124,
+      "bytes": 224
+    },
+    {
+      "round": "R6-sticky-stop-probe",
+      "source_id": "node:node_c40a6b19785f:dfc-worker",
+      "generation": 1,
+      "entries": 1,
+      "gaps": 0,
+      "first_seq": 125,
+      "last_seq": 125,
+      "bytes": 224
+    },
+    {
+      "round": "R6-sticky-stop-probe",
+      "source_id": "node:node_c40a6b19785f:dfc-worker",
+      "generation": 1,
+      "entries": 1,
+      "gaps": 0,
+      "first_seq": 126,
+      "last_seq": 126,
+      "bytes": 224
+    },
+    {
+      "round": "R6-sticky-stop-probe",
+      "source_id": "node:node_c40a6b19785f:dfc-worker",
+      "generation": 1,
+      "entries": 1,
+      "gaps": 0,
+      "first_seq": 127,
+      "last_seq": 127,
+      "bytes": 224
+    },
+    {
+      "round": "R6-sticky-stop-probe",
+      "source_id": "node:node_c40a6b19785f:dfc-worker",
+      "generation": 1,
+      "entries": 1,
+      "gaps": 0,
+      "first_seq": 128,
+      "last_seq": 128,
+      "bytes": 224
+    },
+    {
+      "round": "R6-sticky-stop-probe",
+      "source_id": "node:node_c40a6b19785f:dfc-worker",
+      "generation": 1,
+      "entries": 1,
+      "gaps": 0,
+      "first_seq": 129,
+      "last_seq": 129,
+      "bytes": 224
+    },
+    {
+      "round": "R6-sticky-stop-probe",
+      "source_id": "node:node_c40a6b19785f:dfc-worker",
+      "generation": 1,
+      "entries": 1,
+      "gaps": 0,
+      "first_seq": 130,
+      "last_seq": 130,
+      "bytes": 224
+    },
+    {
+      "round": "R6-sticky-stop-probe",
+      "source_id": "node:node_c40a6b19785f:dfc-worker",
+      "generation": 1,
+      "entries": 1,
+      "gaps": 0,
+      "first_seq": 131,
+      "last_seq": 131,
+      "bytes": 224
+    },
+    {
+      "round": "R6-sticky-stop-probe",
+      "source_id": "node:node_c40a6b19785f:dfc-worker",
+      "generation": 1,
+      "entries": 1,
+      "gaps": 0,
+      "first_seq": 132,
+      "last_seq": 132,
+      "bytes": 224
+    },
+    {
+      "round": "R6-sticky-stop-probe",
+      "source_id": "node:node_c40a6b19785f:dfc-worker",
+      "generation": 1,
+      "entries": 1,
+      "gaps": 0,
+      "first_seq": 133,
+      "last_seq": 133,
+      "bytes": 224
+    },
+    {
+      "round": "R6-sticky-stop-probe",
+      "source_id": "node:node_c40a6b19785f:dfc-worker",
+      "generation": 1,
+      "entries": 1,
+      "gaps": 0,
+      "first_seq": 134,
+      "last_seq": 134,
+      "bytes": 224
+    },
+    {
+      "round": "R6-sticky-stop-probe",
+      "source_id": "node:node_c40a6b19785f:dfc-worker",
+      "generation": 1,
+      "entries": 1,
+      "gaps": 0,
+      "first_seq": 135,
+      "last_seq": 135,
+      "bytes": 224
+    },
+    {
+      "round": "R6-sticky-stop-probe",
+      "source_id": "node:node_c40a6b19785f:dfc-worker",
+      "generation": 1,
+      "entries": 1,
+      "gaps": 0,
+      "first_seq": 136,
+      "last_seq": 136,
+      "bytes": 224
+    },
+    {
+      "round": "R6-sticky-stop-probe",
+      "source_id": "node:node_c40a6b19785f:dfc-worker",
+      "generation": 1,
+      "entries": 1,
+      "gaps": 0,
+      "first_seq": 137,
+      "last_seq": 137,
+      "bytes": 224
+    },
+    {
+      "round": "R6-sticky-stop-probe",
+      "source_id": "node:node_c40a6b19785f:dfc-worker",
+      "generation": 1,
+      "entries": 1,
+      "gaps": 0,
+      "first_seq": 138,
+      "last_seq": 138,
+      "bytes": 224
+    },
+    {
+      "round": "R6-sticky-stop-probe",
+      "source_id": "node:node_c40a6b19785f:dfc-worker",
+      "generation": 1,
+      "entries": 1,
+      "gaps": 0,
+      "first_seq": 139,
+      "last_seq": 139,
+      "bytes": 224
+    },
+    {
+      "round": "R6-sticky-stop-probe",
+      "source_id": "node:node_c40a6b19785f:dfc-worker",
+      "generation": 1,
+      "entries": 1,
+      "gaps": 0,
+      "first_seq": 140,
+      "last_seq": 140,
+      "bytes": 224
+    },
+    {
+      "round": "R6-sticky-stop-probe",
+      "source_id": "node:node_c40a6b19785f:dfc-worker",
+      "generation": 1,
+      "entries": 1,
+      "gaps": 0,
+      "first_seq": 141,
+      "last_seq": 141,
+      "bytes": 224
+    },
+    {
+      "round": "R6-sticky-stop-probe",
+      "source_id": "node:node_c40a6b19785f:dfc-worker",
+      "generation": 1,
+      "entries": 1,
+      "gaps": 0,
+      "first_seq": 142,
+      "last_seq": 142,
+      "bytes": 224
+    },
+    {
+      "round": "R6-sticky-stop-probe",
+      "source_id": "node:node_c40a6b19785f:dfc-worker",
+      "generation": 1,
+      "entries": 1,
+      "gaps": 0,
+      "first_seq": 143,
+      "last_seq": 143,
+      "bytes": 224
+    },
+    {
+      "round": "R6-sticky-stop-probe",
+      "source_id": "node:node_c40a6b19785f:dfc-worker",
+      "generation": 1,
+      "entries": 1,
+      "gaps": 0,
+      "first_seq": 144,
+      "last_seq": 144,
+      "bytes": 224
+    },
+    {
+      "round": "R6-sticky-stop-probe",
+      "source_id": "node:node_c40a6b19785f:dfc-worker",
+      "generation": 1,
+      "entries": 1,
+      "gaps": 0,
+      "first_seq": 145,
+      "last_seq": 145,
+      "bytes": 224
+    },
+    {
+      "round": "R6-sticky-stop-probe",
+      "source_id": "node:node_c40a6b19785f:dfc-worker",
+      "generation": 1,
+      "entries": 1,
+      "gaps": 0,
+      "first_seq": 146,
+      "last_seq": 146,
+      "bytes": 224
+    },
+    {
+      "round": "R6-sticky-stop-probe",
+      "source_id": "node:node_c40a6b19785f:dfc-worker",
+      "generation": 1,
+      "entries": 1,
+      "gaps": 0,
+      "first_seq": 147,
+      "last_seq": 147,
+      "bytes": 224
+    },
+    {
+      "round": "R6-sticky-stop-probe",
+      "source_id": "node:node_c40a6b19785f:dfc-worker",
+      "generation": 1,
+      "entries": 1,
+      "gaps": 0,
+      "first_seq": 148,
+      "last_seq": 148,
+      "bytes": 224
+    },
+    {
+      "round": "R6-sticky-stop-probe",
+      "source_id": "node:node_c40a6b19785f:dfc-worker",
+      "generation": 1,
+      "entries": 1,
+      "gaps": 0,
+      "first_seq": 149,
+      "last_seq": 149,
+      "bytes": 224
+    },
+    {
+      "round": "R6-sticky-stop-probe",
+      "source_id": "node:node_c40a6b19785f:dfc-worker",
+      "generation": 1,
+      "entries": 1,
+      "gaps": 0,
+      "first_seq": 150,
+      "last_seq": 150,
+      "bytes": 224
+    },
+    {
+      "round": "R6-sticky-stop-probe",
+      "source_id": "node:node_c40a6b19785f:dfc-worker",
+      "generation": 1,
+      "entries": 1,
+      "gaps": 0,
+      "first_seq": 151,
+      "last_seq": 151,
+      "bytes": 224
+    },
+    {
+      "round": "R6-sticky-stop-probe",
+      "source_id": "node:node_c40a6b19785f:dfc-worker",
+      "generation": 1,
+      "entries": 1,
+      "gaps": 0,
+      "first_seq": 152,
+      "last_seq": 152,
+      "bytes": 224
+    },
+    {
+      "round": "R6-sticky-stop-probe",
+      "source_id": "node:node_c40a6b19785f:dfc-worker",
+      "generation": 1,
+      "entries": 1,
+      "gaps": 0,
+      "first_seq": 153,
+      "last_seq": 153,
+      "bytes": 224
+    },
+    {
+      "round": "R6-sticky-stop-probe",
+      "source_id": "node:node_c40a6b19785f:dfc-worker",
+      "generation": 1,
+      "entries": 1,
+      "gaps": 0,
+      "first_seq": 154,
+      "last_seq": 154,
+      "bytes": 224
+    },
+    {
+      "round": "R6-sticky-stop-probe",
+      "source_id": "node:node_c40a6b19785f:dfc-worker",
+      "generation": 1,
+      "entries": 1,
+      "gaps": 0,
+      "first_seq": 155,
+      "last_seq": 155,
+      "bytes": 224
+    },
+    {
+      "round": "R6-sticky-stop-probe",
+      "source_id": "node:node_c40a6b19785f:dfc-worker",
+      "generation": 1,
+      "entries": 1,
+      "gaps": 0,
+      "first_seq": 156,
+      "last_seq": 156,
+      "bytes": 224
+    },
+    {
+      "round": "R6-sticky-stop-probe",
+      "source_id": "node:node_c40a6b19785f:dfc-worker",
+      "generation": 1,
+      "entries": 1,
+      "gaps": 0,
+      "first_seq": 157,
+      "last_seq": 157,
+      "bytes": 224
+    },
+    {
+      "round": "R6-sticky-stop-probe",
+      "source_id": "node:node_c40a6b19785f:dfc-worker",
+      "generation": 1,
+      "entries": 1,
+      "gaps": 0,
+      "first_seq": 158,
+      "last_seq": 158,
+      "bytes": 224
+    },
+    {
+      "round": "R6-sticky-stop-probe",
+      "source_id": "node:node_c40a6b19785f:dfc-worker",
+      "generation": 1,
+      "entries": 1,
+      "gaps": 0,
+      "first_seq": 159,
+      "last_seq": 159,
+      "bytes": 224
+    },
+    {
+      "round": "R6-sticky-stop-probe",
+      "source_id": "node:node_c40a6b19785f:dfc-worker",
+      "generation": 1,
+      "entries": 1,
+      "gaps": 0,
+      "first_seq": 160,
+      "last_seq": 160,
+      "bytes": 224
+    },
+    {
+      "round": "R6-sticky-stop-probe",
+      "source_id": "node:node_c40a6b19785f:dfc-worker",
+      "generation": 1,
+      "entries": 1,
+      "gaps": 0,
+      "first_seq": 161,
+      "last_seq": 161,
+      "bytes": 224
+    },
+    {
+      "round": "R6-sticky-stop-probe",
+      "source_id": "node:node_c40a6b19785f:dfc-worker",
+      "generation": 1,
+      "entries": 1,
+      "gaps": 0,
+      "first_seq": 162,
+      "last_seq": 162,
+      "bytes": 224
+    },
+    {
+      "round": "R6-sticky-stop-probe",
+      "source_id": "node:node_c40a6b19785f:dfc-worker",
+      "generation": 1,
+      "entries": 1,
+      "gaps": 0,
+      "first_seq": 163,
+      "last_seq": 163,
+      "bytes": 224
+    },
+    {
+      "round": "R6-sticky-stop-probe",
+      "source_id": "node:node_c40a6b19785f:dfc-worker",
+      "generation": 1,
+      "entries": 1,
+      "gaps": 0,
+      "first_seq": 164,
+      "last_seq": 164,
+      "bytes": 224
+    },
+    {
+      "round": "R6-sticky-stop-probe",
+      "source_id": "node:node_c40a6b19785f:dfc-worker",
+      "generation": 1,
+      "entries": 1,
+      "gaps": 0,
+      "first_seq": 165,
+      "last_seq": 165,
+      "bytes": 224
+    },
+    {
+      "round": "R6-sticky-stop-probe",
+      "source_id": "node:node_c40a6b19785f:dfc-worker",
+      "generation": 1,
+      "entries": 1,
+      "gaps": 0,
+      "first_seq": 166,
+      "last_seq": 166,
+      "bytes": 224
+    },
+    {
+      "round": "R6-sticky-stop-probe",
+      "source_id": "node:node_c40a6b19785f:dfc-worker",
+      "generation": 1,
+      "entries": 1,
+      "gaps": 0,
+      "first_seq": 167,
+      "last_seq": 167,
+      "bytes": 224
+    },
+    {
+      "round": "R6-sticky-stop-probe",
+      "source_id": "node:node_c40a6b19785f:dfc-worker",
+      "generation": 1,
+      "entries": 1,
+      "gaps": 0,
+      "first_seq": 168,
+      "last_seq": 168,
+      "bytes": 224
+    },
+    {
+      "round": "R6-sticky-stop-probe",
+      "source_id": "node:node_c40a6b19785f:dfc-worker",
+      "generation": 1,
+      "entries": 1,
+      "gaps": 0,
+      "first_seq": 169,
+      "last_seq": 169,
+      "bytes": 224
+    },
+    {
+      "round": "R6-sticky-stop-probe",
+      "source_id": "node:node_c40a6b19785f:dfc-worker",
+      "generation": 1,
+      "entries": 1,
+      "gaps": 0,
+      "first_seq": 170,
+      "last_seq": 170,
+      "bytes": 224
+    },
+    {
+      "round": "R6-sticky-stop-probe",
+      "source_id": "node:node_c40a6b19785f:dfc-worker",
+      "generation": 1,
+      "entries": 1,
+      "gaps": 0,
+      "first_seq": 171,
+      "last_seq": 171,
+      "bytes": 224
+    },
+    {
+      "round": "R6-sticky-stop-probe",
+      "source_id": "node:node_c40a6b19785f:dfc-worker",
+      "generation": 1,
+      "entries": 1,
+      "gaps": 0,
+      "first_seq": 172,
+      "last_seq": 172,
+      "bytes": 224
+    },
+    {
+      "round": "R6-sticky-stop-probe",
+      "source_id": "node:node_c40a6b19785f:dfc-worker",
+      "generation": 1,
+      "entries": 1,
+      "gaps": 0,
+      "first_seq": 173,
+      "last_seq": 173,
+      "bytes": 224
+    },
+    {
+      "round": "R6-sticky-stop-probe",
+      "source_id": "node:node_c40a6b19785f:dfc-worker",
+      "generation": 1,
+      "entries": 1,
+      "gaps": 0,
+      "first_seq": 174,
+      "last_seq": 174,
+      "bytes": 224
+    },
+    {
+      "round": "R6-sticky-stop-probe",
+      "source_id": "node:node_c40a6b19785f:dfc-worker",
+      "generation": 1,
+      "entries": 1,
+      "gaps": 0,
+      "first_seq": 175,
+      "last_seq": 175,
+      "bytes": 224
+    },
+    {
+      "round": "R6-sticky-stop-probe",
+      "source_id": "node:node_c40a6b19785f:dfc-worker",
+      "generation": 1,
+      "entries": 1,
+      "gaps": 0,
+      "first_seq": 176,
+      "last_seq": 176,
+      "bytes": 224
+    },
+    {
+      "round": "R6-sticky-stop-probe",
+      "source_id": "node:node_c40a6b19785f:dfc-worker",
+      "generation": 1,
+      "entries": 1,
+      "gaps": 0,
+      "first_seq": 177,
+      "last_seq": 177,
+      "bytes": 224
+    },
+    {
+      "round": "R6-sticky-stop-probe",
+      "source_id": "node:node_c40a6b19785f:dfc-worker",
+      "generation": 1,
+      "entries": 1,
+      "gaps": 0,
+      "first_seq": 178,
+      "last_seq": 178,
+      "bytes": 224
+    },
+    {
+      "round": "R6-sticky-stop-probe",
+      "source_id": "node:node_c40a6b19785f:dfc-worker",
+      "generation": 1,
+      "entries": 1,
+      "gaps": 0,
+      "first_seq": 179,
+      "last_seq": 179,
+      "bytes": 224
+    },
+    {
+      "round": "R6-sticky-stop-probe",
+      "source_id": "node:node_c40a6b19785f:dfc-worker",
+      "generation": 1,
+      "entries": 1,
+      "gaps": 0,
+      "first_seq": 180,
+      "last_seq": 180,
+      "bytes": 224
+    },
+    {
+      "round": "R6-sticky-stop-probe",
+      "source_id": "node:node_c40a6b19785f:dfc-worker",
+      "generation": 1,
+      "entries": 1,
+      "gaps": 0,
+      "first_seq": 181,
+      "last_seq": 181,
+      "bytes": 224
+    },
+    {
+      "round": "R6-sticky-stop-probe",
+      "source_id": "node:node_c40a6b19785f:dfc-worker",
+      "generation": 1,
+      "entries": 1,
+      "gaps": 0,
+      "first_seq": 182,
+      "last_seq": 182,
+      "bytes": 224
+    },
+    {
+      "round": "R6-sticky-stop-probe",
+      "source_id": "node:node_c40a6b19785f:dfc-worker",
+      "generation": 1,
+      "entries": 1,
+      "gaps": 0,
+      "first_seq": 183,
+      "last_seq": 183,
+      "bytes": 224
+    },
+    {
+      "round": "R6-sticky-stop-probe",
+      "source_id": "node:node_c40a6b19785f:dfc-worker",
+      "generation": 1,
+      "entries": 1,
+      "gaps": 0,
+      "first_seq": 184,
+      "last_seq": 184,
+      "bytes": 224
+    },
+    {
+      "round": "R6-sticky-stop-probe",
+      "source_id": "node:node_c40a6b19785f:dfc-worker",
+      "generation": 1,
+      "entries": 1,
+      "gaps": 0,
+      "first_seq": 185,
+      "last_seq": 185,
+      "bytes": 224
+    },
+    {
+      "round": "R6-sticky-stop-probe",
+      "source_id": "node:node_c40a6b19785f:dfc-worker",
+      "generation": 1,
+      "entries": 1,
+      "gaps": 0,
+      "first_seq": 186,
+      "last_seq": 186,
+      "bytes": 224
+    },
+    {
+      "round": "R6-sticky-stop-probe",
+      "source_id": "node:node_c40a6b19785f:dfc-worker",
+      "generation": 1,
+      "entries": 1,
+      "gaps": 0,
+      "first_seq": 187,
+      "last_seq": 187,
+      "bytes": 224
+    },
+    {
+      "round": "R6-sticky-stop-probe",
+      "source_id": "node:node_c40a6b19785f:dfc-worker",
+      "generation": 1,
+      "entries": 1,
+      "gaps": 0,
+      "first_seq": 188,
+      "last_seq": 188,
+      "bytes": 224
+    },
+    {
+      "round": "R6-sticky-stop-probe",
+      "source_id": "node:node_c40a6b19785f:dfc-worker",
+      "generation": 1,
+      "entries": 1,
+      "gaps": 0,
+      "first_seq": 189,
+      "last_seq": 189,
+      "bytes": 224
+    },
+    {
+      "round": "R6-sticky-stop-probe",
+      "source_id": "node:node_c40a6b19785f:dfc-worker",
+      "generation": 1,
+      "entries": 1,
+      "gaps": 0,
+      "first_seq": 190,
+      "last_seq": 190,
+      "bytes": 224
+    },
+    {
+      "round": "R6-sticky-stop-probe",
+      "source_id": "node:node_c40a6b19785f:dfc-worker",
+      "generation": 1,
+      "entries": 1,
+      "gaps": 0,
+      "first_seq": 191,
+      "last_seq": 191,
+      "bytes": 224
+    },
+    {
+      "round": "R6-sticky-stop-probe",
+      "source_id": "node:node_c40a6b19785f:dfc-worker",
+      "generation": 1,
+      "entries": 1,
+      "gaps": 0,
+      "first_seq": 192,
+      "last_seq": 192,
+      "bytes": 224
+    },
+    {
+      "round": "R6-sticky-stop-probe",
+      "source_id": "node:node_c40a6b19785f:dfc-worker",
+      "generation": 1,
+      "entries": 1,
+      "gaps": 0,
+      "first_seq": 193,
+      "last_seq": 193,
+      "bytes": 224
+    },
+    {
+      "round": "R6-sticky-stop-probe",
+      "source_id": "node:node_c40a6b19785f:dfc-worker",
+      "generation": 1,
+      "entries": 1,
+      "gaps": 0,
+      "first_seq": 194,
+      "last_seq": 194,
+      "bytes": 224
+    },
+    {
+      "round": "R6-sticky-stop-probe",
+      "source_id": "node:node_c40a6b19785f:dfc-worker",
+      "generation": 1,
+      "entries": 1,
+      "gaps": 0,
+      "first_seq": 195,
+      "last_seq": 195,
+      "bytes": 224
+    },
+    {
+      "round": "R6-sticky-stop-probe",
+      "source_id": "node:node_c40a6b19785f:dfc-worker",
+      "generation": 1,
+      "entries": 1,
+      "gaps": 0,
+      "first_seq": 196,
+      "last_seq": 196,
+      "bytes": 224
+    },
+    {
+      "round": "R6-sticky-stop-probe",
+      "source_id": "node:node_c40a6b19785f:dfc-worker",
+      "generation": 1,
+      "entries": 1,
+      "gaps": 0,
+      "first_seq": 197,
+      "last_seq": 197,
+      "bytes": 224
+    },
+    {
+      "round": "R6-sticky-stop-probe",
+      "source_id": "node:node_c40a6b19785f:dfc-worker",
+      "generation": 1,
+      "entries": 1,
+      "gaps": 0,
+      "first_seq": 198,
+      "last_seq": 198,
+      "bytes": 224
+    },
+    {
+      "round": "R6-sticky-stop-probe",
+      "source_id": "node:node_c40a6b19785f:dfc-worker",
+      "generation": 1,
+      "entries": 1,
+      "gaps": 0,
+      "first_seq": 199,
+      "last_seq": 199,
+      "bytes": 224
+    },
+    {
+      "round": "R6-sticky-stop-probe",
+      "source_id": "node:node_c40a6b19785f:dfc-worker",
+      "generation": 1,
+      "entries": 1,
+      "gaps": 0,
+      "first_seq": 200,
+      "last_seq": 200,
+      "bytes": 224
+    },
+    {
+      "round": "R6-sticky-stop-probe",
+      "source_id": "node:node_c40a6b19785f:dfc-worker",
+      "generation": 1,
+      "entries": 1,
+      "gaps": 0,
+      "first_seq": 201,
+      "last_seq": 201,
+      "bytes": 224
+    },
+    {
+      "round": "R6-sticky-stop-probe",
+      "source_id": "node:node_c40a6b19785f:dfc-worker",
+      "generation": 1,
+      "entries": 1,
+      "gaps": 0,
+      "first_seq": 202,
+      "last_seq": 202,
+      "bytes": 224
+    },
+    {
+      "round": "R6-sticky-stop-probe",
+      "source_id": "node:node_c40a6b19785f:dfc-worker",
+      "generation": 1,
+      "entries": 1,
+      "gaps": 0,
+      "first_seq": 203,
+      "last_seq": 203,
+      "bytes": 224
+    },
+    {
+      "round": "R6-sticky-stop-probe",
+      "source_id": "node:node_c40a6b19785f:dfc-worker",
+      "generation": 1,
+      "entries": 1,
+      "gaps": 0,
+      "first_seq": 204,
+      "last_seq": 204,
+      "bytes": 224
+    },
+    {
+      "round": "R6-sticky-stop-probe",
+      "source_id": "node:node_c40a6b19785f:dfc-worker",
+      "generation": 1,
+      "entries": 1,
+      "gaps": 0,
+      "first_seq": 205,
+      "last_seq": 205,
+      "bytes": 224
+    },
+    {
+      "round": "R6-sticky-stop-probe",
+      "source_id": "node:node_c40a6b19785f:dfc-worker",
+      "generation": 1,
+      "entries": 1,
+      "gaps": 0,
+      "first_seq": 206,
+      "last_seq": 206,
+      "bytes": 224
+    },
+    {
+      "round": "R6-sticky-stop-probe",
+      "source_id": "node:node_c40a6b19785f:dfc-worker",
+      "generation": 1,
+      "entries": 1,
+      "gaps": 0,
+      "first_seq": 207,
+      "last_seq": 207,
+      "bytes": 224
+    },
+    {
+      "round": "R6-sticky-stop-probe",
+      "source_id": "node:node_c40a6b19785f:dfc-worker",
+      "generation": 1,
+      "entries": 1,
+      "gaps": 0,
+      "first_seq": 208,
+      "last_seq": 208,
+      "bytes": 224
+    },
+    {
+      "round": "R6-sticky-stop-probe",
+      "source_id": "node:node_c40a6b19785f:dfc-worker",
+      "generation": 1,
+      "entries": 1,
+      "gaps": 0,
+      "first_seq": 209,
+      "last_seq": 209,
+      "bytes": 224
+    }
+  ]
+}
