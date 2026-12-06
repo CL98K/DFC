@@ -95,7 +95,9 @@ export const useSession = defineStore('session', () => {
   })
 
   /** 有访问权的模块 ID 列表，用于侧栏与路由守卫 */
-  const allowedModules = computed(() => MODULE_IDS.filter((id) => moduleMap.value[id] === true))
+  const allowedModules = computed(() =>
+    MODULE_IDS.filter((id) => selfModules.value[id] === true || moduleMap.value[id] === true),
+  )
 
   let inflight = null
   let permInflight = null
@@ -282,6 +284,9 @@ export const useSession = defineStore('session', () => {
     if (roleKey && roleKey !== user.value?.role) {
       return modulesForRole(permRoles.value, roleKey)[id] === true
     }
+    // 普通用户读不到 /permissions 全量矩阵（403 → moduleMap 为空），此时只认 me 下发的本人模块，
+    // 否则「自己有这个模块」也会被判 false（F01）；与 canSeeServiceLog 口径一致：任一为 true 即放行
+    if (selfModules.value[id] === true) return true
     return moduleMap.value[id] === true
   }
 

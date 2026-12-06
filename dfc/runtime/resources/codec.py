@@ -20,6 +20,8 @@ import tempfile
 from dataclasses import dataclass
 from typing import Any, Iterable, Sequence
 
+from dfc.common import codec as _common_codec
+
 from dfc.runtime.resources.restricted import (
     ResourceWorksetError,
     RestrictedPickleError,
@@ -42,6 +44,31 @@ _INCREMENTAL_PICKLER = getattr(pickle, "_Pickler", None)
 
 class CodecError(RuntimeError):
     """快照字节无法解释成 `list[dict]`。"""
+
+
+def _basic_value(value: Any) -> Any:
+    """把业务值降成快照的基础值（§3.2：快照只存 pickle 基础标量）。
+
+    审计 R08：此前 `SnapshotBuilder.add()` 只把键转成字符串并排序，`Decimal` /
+    `date` / `datetime` 等原生对象直接进 pickle；而读取侧 `restricted` 只认基础
+    标量（`REDUCE`/`GLOBAL` 一律拒绝），于是「刷新 → 定版 → 读取」在基础值以外
+    的列上必然失败。这里统一按 `dfc.common.codec.encode_value` 的既有约定编码
+    （十进制文本、`dfc-temporal-v1` 文本、UUID 文本、二进制 `$binary` 包装）。
+    """
+
+    if isinstance(value, (bytes, bytearray, memoryview)):
+        # 二进制列保持 `bytes`；`$binary` 包装只用于嵌在 dict/list 里的场景。
+        return bytes(value)
+    if isinstance(value, dict):
+        return {
+            str(key): _basic_value(item) for key, item in sorted(value.items(), key=lambda kv: str(kv[0]))
+        }
+    if isinstance(value, (list, tuple)):
+        return [_basic_value(item) for item in value]
+    try:
+        return _common_codec.encode_value(value)
+    except _common_codec.CodecError as exc:
+        raise CodecError(f"行值不能编码进快照：{exc}") from None
 
 
 @dataclass(frozen=True)
@@ -152,11 +179,11 @@ class SnapshotBuilder:
             # 列顺序记源表头顺序（第一条出现的顺序），排序只用于编码确定性，
             # 不能拿来当契约列顺序（`dfc_resource_version.columns` 要按源列序冻结）。
             self._note_columns(row)
+            normalised = {str(key): _basic_value(row[key]) for key in sorted(row)}
             if self._pickler is None:
-                self._fallback.append(row)
+                self._fallback.append(normalised)
                 self._rows += 1
                 continue
-            normalised = {str(key): row[key] for key in sorted(row)}
             self._pending.append(normalised)
             self._rows += 1
             if len(self._pending) >= self._batch_rows:
@@ -188,13 +215,8 @@ class SnapshotBuilder:
         if self._closed:
             raise CodecError("快照已经中止")
         if self._pickler is None:
-            payload = pickle.dumps(
-                [
-                    {str(key): row[key] for key in sorted(row)}
-                    for row in self._fallback
-                ],
-                protocol=PICKLE_PROTOCOL,
-            )
+            # 回退路径同样只落 `add()` 已规范化的基础值，不回到原生对象。
+            payload = pickle.dumps(self._fallback, protocol=PICKLE_PROTOCOL)
             self._sink.write(payload)
         else:
             self._flush()

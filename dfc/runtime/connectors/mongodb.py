@@ -46,6 +46,46 @@ def _pymongo() -> Any:
 
 
 
+def _io_binding_ops() -> Any:
+    """按需导入 `dfc.runtime.step.io_binding`。
+
+    顶层导入会成环：`step.io_binding` → `step/__init__` → `resources` → 连接器注册表 →
+    本模块。运行期真正用到冻结声明时再导入，环在那一刻早已解开。
+    """
+    from importlib import import_module
+
+    return import_module("dfc.runtime.step.io_binding")
+
+
+def _frozen_binding(spec: Any) -> dict[str, Any] | None:
+    """取步骤层挂上来的冻结 I/O 声明（架构 §4.2.1）。
+
+    `ReadSpec`/`WriteSpec` 是连接器公共形状，没有绑定字段：步骤层构规格时把冻结条目
+    挂成额外属性 `io_binding`，连接器只在**有**的时候按声明适配，没有就沿用历史行为
+    （不猜映射、不把缺失当空）。形状不对由 `io_binding` 层自己报错。
+    """
+    binding = getattr(spec, "io_binding", None)
+    if binding is None:
+        return None
+    if not isinstance(binding, dict):
+        raise ConnError(
+            "bad_request",
+            f"冻结 I/O 声明必须是对象，实际 {type(binding).__name__}",
+        )
+    return binding
+
+
+def _io_binding_errors(ops: Any) -> tuple[type[BaseException], ...]:
+    """适配层抛的两类错误：`io_binding` 自己的接线错误与 `io_adapter` 的形状错误。
+
+    两者都带 `message`，且都表示「外部值与冻结声明对不上」——给客户库侧的调用方看时
+    是同一个 `bad_request`，所以统一按它们包成 `ConnError`，不让适配层的异常裸奔。
+    """
+    from dfc.runtime.io_adapter import IoAdapterError
+
+    return (ops.IoBindingError, IoAdapterError)
+
+
 class MongoConnector(BaseConnector):
     db_type = "mongodb"
     can_write = True
@@ -204,6 +244,7 @@ class MongoConnector(BaseConnector):
         if not table:
             raise ConnError("bad_request", "MongoDB 读取必须指定集合（table）")
         block_rows, block_bytes = spec.limits()
+        binding = _frozen_binding(spec)
         collection = self._db()[table]
         started = time.monotonic()
         ordinal = 0
@@ -242,6 +283,19 @@ class MongoConnector(BaseConnector):
                     break
             if not block:
                 break
+            if binding is not None:
+                ops = _io_binding_ops()
+                try:
+                    block = ops.rows_in(binding, block)
+                except _io_binding_errors(ops) as exc:
+                    raise ConnError("bad_request", f"MongoDB 读取不符合冻结 I/O 声明：{exc.message}") from exc
+                if not block:
+                    # 声明把整块都映射掉了：没有可交付的行，继续下一页而不是封空块
+                    last_key = (raw_last or documents[-1]).get("_id")
+                    if len(documents) < block_rows:
+                        break
+                    continue
+                block_size = sum(payload_bytes([row], spec.row_schema) for row in block)
             yield Chunk(
                 kind=CHUNK_KIND_DATA,
                 chunk_id=f"{spec.partition_id}-{ordinal:06d}",
@@ -283,6 +337,21 @@ class MongoConnector(BaseConnector):
         match_keys = list(spec.match_keys)
         if not match_keys:
             raise ConnError("bad_request", "NoSQL 写回必须指定主键（match_keys），否则无法 upsert")
+        binding = _frozen_binding(spec)
+        if binding is not None:
+            mapping = binding.get("mapping")
+            cardinality = mapping.get("cardinality") if isinstance(mapping, dict) else None
+            if cardinality == "many":
+                raise ConnError(
+                    "bad_request",
+                    "MongoDB 写回的边界是一行一条文档：冻结声明是 many（整包一个值），"
+                    "本连接器不支持把整包静默拆成多次 upsert，请改成 one 再写回",
+                )
+            if cardinality != "one":
+                raise ConnError(
+                    "bad_request",
+                    f"MongoDB 写回要求冻结声明的 cardinality 是 one，实际 {cardinality!r}",
+                )
         collection = self._db()[table]
         started = time.monotonic()
         written = 0
@@ -291,8 +360,30 @@ class MongoConnector(BaseConnector):
             for chunk in chunks:
                 if chunk.is_eof:
                     continue
+                rows = list(chunk.rows)
+                if binding is not None:
+                    if len(rows) != 1:
+                        raise ConnError(
+                            "bad_request",
+                            f"MongoDB 写回一条记录对应一条文档：本块有 {len(rows)} 行，"
+                            "声明是 one，不能整块拼成一条",
+                        )
+                    ops = _io_binding_ops()
+                    try:
+                        document = ops.value_out(binding, rows)
+                    except _io_binding_errors(ops) as exc:
+                        raise ConnError(
+                            "bad_request",
+                            f"MongoDB 写回不符合冻结 I/O 声明：{exc.message}",
+                        ) from exc
+                    if not isinstance(document, dict):
+                        raise ConnError(
+                            "bad_request",
+                            f"冻结声明把一行映射成了 {type(document).__name__}，写回只接受文档",
+                        )
+                    rows = [document]
                 operations = []
-                for record in chunk.rows:
+                for record in rows:
                     filter_doc = {field: record.get(field) for field in match_keys}
                     operations.append(
                         pymongo.ReplaceOne(filter_doc, record, upsert=True)

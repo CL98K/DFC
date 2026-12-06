@@ -81,6 +81,16 @@ def _leftovers(directory: Path) -> list[str]:
     )
 
 
+def _make_writable(path: Path) -> None:
+    """产物的文件是 0444、目录是 0555：篡改或删除前先放开写位（Windows 下必须）。"""
+    if path.is_dir():
+        for entry in path.iterdir():
+            _make_writable(entry)
+        os.chmod(path, 0o777)
+        return
+    os.chmod(path, 0o666)
+
+
 def _snapshot(rows: list[dict[str, Any]] | None = None) -> codec.Snapshot:
     return codec.pack(ROWS if rows is None else rows)
 
@@ -247,16 +257,17 @@ def test_disk_full_while_assembling_artifact_is_capacity(monkeypatch: pytest.Mon
     directory = _scratch("cap-enospc-copy-")
     snapshot = _snapshot()
 
-    def full(destination: Any, path: str, length: int) -> None:
+    def full(path: str, blob: bytes) -> None:
         raise OSError(errno.ENOSPC, "No space left on device")
 
-    monkeypatch.setattr(mat, "_copy_into", full)
+    # 注入点：安装阶段写 meta/manifest 的真实接缝（行区/偏移已是磁盘外排文件，只做同卷 rename）
+    monkeypatch.setattr(mat, "_write_file", full)
     with pytest.raises(ApiError) as caught:
         _materialize(directory, snapshot)
     message = _assert_capacity_failure(caught, expect="磁盘空间不足")
     assert "只读物化失败" in message
     assert _leftovers(directory) == []
-    _evidence(f"[inject] fsync/copy ENOSPC err=common.internal_error message={message} leftovers=0")
+    _evidence(f"[inject] assemble ENOSPC err=common.internal_error message={message} leftovers=0")
 
 
 def test_disk_full_on_fsync_is_capacity(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -278,10 +289,10 @@ def test_eio_while_assembling_artifact_is_write_failure(monkeypatch: pytest.Monk
     directory = _scratch("cap-eio-")
     snapshot = _snapshot()
 
-    def broken(destination: Any, path: str, length: int) -> None:
+    def broken(path: str, blob: bytes) -> None:
         raise OSError(errno.EIO, "I/O error")
 
-    monkeypatch.setattr(mat, "_copy_into", broken)
+    monkeypatch.setattr(mat, "_write_file", broken)
     with pytest.raises(ApiError) as caught:
         _materialize(directory, snapshot)
     message = caught.value.message
@@ -289,7 +300,7 @@ def test_eio_while_assembling_artifact_is_write_failure(monkeypatch: pytest.Monk
     assert "只读物化失败" in message
     assert "不可解码" not in message and "重新发布" not in message
     assert _leftovers(directory) == []
-    _evidence(f"[inject] copy EIO err=common.internal_error message={message} leftovers=0")
+    _evidence(f"[inject] assemble EIO err=common.internal_error message={message} leftovers=0")
 
 
 def test_mmap_failure_is_capacity_and_keeps_existing_artifact() -> None:
@@ -298,7 +309,10 @@ def test_mmap_failure_is_capacity_and_keeps_existing_artifact() -> None:
     snapshot = _snapshot()
     handle = _materialize(directory, snapshot, keep=True)
     path = handle.mmap_path
-    before = hashlib.sha256(Path(path).read_bytes()).hexdigest()
+    before = {
+        name: hashlib.sha256(Path(os.path.join(path, name)).read_bytes()).hexdigest()
+        for name in (mat.ROWS_FILE, mat.OFFSETS_FILE)
+    }
 
     with pytest.MonkeyPatch.context() as patched:
 
@@ -310,7 +324,11 @@ def test_mmap_failure_is_capacity_and_keeps_existing_artifact() -> None:
             mat.open_artifact(path, verify=True)
     message = _assert_capacity_failure(caught, expect="映射只读物化文件失败")
     assert "只读物化失败" in message
-    assert hashlib.sha256(Path(path).read_bytes()).hexdigest() == before, "已有产物被破坏"
+    after = {
+        name: hashlib.sha256(Path(os.path.join(path, name)).read_bytes()).hexdigest()
+        for name in (mat.ROWS_FILE, mat.OFFSETS_FILE)
+    }
+    assert after == before, "已有产物被破坏"
 
     reopened = mat.open_artifact(path, verify=True)
     try:
@@ -369,9 +387,10 @@ def test_truncated_artifact_is_artifact_bad_not_undecodable() -> None:
     handle = _materialize(directory, snapshot, keep=True)
     path = handle.mmap_path
     handle.close()
-    size = os.path.getsize(path)
-    os.chmod(path, 0o666)
-    with open(path, "r+b") as stream:
+    rows_path = os.path.join(path, mat.ROWS_FILE)
+    size = os.path.getsize(rows_path)
+    os.chmod(rows_path, 0o666)
+    with open(rows_path, "r+b") as stream:
         stream.truncate(size // 2)
     with pytest.raises(ApiError) as caught:
         mat.open_artifact(path, verify=True)

@@ -225,7 +225,9 @@ def test_corrupted_state_is_quarantined_not_trusted(budget, tmp_path):
     state_dir.mkdir(parents=True)
     (state_dir / "node_budget.json").write_text("{not json", encoding="utf-8")
     decision = budget.begin(tmp_path, "worker", source="os_boot", reason_code="os_boot", clock=Clock())
-    assert decision["decision"] == "start"
+    # 审计 D04：隔离后的空状态里 attempts/exhausted/意图全是零值，判 start 等于把预算与停用
+    # 意图一起清零；损坏状态必须先对账（与 recover_gate 的 reconcile_first 同口径）。
+    assert decision["decision"] == "corrupted"
     quarantined = list(state_dir.glob("node_budget.json.corrupt.*"))
     assert quarantined, "坏状态文件必须隔离留证，不能被静默覆盖"
 

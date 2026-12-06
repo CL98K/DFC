@@ -143,9 +143,11 @@ PLATFORMS = (
             ("dfc_worker.py", "0644"),
             ("dfc_report.py", "0644"),
             ("dfc_preflight.py", "0644"),
+            ("dfc_budget.py", "0644"),
         ),
         "extra_contains": (
             "dfc_preflight.py",
+            "dfc_budget.py",
             "start.cmd",
             "stop.cmd",
             "uninstall.cmd",

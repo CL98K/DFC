@@ -6,10 +6,12 @@
 - §8.14.4 明确全部 topic 使用与 HTTP **同一**权限矩阵与实体过滤函数，禁止另写一套。
 
 授权分两步（这里如实记录限制）：
-1. `authorize(user, ref)` 是同步的矩阵判定（`perm.can`），hub 的注册/重订阅路径只用它；
+1. `authorize(user, ref)` 是同步的矩阵判定（`perm.can`），只回答「这个模块能不能进」；
 2. `execution:<id>` 的**实体级归属**（§9.6.5 按执行冻结的 `workspace_id`）无法同步判定，
-   故在 `snapshot()` 里复用 `execution.load_execution()` 的 404 语义再判一次；不可见与
-   不存在都变成 `ws.forbidden`（不确认资源存在，防枚举）。
+   故由 `can_view_entity()` 异步复用 `execution_service.get_execution()` 的 404 语义；
+   hub 在**订阅校验与周期复核**两处都调它（审计 R02：只判矩阵会让 delta 重放绕过快照
+   里的实体校验），`snapshot()` 自身也照旧判一次；不可见与不存在都变成 `ws.forbidden`
+   （不确认资源存在，防枚举）。
    冻结 `workspace_id` 在 `dfc_execution` 落库后不随流程迁移变化，所以订阅存续期间不会
    出现「归属已变但缓存未刷新」的漂移；成员/动作撤销由 hub 的 `permission_revision`
    校验 + `revalidate()` 负责。
@@ -301,6 +303,27 @@ def authorize(user: dict[str, Any] | None, ref: ws.TopicRef) -> bool:
     return perm.can(user, group, action, "read")
 
 
+async def can_view_entity(db: Any, user: dict[str, Any] | None, ref: ws.TopicRef) -> bool:
+    """执行 topic 的实体级复核（审计 R02；与 `snapshot()` 的 404 判定同源）。
+
+    增量重放（delta）不产生快照，若不复核，账号带上 `since_seq` 就能继续收自己无权
+    看的执行事件；周期复核同理。非 execution topic 一律放行（各自的可见范围在
+    payload/谓词里），不可见与不存在都按无权处理、不确认资源存在。
+    """
+    if ref.kind != "execution":
+        return True
+    # 契约 §498：AUDITOR 仅 audit，不得因 `is_global` 类合并判断取得业务运行数据。
+    if str((user or {}).get("role") or "") == "auditor":
+        return False
+    try:
+        await execution_service.get_execution(db, user, ref.execution_id)
+    except (ApiError, HubError):
+        return False
+    except Exception:  # 查询失败 / 缺归属都不得放行，也不向上抛
+        return False
+    return True
+
+
 async def snapshot(
     db: Any,
     user: dict[str, Any] | None,
@@ -349,8 +372,11 @@ async def alert_visibility(db: Any, user: dict[str, Any] | None) -> frozenset[st
     能收平台告警与全部 workspace 告警；普通角色只收自己 active workspace 的业务告警。
     """
     role = str((user or {}).get("role") or "")
-    if workspace.is_global(role):
+    if role == "super":
+        # 只有 SUPER 全局可管；AUDITOR 不得借 `is_global` 拿到业务告警范围（§498）。
         return None
+    if not perm.can(user, alerts_service.ALERT_BUSINESS_MODULE, alerts_service.ALERT_BUSINESS_ACTION, "read"):
+        return frozenset()
     return frozenset(await workspace.member_workspace_ids(db, user) or ())
 
 

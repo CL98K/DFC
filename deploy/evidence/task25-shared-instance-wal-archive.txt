@@ -1,0 +1,246 @@
+# 第 25 条真机证据：共享实例 WAL 归档盘隔离（跨文件系统归档 + 归档目标故障注入）
+
+- 日期：2026-12-06
+- 目的：验证「WAL 归档目录与数据目录位于**不同文件系统**」可行且不影响归档连续性；验证归档目标不可写时 PG 不崩、故障恢复后归档继续；给出共享实例多租户归档卷隔离建议。
+- 环境：WSL2 Ubuntu 20.04，PG 17.12（`~/pg17`），数据目录 `~/pg17data`（`/dev/sdd` ext4，挂载 `/`），端口 55432，`wal_level=replica`；原归档目录 `~/pitr/archive`（第 23 条 PITR 用）。
+- 本次归档目标：`/mnt/d/dfc-archive25`（Windows D: 卷，经 9p/drvfs 挂载到 `/mnt/d`）。
+- 未改产品代码；未执行 git 操作；PG 全程未主动停止。
+
+## 0. 结论摘要
+
+| 项 | 结果 |
+|---|---|
+| 跨文件系统归档 | 成功。`archive_command` 指向 `/mnt/d` 后 `archived_count` 14→17，`failed_count=0`，3 个段（0E/0F/10）落地且与 `pg_wal` 源段 md5 全一致，`pg_waldump` 可解析 |
+| 归档目标故障 | 失败计数 0→1→3（重试累加），`last_failed_wal=…12`；PG 进程/uptime/查询全程正常，WAL 在数据盘继续累积；恢复后 12、13 段补归档成功，成功计数 18→20 |
+| 关键限制 | `/mnt/d` 是 **9p/drvfs**（Windows 卷），不是独立 Linux 块设备；其权限位恒为 `rwxrwxrwx`，`chmod` **不生效**，因此故障注入改用 rename，且“按 POSIX 权限做租户隔离”在该挂载上不可用 |
+
+## 1. 基线与文件系统确认
+
+```
+$ df -hT / /mnt/d
+Filesystem     Type  Size  Used Avail Use% Mounted on
+/dev/sdd       ext4 1007G   17G  940G   2% /
+D:\            9p    293G  157G  137G  54% /mnt/d
+
+$ stat -c 'path=%n dev=%d' / /home/xcl/pg17data /mnt/d /mnt/d/dfc-archive25
+path=/ dev=2096
+path=/home/xcl/pg17data dev=2096
+path=/mnt/d dev=69
+path=/mnt/d/dfc-archive25 dev=69
+```
+
+数据目录与归档目录的 `st_dev` 分别为 2096 与 69，**确属不同文件系统**（ext4 块设备 vs 9p 网络/宿主文件系统）。
+
+```
+$ psql -p 55432 -U postgres -d postgres -x -c "select * from pg_stat_archiver;"
+archived_count     | 14
+last_archived_wal  | 00000001000000000000000D
+last_archived_time | 2026-12-06 10:55:17.357248+08
+failed_count       | 0
+last_failed_wal    |
+stats_reset        | 2026-12-06 10:33:33.942995+08
+
+archive_mode    = on
+archive_command = test ! -f /home/xcl/pitr/archive/%f && cp %p /home/xcl/pitr/archive/%f
+archive_timeout = 60          # WSL 侧已是 60s；Windows 台账现状为 300
+wal_level       = replica
+data_directory  = /home/xcl/pg17data
+pg_wal 段数 = 7    ~/pitr/archive 文件数 = 15
+```
+
+## 2. 切换到跨文件系统归档目标
+
+```
+$ mkdir -p /mnt/d/dfc-archive25 && chmod 700 /mnt/d/dfc-archive25
+$ ls -ld /mnt/d/dfc-archive25
+drwxrwxrwx 1 xcl xcl 4096 Dec  6 10:56 /mnt/d/dfc-archive25      # chmod 700 被 drvfs 忽略
+
+$ psql -c "ALTER SYSTEM SET archive_command = 'test ! -f /mnt/d/dfc-archive25/%f && cp %p /mnt/d/dfc-archive25/%f';"
+ALTER SYSTEM
+$ psql -c "SELECT pg_reload_conf();"
+ t
+$ psql -Atc "show archive_command"
+test ! -f /mnt/d/dfc-archive25/%f && cp %p /mnt/d/dfc-archive25/%f
+```
+
+`postgresql.auto.conf`：
+
+```
+wal_level = 'replica'
+archive_mode = 'on'
+archive_timeout = '60s'
+archive_command = 'test ! -f /mnt/d/dfc-archive25/%f && cp %p /mnt/d/dfc-archive25/%f'
+```
+
+## 3. 制造 WAL 并确认归档连续
+
+```
+LSN before: 0/F000110
+SELECT pg_switch_wal();  → 0/F000128
+SELECT pg_switch_wal();  → 0/10000000
+SELECT pg_switch_wal();  → 0/10000000     # 已在段首，切到同一位置
+CREATE TABLE t25(id int, payload text);  INSERT 0 500
+SELECT pg_switch_wal();  → 0/100471C0
+LSN after:  0/11000000
+```
+
+轮询结果（每 2 秒）：
+
+```
+t=1: archived_count=16 failed_count=0 files_on_d=3
+t=2: archived_count=17 failed_count=0 files_on_d=3
+t=3..20: archived_count=17 failed_count=0 files_on_d=3
+```
+
+最终统计：
+
+```
+archived_count     | 17            # 相对基线 +3
+last_archived_wal  | 000000010000000000000010
+failed_count       | 0
+last_failed_wal    |
+stats_reset        | 2026-12-06 10:33:33.942995+08
+
+$ ls -l /mnt/d/dfc-archive25
+-rwxrwxrwx 1 xcl xcl 16777216 Dec  6 10:56 00000001000000000000000E
+-rwxrwxrwx 1 xcl xcl 16777216 Dec  6 10:56 00000001000000000000000F
+-rwxrwxrwx 1 xcl xcl 16777216 Dec  6 10:56 000000010000000000000010
+```
+
+说明：切换到新命令后，reload 立即把此前待归档的 0E 补上（所以“切换前目录内 1 个文件”），随后两次 switch 产生 0F、0x10；`0x11` 仍是当前段，未归档。归档文件数增长与 `archived_count` 增量一一对应（+3），**未出现重复归档或丢段**。
+
+段完整性校验（归档副本 vs `pg_wal` 源段，逐段 md5）：
+
+```
+00000001000000000000000E  archive=f5ccea9a5a55a0fa0842d3637cb9cb82  source=f5ccea9a5a55a0fa0842d3637cb9cb82  MATCH
+00000001000000000000000F  archive=88bb2f2468de7064d832c402e90d53cf  source=88bb2f2468de7064d832c402e90d53cf  MATCH
+000000010000000000000010  archive=52166b8efeb22cffcc2dfe120eb87429  source=52166b8efeb22cffcc2dfe120eb87429  MATCH
+```
+
+`pg_waldump` 直接读跨设备归档段（证明不是“文件在、内容坏”）：
+
+```
+$ pg_waldump /mnt/d/dfc-archive25/00000001000000000000000E | head -3
+rmgr: Standby     len (rec/tot): 50/50, tx: 0, lsn: 0/0E000028, prev 0/0D000430, desc: RUNNING_XACTS nextXid 895 ...
+rmgr: Heap        len (rec/tot): 54/54, tx: 895, lsn: 0/0E000060, prev 0/0E000028, desc: LOCK xmax: 895 ...
+rmgr: Sequence    len (rec/tot): 99/99, tx: 895, lsn: 0/0E000098, prev 0/0E000060, desc: LOG rel 1663/16384/18353 ...
+records: 18
+
+$ pg_waldump /mnt/d/dfc-archive25/000000010000000000000010 | tail -3
+rmgr: Heap        len (rec/tot): 263/263, tx: 900, lsn: 0/10047078, ... desc: INSERT off: 24, ...
+rmgr: Transaction len (rec/tot): 34/34, tx: 900, lsn: 0/10047180, ... desc: COMMIT 2026-12-06 10:56:24
+rmgr: XLOG        len (rec/tot): 24/24, tx: 0, lsn: 0/100471A8, ... desc: SWITCH
+records: 597
+```
+
+## 4. 故障注入：归档目标不可写
+
+### 4.1 chmod 500 在 9p/drvfs 上无效
+
+```
+$ chmod 500 /mnt/d/dfc-archive25; ls -ld /mnt/d/dfc-archive25
+drwxrwxrwx 1 xcl xcl 4096 Dec  6 10:57 /mnt/d/dfc-archive25
+$ touch /mnt/d/dfc-archive25/.permtest   → 成功
+RESULT: still writable as xcl -> drvfs/9p IGNORES POSIX mode bits
+```
+
+→ 在 Windows 卷（9p）上不能靠 `chmod`/POSIX 权限限制写者，**也不能用它做租户隔离**（见第 6 节）。
+
+### 4.2 用 rename 制造真实不可写
+
+```
+$ mv /mnt/d/dfc-archive25 /mnt/d/dfc-archive25.off    # 命令里的 cp 目标目录消失
+$ ls -ld /mnt/d/dfc-archive25
+ls: cannot access '/mnt/d/dfc-archive25': No such file or directory
+$ SELECT pg_switch_wal();  → 0/12000228
+$ SELECT pg_switch_wal();  → 0/13000000
+```
+
+轮询（每 5 秒）：
+
+```
+t=5s: archived=18 failed=1 last_failed_wal=000000010000000000000012 pg_alive=1
+```
+
+故障期间 PG 状态：
+
+```
+postmaster PID: 31756 (前后一致)   pg_postmaster_start_time: 2026-12-06 10:41:16
+uptime: 00:16:29   backends: 9
+select count(*) from t25 → 500     # 业务查询正常
+pg_wal 段数: 7（故障前 7；期间新增 0x12/0x13 两段未被删除，归档失败不会回收 WAL）
+```
+
+（11:03 复测时 `pg_wal` 为 10 段，属恢复后 `archive_timeout=60` 继续切段的正常增长。）
+
+归档命令失败的直接复现（同一命令、目标目录不存在）：
+
+```
+$ test ! -f /mnt/d/dfc-archive25/nosuchdir/000000010000000000000018 && cp ~/pg17data/pg_wal/... /mnt/d/dfc-archive25/nosuchdir/...
+cp: cannot create regular file '/mnt/d/dfc-archive25/nosuchdir/000000010000000000000018': No such file or directory
+exit code = 1
+```
+
+→ 与 archiver 的 `failed_count` 增长一致：`cp` 以非零退出，archiver 记失败并重试，**postmaster 不受影响**。
+
+故障窗口（rename 10:57:2x → 恢复 10:57:5x）内 `failed_count` 由 0 累加到 3，最后失败时间与段号：
+
+```
+failed_count    | 3
+last_failed_wal | 000000010000000000000012
+last_failed_time| 2026-12-06 10:57:47.357937+08
+```
+
+### 4.3 恢复目标后归档继续
+
+```
+$ mv /mnt/d/dfc-archive25.off /mnt/d/dfc-archive25 && chmod 700 ...
+$ SELECT pg_switch_wal();  → 0/13000118
+right after restore: archived=18 failed=3
+t=5s: archived=20 failed=3 files_on_d=6      # 12、13 段补归档成功，失败计数不再增长
+
+archived_count  | 20
+last_archived_wal | 000000010000000000000013
+failed_count    | 3          # 停在 3，未继续增长
+```
+
+→ 归档中断可自愈：目标恢复后下一轮重试即补齐积压段，无需重启 PG、无需人工 `pg_switch_wal`（本次 switch 只为缩短观察窗口）。
+
+## 5. 收尾状态
+
+```
+$ ALTER SYSTEM SET archive_command = 'test ! -f /home/xcl/pitr/archive/%f && cp %p /home/xcl/pitr/archive/%f';
+$ SELECT pg_reload_conf();
+archive_command = test ! -f /home/xcl/pitr/archive/%f && cp %p /home/xcl/pitr/archive/%f
+archive_mode    = on
+archive_timeout = 60
+
+$ SELECT pg_switch_wal();  → 0/19001B30
+t=5s: archived=25 failed=3
+last_archived_wal | 000000010000000000000019     # 原目标恢复可写，归档继续
+newest in ~/pitr/archive: 000000010000000000000019
+```
+
+`archive_command` 已还原为第 23 条的可用值并 reload 生效；PG 未被我停止，`t25` 数据可读（500 行）。跨设备目标 `/mnt/d/dfc-archive25` 保留 11 个段（约 176 MB）作为可复查证据，必要时可删除。
+
+**观察到的外部事件（非本次操作）**：11:02:56 postmaster PID 由 31756 变为 32935，父进程为 WSL `/init`（Windows 侧发起的 `pg_ctl` 调用），`pg_controldata` 显示 11:02:49 有正常关闭检查点、随后 `in production` —— 属**干净重启**而非崩溃，时间点在故障恢复之后约 5 分钟，`failed_count` 与 `last_failed_time` 未变化，故不影响第 4 节结论。PG 日志未落盘（`logging_collector=off`、`log_destination=stderr`，stderr 随启动终端丢失），故障判定以 `pg_stat_archiver` 计数与命令手工复现为依据。
+
+## 6. 共享实例归档卷隔离建议
+
+**结论：同一实例内的 `archive_command` 是集群级单值，无法做到“每租户独立目标”。** WAL 是实例级物理日志，段内混有全部租户的变更，归档命令只拿到 `%p/%f`，没有任何租户标识可用于路由。因此“共享实例 + 每租户归档子目录”只能在**包装脚本**里按时间/段号分桶，无法按租户归属，审计和保留策略都会失真；真正可交付的隔离边界是**一租户一集群（或至少一租户一实例/一卷）**。
+
+要点：
+
+1. **故障域**：单个 archiver 串行处理，一个目标卷慢/满/掉线会让所有租户的归档同时停摆（本次实测：目标消失 → 3 次失败、积压 3 个段；共享实例下就是全租户的 RPO 一起恶化）。恢复虽可自愈，但积压期间 `pg_wal` 只能靠 `max_wal_size` 兜底，写满即触发 checkpoint 风暴甚至“磁盘满→停库”。
+2. **权限/越权**：同机多租户共用一卷时，任何能写该卷的进程都可能读到、改到、删掉别人（以及自己）的归档段，直接摧毁 PITR 能力；`test ! -f` 只能防覆盖，防不了删除。若必须共用一块盘，至少：每租户一个 0700 子目录（属主为各自实例的运行用户）、归档进程以独立 UID 运行、盘上启用配额、清理任务只允许操作本租户目录、并对归档目录做只增不改的挂载/ACL 约束。注意本机 `/mnt/d` 是 9p，`chmod` 全部失效（恒 777），**这类挂载上做不到 POSIX 隔离**，只能靠 Windows ACL 或改用真实块设备/独立 LV。
+3. **`archive_timeout` 从 300s 调到 60s 的代价**：强制切换会产生“半满段”，空载实例也会每分钟吐一个 16 MiB 段。本次实测（10:58:01 archived=20 → 11:03:12 archived=25，无业务写入）为 **5 段 / 311 秒 ≈ 每 62 秒一段**，折合 **≈22.5 GiB/天/集群**；300s 时理论值 ≈4.5 GiB/天。即 60s 把归档空间与跨盘/跨网带宽需求放大约 5 倍，但把 RPO 从 ≤300s 压到 ≤60s。建议：RPO 敏感租户单独集群并设 60s；共享大集群用 120–300s + 更强的 `pg_wal` 容量告警，不要为了“看起来更安全”在共享卷上统一压到 60s。
+4. **归档盘与数据盘分离的收益**：本次跨设备归档 `failed_count=0`、md5 全一致，证明归档是纯顺序写、与数据盘 I/O 互不挤占；数据盘故障/写满不再连带归档卷（同盘 `copy /Y` 时一次磁盘满会同时毁掉数据与最后一段归档）；独立卷可单独做快照/异地复制/保留策略，也可按租户挂不同卷实现配额与删除隔离。代价是多一条挂载/网络依赖——必须监控 `pg_stat_archiver.failed_count`、`last_failed_time`、`pg_wal` 目录大小，并对归档目标做可写探针；建议保留 `test ! -f` 防覆盖语义，并给归档卷留 ≥ 2× 日增量 + 一个完整保留窗口的容量。
+5. **对 Windows 共享实例的落地建议**：`wal_archive_dir=D:/pgwal` 与 PGDATA 同盘时，先换到独立物理盘/独立卷（或网络存储），`archive_command` 改为 `test ! -f <独立盘>\%f && copy /Y %p <独立盘>\%f`（`copy /Y` 与 `test ! -f` 组合注意不要退化成覆盖语义）；多租户场景按“一实例一归档卷”部署，而非在一个实例里分目录；`archive_timeout` 按租户 RPO 分级设置，而非全局 300s 一把梭。
+
+## 7. 限制与未覆盖项
+
+- 归档目标为 9p/drvfs 挂载，**不是独立 Linux 块设备**：验证了“跨文件系统可归档、故障可恢复、PG 不崩”，但未验证真实独立磁盘/网络存储的吞吐与延迟；`chmod` 在该挂载无效，故障注入改用 rename（等价于目标目录不可写）。
+- 未做 `pg_wal` 写满导致停库的压测（需故意撑满 `max_wal_size`，风险高且超出本条范围）。
+- 未验证跨设备归档下的完整 PITR 回放（第 23 条已在 `~/pitr/archive` 上验证；本条只验证归档段可读、md5 一致）。
+- PG 日志未落盘，archiver 报错文本无法从服务端日志取证，仅以 `pg_stat_archiver` + 命令手工复现为证。
+- 11:02:56 的外部干净重启原因未知（非本次操作），已在上文标注。

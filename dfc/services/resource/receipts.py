@@ -92,6 +92,24 @@ async def get_receipt(db: Any, resource_id: str, refresh_id: str) -> dict[str, A
     )
 
 
+async def frozen_snapshot(db: Any, refresh_id: str) -> dict[str, Any] | None:
+    """回执冻结的来源快照（`source_snapshot` JSONB），只读。
+
+    执行侧要拿它核对「回执开出时冻结的口径」——`RECEIPT_COLUMNS` 不带这一列（对外
+    响应不需要它，也不该顺手把它发给客户），所以单独读。缺失（0048 之前的历史回执）
+    返回 `None`，调用方按「没有冻结值」处理，不凭猜测拒绝。
+    """
+    row = await _one(
+        db,
+        "SELECT source_snapshot FROM dfc_resource_refresh WHERE id = %s",
+        (str(refresh_id),),
+    )
+    if not row:
+        return None
+    snapshot = row.get("source_snapshot")
+    return dict(snapshot) if isinstance(snapshot, Mapping) else None
+
+
 async def list_receipts(
     db: Any, resource_id: str, *, limit: int, offset: int
 ) -> tuple[list[dict[str, Any]], int]:

@@ -46,6 +46,9 @@ FORMAT_PARQUET = "parquet"
 SUPPORTED_FORMATS = (FORMAT_CSV, FORMAT_JSONL, FORMAT_XLSX, FORMAT_PARQUET)
 GZIP_FORMATS = (FORMAT_CSV, FORMAT_JSONL)
 
+#: parquet 流式读取的批大小（行）。与原来 `to_batches(max_chunksize=2048)` 同量级。
+PARQUET_BATCH_ROWS = 2048
+
 #: 只用于推断列类型与表头，不读整文件（大文件不能进 API 内存）。
 HEADER_PROBE_LINES = 200
 
@@ -323,10 +326,15 @@ class FileConnector(BaseConnector):
         if self.format == FORMAT_PARQUET:
             import pyarrow.parquet as pq
 
-            table = pq.read_table(self.path)
-            names = table.column_names
-            for batch in table.to_batches(max_chunksize=2048):
+            # O06：必须流式。`pq.read_table` 会把整个文件读进内存再切片，probe/describe
+            # 只要一行也得先吃下全文件；`ParquetFile.iter_batches` 是惰性的，
+            # 上游 `_read_rows` 达到 limit 就 break，剩下的批根本不会被拉。
+            handle = pq.ParquetFile(self.path)
+            names: list[str] = list(handle.schema_arrow.names) if hasattr(handle, "schema_arrow") else []
+            for batch in handle.iter_batches(batch_size=PARQUET_BATCH_ROWS):
                 payload = batch.to_pylist()
+                if not names:
+                    names = list(payload[0].keys()) if payload else []
                 for record in payload:
                     yield {name: record.get(name) for name in names}
             return

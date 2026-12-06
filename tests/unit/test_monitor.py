@@ -14,7 +14,7 @@ from typing import Any
 
 import pytest
 
-from dfc.cli import monitor
+from dfc.cli import monitor, preflight
 
 
 class FakeChild:
@@ -84,6 +84,24 @@ def emitted(capsys: pytest.CaptureFixture[str]) -> list[dict[str, Any]]:
 
     out = capsys.readouterr().out
     return [json.loads(line) for line in out.splitlines() if line.strip()]
+
+
+@pytest.fixture(autouse=True)
+def _isolate_business_secrets(monkeypatch: pytest.MonkeyPatch) -> None:
+    """切断用例对宿主环境是否导出业务 secret 的依赖。
+
+    `monitor.main()` 启动时会跑 `preflight.check_monitor_environment`：进程环境里
+    只要有 `MONITOR_FORBIDDEN_SECRETS` 中除 `DFC_DB_DSN` 之外的 secret（例如开发者
+    机器或 CI 上导出的 `DFC_SECRET_KEY`）就拒启，退出码 2。门禁本身是对的，红的是
+    测试不密闭——它们只清了 `DFC_DB_DSN`。这里按门禁同一份名单逐个清空，让用例在
+    「宿主干净」和「宿主已导出 secret」两种机器上表现一致。
+    """
+
+    allowed = frozenset(preflight.MONITOR_ALLOWED_SECRETS)
+    for name in preflight.MONITOR_FORBIDDEN_SECRETS:
+        if name in allowed:
+            continue
+        monkeypatch.delenv(name, raising=False)
 
 
 def test_backoff_seconds_doubles_and_caps() -> None:

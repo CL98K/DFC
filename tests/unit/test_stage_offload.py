@@ -400,13 +400,18 @@ def test_mmap_handle_does_not_escape_the_worker_thread(api_db, tmp_path) -> None
         assert staged.size_bytes == size_bytes
         assert staged.row_count == rows
 
-        # 产物真的落盘了（keep=True：close 只解映射，不删文件）
-        artifacts: list[str] = []
-        for root, _dirs, names in os.walk(staging_root):
-            artifacts.extend(os.path.join(root, name) for name in names)
-        assert len(artifacts) == 1, f"staging 目录里应恰好一个产物，实际 {artifacts}"
-        assert os.path.getsize(artifacts[0]) > 0
-        # 事件循环侧能打开并读到内容，说明文件完好
+        # 产物真的落盘了（keep=True：close 只解映射，不删文件）。
+        # v1 格式的产物是一个目录（manifest/meta/offsets/rows），不是单个文件。
+        artifacts = [
+            os.path.join(root, name)
+            for root, dirs, _names in os.walk(staging_root)
+            for name in dirs
+            if name.endswith(".mmap")
+        ]
+        assert len(artifacts) == 1, f"staging 目录里应恰好一个产物目录，实际 {artifacts}"
+        for member in ("manifest.json", "rows.bin", "offsets.bin"):
+            assert os.path.getsize(os.path.join(artifacts[0], member)) > 0
+        # 事件循环侧能打开并读到内容，说明产物完好
         handle = materialize_module.open_artifact(artifacts[0], keep=False)
         try:
             assert handle.digest == sha

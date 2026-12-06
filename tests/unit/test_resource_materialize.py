@@ -21,6 +21,7 @@
 from __future__ import annotations
 
 import os
+import shutil
 import stat
 import tempfile
 from pathlib import Path
@@ -209,35 +210,47 @@ def test_new_version_does_not_replace_previous_artifact(tmp_path):
 
 
 # 7 -------------------------------------------------------------- 坏产物
+def _release_tree(path: str) -> None:
+    """把版本目录（0o555/0o444）放开权限后删掉，供坏产物用例收尾。"""
+    for name in os.listdir(path):
+        os.chmod(os.path.join(path, name), 0o644)
+    os.chmod(path, 0o755)
+    shutil.rmtree(path, ignore_errors=True)
+
+
 def test_broken_artifact_is_detected(tmp_path):
     handle, _ = _materialize(tmp_path, keep=True)
     path = handle.mmap_path
+    rows = os.path.join(path, mat.ROWS_FILE)
     handle.close()
     try:
-        os.chmod(path, 0o644)
-        with open(path, "rb") as reader:
+        # 行区被改一个字节：manifest 的 rows.bin 摘要对不上
+        os.chmod(rows, 0o644)
+        with open(rows, "rb") as reader:
             blob = reader.read()
         mutated = bytearray(blob)
         mutated[len(blob) - 1] ^= 0xFF
-        with open(path, "wb") as writer:
+        with open(rows, "wb") as writer:
             writer.write(bytes(mutated))
         with pytest.raises(ApiError) as excinfo:
             mat.open_artifact(path)
         assert excinfo.value.err == "common.internal_error"
         assert "校验未通过" in (excinfo.value.message or "")
 
-        truncated = path + ".short"
-        with open(truncated, "wb") as writer:
+        # 行区被截断：即使跳过摘要复核（verify=False），文件大小与 manifest 不符也要拒
+        truncated = path + "-short"
+        shutil.copytree(path, truncated)
+        short_rows = os.path.join(truncated, mat.ROWS_FILE)
+        os.chmod(short_rows, 0o644)
+        with open(short_rows, "wb") as writer:
             writer.write(blob[: len(blob) // 2])
         try:
             with pytest.raises(ApiError):
                 mat.open_artifact(truncated, verify=False)
         finally:
-            os.chmod(truncated, 0o644)
-            os.unlink(truncated)
+            _release_tree(truncated)
     finally:
-        os.chmod(path, 0o644)
-        os.unlink(path)
+        _release_tree(path)
 
 
 def test_missing_artifact_reports_desensitised_error(tmp_path):

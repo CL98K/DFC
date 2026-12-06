@@ -275,12 +275,22 @@ class RedisConnector(BaseConnector):
         value_kind = kinds.get("value")
         ordinal = 0
         total = 0
+        #: 当前 SCAN 页里还没进块的键。块上限（行数/字节）会在页中间截断，剩下的键必须留到
+        #: 下一块，不能随游标前进丢掉（O01：一页 3 键、`block_rows=1` 时曾只剩第一行）。
+        pending: list[Any] = []
+        #: 产生 `pending` 的那次 SCAN 的入参游标：块在页中间截断时，重建要从这里重扫，
+        #: 因为页内剩余键只在内存里。
+        page_cursor = cursor
         while True:
-            cursor, keys = client.scan(cursor=cursor, match=pattern, count=SCAN_BATCH)
+            if not pending:
+                page_cursor = cursor
+                cursor, keys = client.scan(cursor=cursor, match=pattern, count=SCAN_BATCH)
+                pending = list(keys)
             block: list[dict[str, Any]] = []
             block_size = 0
             reason = "rows"
-            for key in keys:
+            while pending:
+                key = pending[0]
                 text = key.decode("utf-8", "replace") if isinstance(key, bytes) else str(key)
                 value = _decode_as(client.get(text), value_kind)
                 record = {"_key": text, "value": value}
@@ -288,6 +298,7 @@ class RedisConnector(BaseConnector):
                 if block and block_size + size > block_bytes:
                     reason = "bytes"
                     break
+                pending.pop(0)
                 block.append(record)
                 block_size += size
                 if len(block) >= block_rows:
@@ -296,20 +307,21 @@ class RedisConnector(BaseConnector):
                     reason = "bytes"
                     break
             if block:
+                resume = page_cursor if pending else cursor
                 yield Chunk(
                     kind=CHUNK_KIND_DATA,
                     chunk_id=f"{spec.partition_id}-{ordinal:06d}",
                     ordinal=ordinal,
                     rows=block,
                     partition_id=spec.partition_id,
-                    record_range={"scan_cursor": int(cursor), "rows": len(block)},
+                    record_range={"scan_cursor": int(resume), "rows": len(block)},
                     close_reason=reason,
                     source_version={"pattern": pattern},
                     schema=spec.row_schema,
                 ).seal()
                 ordinal += 1
                 total += len(block)
-            if int(cursor) == 0:
+            if not pending and int(cursor) == 0:
                 break
         yield eof_chunk(
             chunk_id=f"{spec.partition_id}-eof",

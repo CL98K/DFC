@@ -27,6 +27,7 @@ import re
 from typing import Any
 
 from dfc.common import jsonx
+from dfc.services.model import io_tree
 from dfc.services.auth import audit as audit_service
 
 #: 共享非成员 DTO 的**精确**键集合（契约 §9.3 `:896`）。多一个键都是泄露：owner、
@@ -246,16 +247,40 @@ def _pair(row: dict[str, Any]) -> tuple[str, str]:
     return (str(row.get("workspace_id") or ""), str(row.get("category_id") or ""))
 
 
-def _io_specs(snapshot: dict[str, Any]) -> tuple[dict[str, Any], dict[str, Any]]:
-    """从发布快照取**输入声明**与**输出声明**（只留对外字段）。
+def _project(spec: dict[str, Any]) -> dict[str, Any]:
+    """节点 spec → 共享投影：**只出 structure，不出 mapping/samples/内部列属性**（契约 :957）。
 
-    快照节点条目的 `spec` 是发布瞬间冻结的节点 spec：`input` 节点声明
-    `{fields, samples}`，`output` 节点声明 `{fields}`（历史快照可能是 `out`）。
-    只取 `fields`，`samples` 永远不进共享契约。
+    `structure` 由 `io_tree.public_structure` 递归剔除 `business_name/key/index/default`
+    与 `samples`；`fields` 是 table 结构顶层列的**派生只读视图**（沿用旧读法，不是
+    存储字段），json 结构没有可用列名时留空——调用方要读树就读 `structure`。
+
+    历史快照只有旧 `fields`/`out` 声明时按旧口径投影并给 `structure: null`：
+    已发布版本不因为新合同上线而丢掉形状（不提升、不补树）。
     """
+    structure = io_tree.public_structure(spec.get("structure"))
+    if structure is None:
+        return {"structure": None, "fields": public_fields(spec)}
+    fields: list[dict[str, Any]] = []
+    if structure.get("kind") == "table":
+        for item in structure.get("fields") or []:
+            if isinstance(item, dict):
+                fields.append(
+                    {key: item[key] for key in ("name", "type", "nullable") if key in item}
+                )
+    return {"structure": structure, "fields": fields}
+
+
+def _io_specs(snapshot: dict[str, Any]) -> tuple[dict[str, Any], dict[str, Any]]:
+    """从发布快照取**输入声明**与**输出声明**（只留对外形状）。
+
+    快照节点条目的 `spec` 是发布瞬间冻结的节点 spec：当前合同是 `input` 声明
+    `{structure, mapping, samples?}`、`output` 声明 `{structure, mapping}`；历史快照
+    可能是 `{fields}`/`out`。投影口径见 `_project`，`mapping` 与 `samples` 永远不进共享契约。
+    """
+    empty = {"structure": None, "fields": []}
     nodes = snapshot.get("nodes")
     if not isinstance(nodes, list):
-        return {"fields": []}, {"fields": []}
+        return dict(empty), dict(empty)
 
     def one_of(node_type: str, saved_key: str) -> dict[str, Any]:
         for node in nodes:
@@ -263,17 +288,17 @@ def _io_specs(snapshot: dict[str, Any]) -> tuple[dict[str, Any], dict[str, Any]]
                 continue
             spec = node.get("spec")
             if isinstance(spec, dict):
-                fields = public_fields(spec)
-                if fields:
-                    return {"fields": fields}
+                projected = _project(spec)
+                if projected["structure"] is not None or projected["fields"]:
+                    return projected
             saved = node.get(saved_key)
             if isinstance(saved, dict):
-                fields = public_fields(saved)
-                if fields:
-                    return {"fields": fields}
+                projected = _project(saved)
+                if projected["structure"] is not None or projected["fields"]:
+                    return projected
             # 找到节点就算数：显式空声明也是合法声明
-            return {"fields": []}
-        return {"fields": []}
+            return dict(empty)
+        return dict(empty)
 
     return one_of("input", "input_schema"), one_of("output", "output_schema")
 

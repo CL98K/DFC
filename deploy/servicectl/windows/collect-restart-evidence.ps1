@@ -1,5 +1,11 @@
 ﻿# Collect task-32 restart evidence (monitor-supervised control plane).
-# Read-only: does not edit code or services. Run AFTER restart-stack.ps1.
+# Run AFTER restart-stack.ps1.
+# 副作用（审计 D06：旧版标题称只读，实际有三处非只读动作，此处如实声明）：
+#   - 默认会 Stop-Process 杀掉 api python 子进程以观测退避（-NoKill 可跳过，第 3 节）；
+#   - 走一遍 journal 删除流程：新建临时 workspace、移出成员、永久删除（第 4 节，需登录成功）；
+#   - 在 -OutDir 下写一个 evidence 文本（唯一产物，末尾打印 WROTE <path>）。
+# 不改代码、不改服务/注册表/配置。
+# 退出码：0 = 全部判定 PASS/SKIP/WARN；1 = 至少一条 CHECK 为 FAIL（同时写出 evidence 文件）。
 # Usage: powershell -NoProfile -ExecutionPolicy Bypass -File deploy/servicectl/windows/collect-restart-evidence.ps1
 param(
     [string]$BaseUrl = "http://127.0.0.1:8899",
@@ -19,6 +25,38 @@ $out = Join-Path $OutDir "task32-restart-$ts.txt"
 $script:lines = New-Object System.Collections.Generic.List[string]
 function W([string]$s) { $script:lines.Add($s) | Out-Null }
 function Dump([string]$title, [string]$body) { W "=== $title ==="; W $body; W "" }
+
+# >>> b5-d06-verdict
+# 判定表：每条结论都进 $script:checks，末尾据此给出 RESULT 与退出码（审计 D06：
+# 旧版只把 FAIL 写进文本、默认仍 exit 0，脚本自身的失败无法被调用方感知）。
+$script:checks = New-Object System.Collections.Generic.List[object]
+function Check([string]$Name, [string]$State, [string]$Detail = "") {
+    if (-not $script:checks) { $script:checks = New-Object System.Collections.Generic.List[object] }
+    $script:checks.Add([pscustomobject]@{ Name = $Name; State = $State; Detail = $Detail }) | Out-Null
+    $line = "CHECK $Name : $State"
+    if ($Detail) { $line = "$line ($Detail)" }
+    W $line
+}
+function Test-AllChecksPass {
+    if (-not $script:checks) { return $true }
+    return (@($script:checks | Where-Object { $_.State -eq "FAIL" }).Count -eq 0)
+}
+function Write-Summary {
+    $all = $script:checks.ToArray()  # PS 5.1: @() 包 List[object] 会抛 ArgumentException
+    $pass = @($all | Where-Object { $_.State -eq "PASS" }).Count
+    $fail = @($all | Where-Object { $_.State -eq "FAIL" }).Count
+    $skip = @($all | Where-Object { $_.State -eq "SKIP" }).Count
+    $warn = @($all | Where-Object { $_.State -eq "WARN" }).Count
+    W ""
+    W ("SUMMARY checks={0} pass={1} fail={2} skip={3} warn={4}" -f $all.Count, $pass, $fail, $skip, $warn)
+    if ($fail -gt 0) {
+        W "RESULT: FAIL"
+        foreach ($f in @($all | Where-Object { $_.State -eq "FAIL" })) {
+            W ("  fail: {0} ({1})" -f $f.Name, $f.Detail)
+        }
+    } else { W "RESULT: PASS" }
+}
+# <<< b5-d06-verdict
 
 function Invoke-Api {
     param([string]$Method, [string]$Path, [string]$Token, [object]$Body, [hashtable]$Headers)
@@ -73,15 +111,13 @@ $controls = @($procs | Where-Object { $_.CommandLine -match "dfc\.app|dfc\.cli\.
 if ($mon) {
     W "monitor_pid=$($mon.ProcessId)"
     $bad = @($controls | Where-Object { $_.ParentProcessId -ne $mon.ProcessId })
-    if ($controls.Count -eq 4 -and $bad.Count -eq 0) { W "ASSERT monitor-is-parent-of-4-controls: PASS" }
-    else { W "ASSERT monitor-is-parent-of-4-controls: FAIL (controls=$($controls.Count), mismatched=$($bad.Count))" }
-} else { W "ASSERT monitor-is-parent-of-4-controls: FAIL (monitor not found)" }
+    if ($controls.Count -eq 4 -and $bad.Count -eq 0) { Check "monitor-is-parent-of-4-controls" "PASS" "controls=4" }
+    else { Check "monitor-is-parent-of-4-controls" "FAIL" "controls=$($controls.Count) mismatched=$($bad.Count)" }
+} else { Check "monitor-is-parent-of-4-controls" "FAIL" "monitor not found" }
 $foreign = @(Get-CimInstance Win32_Process | Where-Object {
     $_.CommandLine -and $_.CommandLine -match "dfc\.worker|dfc\.report|cli\.worker|cli\.report"
 })
-$foreignState = "PASS"
-if ($foreign.Count -gt 0) { $foreignState = "FAIL ($($foreign.Count))" }
-W ("ASSERT no-worker-report-processes: " + $foreignState)
+Check "no-worker-report-processes" $(if ($foreign.Count -gt 0) { "FAIL" } else { "PASS" }) "foreign=$($foreign.Count)"
 foreach ($f in $foreign) { W ("  foreign: {0} :: {1}" -f $f.ProcessId, $f.CommandLine) }
 W ""
 
@@ -91,9 +127,10 @@ $login = Invoke-Api -Method "POST" -Path "/api/v1/auth/login" -Body @{ account =
 W "login_http=$($login.Status)"
 $token = $null
 try { $token = ($login.Content | ConvertFrom-Json).data.token } catch {}
-if (-not $token) { W "FATAL: login failed"; W $login.Content }
+if (-not $token) { W "FATAL: login failed"; W $login.Content; Check "login" "FAIL" "http=$($login.Status)" }
 if ($token) {
     W "token_len=$($token.Length)"
+    Check "login" "PASS" "http=$($login.Status)"
     foreach ($ep in @("/readyz", "/api/v1/readiness", "/api/v1/system-status/services", "/api/v1/system-status/dependencies")) {
         $r = Invoke-Api -Method "GET" -Path $ep -Token $token
         Dump "GET $ep http=$($r.Status)" $r.Content
@@ -104,10 +141,12 @@ if ($token) {
 W "=== 3. bounded backoff (kill api python, sample :8899 every 2s) ==="
 if ($NoKill) {
     W "SKIP: NoKill switch set"
+    Check "api-restarted-within-window" "SKIP" "NoKill"
 } else {
 $apiProc = @($procs | Where-Object { $_.CommandLine -match "-m dfc\.app" }) | Select-Object -First 1
 if (-not $apiProc) {
     W "SKIP: api python process not found"
+    Check "api-restarted-within-window" "SKIP" "api python not found"
 } else {
     $oldPid = $apiProc.ProcessId
     W "kill_pid=$oldPid at $(Get-Date -Format 'HH:mm:ss.fff')"
@@ -133,6 +172,7 @@ if (-not $apiProc) {
         Start-Sleep -Seconds 2
     }
     W "backoff_summary: first_yes_at=$firstYes s, restart_pids=[$($restartPids -join ',')], listen_transitions=$transitions, window=$BackoffWindowSeconds s"
+    Check "api-restarted-within-window" $(if ($null -ne $firstYes -and $restartPids.Count -gt 0) { "PASS" } else { "FAIL" }) "first_yes_at=$firstYes restart_pids=[$($restartPids -join ',')] window=$BackoffWindowSeconds"
 }
 }
 
@@ -144,7 +184,7 @@ if ($token) {
     W "create_http=$($created.Status)"
     $wsId = $null
     try { $d = $created.Content | ConvertFrom-Json; $wsId = $d.data.id } catch {}
-    if (-not $wsId) { W "SKIP deletion flow: cannot parse workspace id"; W $created.Content }
+    if (-not $wsId) { W "SKIP deletion flow: cannot parse workspace id"; W $created.Content; Check "workspace-delete-completed" "SKIP" "cannot parse workspace id" }
     else {
         W "workspace_id=$wsId"
         # creator is auto-added as a member; permanent delete requires an empty workspace
@@ -182,10 +222,12 @@ if ($token) {
             Start-Sleep -Seconds 2
         }
         if (-not ($state -eq "completed" -or $state -eq "confirmed")) { W "WARN: deletion not completed within 90s (state=$state)" }
+        Check "workspace-delete-completed" $(if ($state -eq "completed" -or $state -eq "confirmed") { "PASS" } else { "FAIL" }) "state=$state"
         $after = Invoke-Api -Method "GET" -Path "/api/v1/workspaces/$wsId" -Token $token
         W "get_after_delete_http=$($after.Status) (expect 404)"
+        Check "get-after-delete-404" $(if ($after.Status -eq 404) { "PASS" } else { "FAIL" }) "http=$($after.Status)"
     }
-} else { W "SKIP journal flow: no token" }
+} else { W "SKIP journal flow: no token"; Check "workspace-delete-completed" "SKIP" "no token" }
 W ""
 
 # ---------- 5. task-36: ws_4af67157726f after restart ----------
@@ -193,7 +235,8 @@ W "=== 5. task-36: ws_4af67157726f deletion state ==="
 if ($token) {
     $r = Invoke-Api -Method "GET" -Path "/api/v1/workspaces/ws_4af67157726f/deletion" -Token $token
     Dump "GET /api/v1/workspaces/ws_4af67157726f/deletion http=$($r.Status)" $r.Content
-} else { W "SKIP: no token" }
+    Check "ws_4af67157726f-deletion-readable" $(if ($r.Status -eq 200) { "PASS" } else { "FAIL" }) "http=$($r.Status)"
+} else { W "SKIP: no token"; Check "ws_4af67157726f-deletion-readable" "SKIP" "no token" }
 W ""
 
 # ---------- 6. journal on-disk artifacts ----------
@@ -208,6 +251,14 @@ if (Test-Path $JournalDir) {
         foreach ($line in (Get-Content -LiteralPath $recs -Tail 2)) { W (Trunc-Sig $line) }
     }
 } else { W "journal dir missing: $JournalDir" }
+Check "journal-files" $(if (Test-Path $JournalDir) { "PASS" } else { "WARN" }) "dir=$JournalDir"
 
+Write-Summary
 $script:lines -join "`r`n" | Out-File -LiteralPath $out -Encoding utf8
 Write-Output "WROTE $out"
+if (-not (Test-AllChecksPass)) {
+    $failed = @($script:checks | Where-Object { $_.State -eq "FAIL" } | ForEach-Object { $_.Name })
+    Write-Output ("RESULT: FAIL checks=" + ($failed -join ","))
+    exit 1
+}
+Write-Output "RESULT: PASS"

@@ -1,0 +1,235 @@
+# 台账第 68 条：reporter 状态目录真实磁盘满（ENOSPC）降级与恢复
+
+- 执行时间：2026-12-06 11:08–11:13（WSL2 Ubuntu 20.04，用户 xcl，`sudo` 可用）
+- 代码版本：HEAD `1481ac1`（含磁盘满降级实现；此前证据 task68-report-log-collector.txt 基于旧 HEAD `6e2dced` 得出「未实现」，已被本次实测推翻）。验证期间工作树有并行任务对 `dfc/cli/reporter.py` 的未提交改动，但只涉及 §9.6 进程 CPU 采样区段（约 553–1101 行），本次验证依赖的 `LogUploader._save_state`/ENOSPC/`_run_source` 区段（约 1932–2600 行）与之无交集，逻辑与 HEAD 一致；本次未修改任何产品文件。
+- 结论：**PASS（条件性）**——真实 tmpfs ENOSPC 下 ①降级事件发生 ②`acked_offset` 未推进 ③状态/spool 未被清空、未伪造 gap ④释放空间后下一轮成功续传；但**日志里没有 `reporter.state_disk_full` 字面量**，且竞态下会出现「同轮停止被落盘 → 后续永久停采」的缺陷（见第 6 节与缺陷报告）。
+- 未使用 mock 文件系统：空间不足由真实 `tmpfs` 触发；`dd` 真实写满；`os.replace`/`fsync` 真实返回 `ENOSPC`。唯一非真实件是**传输桩**（见第 3 节说明，原因是产品 CLI 在 http 控制面下被 `tls_required` 前置拦住，根本不写状态文件）。
+
+## 1. 环境与挂载
+
+```
+sudo mkdir -p /mnt/enospc
+sudo mount -t tmpfs -o size=1m tmpfs /mnt/enospc
+sudo chown xcl:xcl /mnt/enospc
+mount | grep enospc
+# tmpfs on /mnt/enospc type tmpfs (rw,relatime,size=1024k)
+
+df -h /mnt/enospc
+# Filesystem      Size  Used Avail Use% Mounted on
+# tmpfs           1.0M     0  1.0M   0% /mnt/enospc
+
+df -k /mnt/enospc
+# Filesystem     1K-blocks  Used Available Use% Mounted on
+# tmpfs               1024     0      1024   0% /mnt/enospc
+```
+
+状态目录与日志目录都用产品支持的变量/约定：`DFC_REPORT_STATE_DIR=/mnt/enospc/state`（`dfc/cli/reporter.py:1316`）、log_dir=`/mnt/enospc/logs`，日志文件按产品约定命名 `dfc-worker.log` / `dfc-report.log`。
+
+```
+mkdir -p /mnt/enospc/logs /mnt/enospc/state
+# 每种源写入 3 行合法 JSON 日志（含 msg 键，reporter.py:1651-1723 只吃 JSON 行）
+```
+
+## 2. 真实写满
+
+```
+dd if=/dev/zero of=/mnt/enospc/filler bs=1024 count=2000
+# dd: error writing '/mnt/enospc/filler': No space left on device
+# 1008+0 records out
+# 1032192 bytes (1.0 MB, 1008 KiB) copied, ...
+df -h /mnt/enospc
+# tmpfs           1.0M   1.0M     0 100% /mnt/enospc
+df -k /mnt/enospc
+# tmpfs               1024    1024       0 100% /mnt/enospc
+```
+
+## 3. 为什么需要传输桩（诚实说明）
+
+`dfc/cli/reporter.py:1647` `_prepare_transport()`：控制面不是 https 时置 `disabled_reason="tls_required"`，`run_once`（`:2506-2531`）打印「运行日志不上送：…（tls_required）」并直接 `return 3`，**完全不碰状态文件**。dev 控制面是 `http://127.0.0.1:8899`，所以直接用 `python -m dfc.cli.reporter --logs-once` 无法触发任何状态写入，也就无法验证 ENOSPC（这一点本身是缺陷，见缺陷报告 D6）。
+
+因此验证夹具 `deploy/scripts/agent68-enospc-e2e.py` 直接构造产品类 `LogUploader` 并注入 `transport`（`reporter.py:1753` 签名允许），transport 对每批返回合法的 200 ack：
+
+```python
+(200, {"code": 0, "data": {"accepted_through": <本批最高序号>,
+                           "source_generation": <payload 中的 generation>}})
+```
+
+注入 transport 只替换网络，不替换文件系统、不替换状态机；`_save_state` / `_write_state` / `_apply_ack` / `_run_source` 全部是产品代码。每轮脚本新建一个 `LogUploader` 并调用一次 `run_once()`，等价于产品进程的一次轮询；每轮前后快照两个状态文件（sha256、`acked_offset`、`accepted_through`、`next_sequence`、`gaps`、`stopped`、日志文件大小）。
+
+脚本相目录：`deploy/scripts/agent68-enospc-e2e.py`（新增，未改产品代码）；round dumps 见本目录 `agent68-rounds-baseline.json`、`agent68-rounds-diskfull.json`、`agent68-rounds-recover.json`、`agent68-probe-sticky.json`，终态见 `agent68-final-state.txt`。
+
+## 4. 实测序列与原文
+
+### R1 基线（空间充足）
+
+```
+A68_PHASE=baseline python3 deploy/scripts/agent68-enospc-e2e.py
+# exit=0，两源各 3 条全部 ack
+# state: acked_offset=306, accepted_through=3, next_sequence=4, gaps=[], stopped=null
+```
+
+### 满盘前追加未确认行
+
+worker 追加到 645B、report 追加到 532B；状态仍停在 `acked_offset=306`（即两源各有未确认行待发）。
+
+### R3 / R4：真实满盘两轮
+
+```
+A68_PHASE=full python3 deploy/scripts/agent68-enospc-e2e.py
+```
+
+两轮各打两条 ERROR（原文，产品日志）：
+
+```
+2026-12-06 11:08:xx ERROR dfc.report: 源 dfc-worker 的状态文件写入失败（磁盘满），已停止该源上送并保持水位在 645；不伪造 gap，恢复后从已确认位置重读
+2026-12-06 11:08:xx ERROR dfc.report: 源 dfc-report 的状态文件写入失败（磁盘满），已停止该源上送并保持水位在 532；不伪造 gap，恢复后从已确认位置重读
+```
+
+两轮状态文件快照完全一致，等于 R1 的落盘内容：
+
+```
+dfc-worker: acked_offset=306 accepted_through=3 next_sequence=4 gaps=[] stopped=null  (sha256 未变)
+dfc-report: acked_offset=306 accepted_through=3 next_sequence=4 gaps=[] stopped=null  (sha256 未变)
+```
+
+R4 的发送记录（ENOSPC 之后同一轮仍在发）：
+
+```json
+{"round":"R4-enospc-round-2","source_id":"node:node_c40a6b19785f:dfc-worker","entries":3,"first_seq":4,"last_seq":6,"bytes":504}
+{"round":"R4-enospc-round-2","source_id":"node:node_c40a6b19785f:dfc-report","entries":2,"first_seq":4,"last_seq":5,"bytes":367}
+```
+
+### R5：释放空间后的下一轮
+
+```
+rm /mnt/enospc/filler          # df -h → tmpfs 36K/988K，4%
+A68_PHASE=recover python3 deploy/scripts/agent68-enospc-e2e.py
+```
+
+```
+exit=0，无 ERROR
+dfc-worker: acked_offset 306→645, accepted_through 3→6, next_sequence 7, gaps=[], stopped=null
+dfc-report: acked_offset 306→532, accepted_through 3→5, next_sequence 6, gaps=[], stopped=null
+日志文件大小未变（645B / 532B）→ 没有清空 spool，也没有伪造 gap
+```
+
+### R6 / R7：竞态探针（缺陷，是否有必要单列）
+
+同一轮内「先磁盘满、再中途释放空间」：
+
+```
+A68_PHASE=probe-sticky A68_FILLER=/mnt/enospc/filler A68_DELAY_FREE=0.05 \
+  python3 deploy/scripts/agent68-enospc-e2e.py     # batch_units=1，旁路线程 0.05s 后删 filler
+```
+
+```
+ERROR dfc.report: 源 dfc-worker 的状态文件写入失败（磁盘满），已停止该源上送并保持水位在 1065；…
+[probe] t+0.05s 释放空间：删除 /mnt/enospc/filler
+```
+
+本轮随后 `_save_state` 成功，把内存里的 stopped **落盘**，并且水位同时推进到末尾：
+
+```json
+{"accepted_through":209,"acked_offset":21960,"gaps":[],"next_sequence":210,
+ "stopped":{"at":"2026-12-06T03:10:07.794Z","code":"reporter.state_disk_full",
+            "message":"状态文件所在磁盘已满，本源已停止上送且未推进水位；释放空间后重启采集"}}
+```
+
+下一轮（R7）：
+
+```
+WARNING dfc.report: 源 dfc-worker 已停止上送（reporter.state_disk_full）
+```
+
+该轮一条都不发、水位不动 —— 磁盘早已有空、日志还有数据，但源已永久停机，只能人工删状态文件。这是「释放空间后自动续传」在竞态下的反面证据。
+
+## 5. 逐条判据
+
+| 判据 | 结果 | 证据 |
+| --- | --- | --- |
+| ① 日志出现 `reporter.state_disk_full` 降级 | **部分 PASS** | 降级事件与语句确实出现（两源各一条 ERROR，文本见 R3/R4），但**日志文本不含 `reporter.state_disk_full` 字样**；该 code 只存在于状态字典（R6 落盘后可见）。按「日志能定位到该 code」的严格口径为不成立 |
+| ② `acked_offset` 未推进 | PASS | R3/R4 前后状态文件 sha256 与 306/3/4 完全不变；磁盘满时 `os.replace` 未执行 |
+| ③ spool/状态未被清空、未伪造 gap | PASS | 状态文件保持 R1 内容；`gaps` 始终 `[]`；两源日志未被截断（645B/532B），空间释放后从 306 续读 |
+| ④ 释放空间后下一轮恢复续传 | PASS（正常路径） | R5：306→645 / 306→532，`accepted_through` 3→6 / 3→5，无 ERROR、无 gap；续传的是同一批 seq 4..6 / 4..5（未丢行）。**但**竞态路径（R6/R7）会永久停机，见缺陷 |
+| 额外：停止是否“真停” | 不成立 | ENOSPC 后同一轮仍继续发送（R4 的 sends 记录），因为 `_apply_ack` 返回 True；"停止"仅内存态 |
+
+## 6. 与台账口径的偏差（必须记录）
+
+1. **日志无 code 字面量**：`dfc/cli/reporter.py:1975-1982` 的日志模板只有中文说明，没有 `reporter.state_disk_full`。
+2. **日志里的“水位”是被推进后的内存值**：模板用 `state["acked_offset"]`，实测打印 `645/532/1065`，而磁盘上仍是 `306/306/960`。
+3. **降级状态几乎落不了盘**：`stopped` 与写盘失败同源，磁盘满时停止标记无法持久化；下次恢复靠“旧 offset + 幂等重发”，语义是「不退水位」而不是「停止上送」。
+4. **永久停机竞态**：一旦某次保存成功（空间中途释放），`stopped` 落盘，`_run_source`（`:2389-2392`）下一轮直接 return，自愈路径不存在。
+
+## 7. 清理
+
+```
+sudo umount /mnt/enospc
+mount | grep enospc || echo "umount ok: no enospc mount"
+# umount ok: no enospc mount
+ls -la /mnt/enospc
+# total 8  drwxr-xr-x 2 root root 4096 ...   （空目录，无残留）
+```
+
+- tmpfs 已卸载，`/mnt/enospc` 无残留文件；`dd` 填充文件随卸载消失。
+- 未触碰 dev API 进程（8899 / PID 81244 仍在跑）、未碰 85456/75576/82244。
+- 未改 `dfc/`、`tests/`、`docs/`、`web/`；新增仅 `deploy/scripts/agent68-enospc-e2e.py` 与本目录证据文件。
+- 环境偏差：WSL `python3` 是 3.8.10（项目声明 ≥3.11），本次验证未使用 3.9+ 语法子集之外的特性；桩 transport 绕过了真实 TLS 与真实 ack 校验强度。
+
+---
+
+# 修复后复验（2026-12-06 12:28–12:30，同机同法）
+
+修复范围：`dfc/cli/reporter.py` 六项（降级 code+磁盘水位、stopped 可落盘、`_apply_ack` 失败终止、`state_dir.mkdir` 进降级分支、`transport_status`、`DFC_REPORTER_STATE_DIR` 别名）。复验脚本与判据同前，未改 `deploy/scripts/agent68-enospc-e2e.py`。
+
+## 复验命令（WSL，仓库根）
+
+```
+sudo mkdir -p /mnt/enospc && sudo mount -t tmpfs -o size=1m tmpfs /mnt/enospc
+export A68_STATE=/mnt/enospc/state A68_LOGS=/mnt/enospc/logs A68_OUT=/mnt/enospc/out
+mkdir -p $A68_STATE $A68_LOGS $A68_OUT
+A68_PHASE=baseline python3 deploy/scripts/agent68-enospc-e2e.py
+dd if=/dev/zero of=/mnt/enospc/filler bs=1024 count=2000   # 真实 ENOSPC
+A68_PHASE=full python3 deploy/scripts/agent68-enospc-e2e.py
+rm /mnt/enospc/filler
+A68_PHASE=recover python3 deploy/scripts/agent68-enospc-e2e.py
+```
+
+## 逐条判据
+
+| # | 判据 | 修复前 | 修复后（本轮原文） | 判定 |
+|---|---|---|---|---|
+| 1 | 满盘 ERROR 含结构化 code | 无 code | `code=reporter.state_disk_full 源 dfc-worker …` | PASS |
+| 2 | ERROR 同时给磁盘已确认水位与内存推进值 | 只打内存值 | `磁盘上已确认水位 306，内存已推进至 645（未落盘）` | PASS |
+| 3 | 满盘两轮状态文件不被篡改、水位不前进、不伪造 gap | 成立 | R3/R4 前后 sha256 不变（`3e84f0…`/`398605…`），`acked_offset=306`、`gaps=[]` | PASS |
+| 4 | 释放空间后下一轮自动复位并从已确认位置续传 | `306→645/532` | R5 `306→645`（worker，accepted 6）、`306→532`（report，accepted 5），`stopped=null`，日志未清空 | PASS |
+| 5 | 竞态（同轮满盘-中途释放）不得把 stopped 落盘成永久停机 | FAIL（落盘 stuck） | R6/R7 连续两轮均降级但状态文件保持 `stopped=null`、水位不前进；其后释放空间再跑一轮 → `645→945`/`532→732`，`stopped=null` | PASS（缺陷已消） |
+| 6 | 状态目录不可用给结构化 code | 冒泡为 IO 失败 | 本轮构造 `notadir/sub`（父路径是普通文件）实测：在 `_load_state` 阶段即 `源 … 的状态文件不可用（…），本轮跳过；不会重置水印` —— **该分支日志仍无 `code=` 字段**（见下「残留」） | 部分 |
+| 7 | `DFC_REPORTER_STATE_DIR` 别名可用（正式名缺省时） | 只认正式名 | `DFC_REPORTER_STATE_DIR=/mnt/enospc/alias` 单设 → 状态落 `alias/` 下两文件，exit 0 | PASS |
+
+## 本轮原文摘录
+
+```
+2026-12-06 12:28:34,667 ERROR dfc.report: code=reporter.state_disk_full 源 dfc-worker 的状态文件写入失败（OSError），已停止该源本轮上送：磁盘上已确认水位 306，内存已推进至 645（未落盘）；不伪造 gap，恢复后下一轮自动复位并从已确认位置重读
+2026-12-06 12:28:34,668 ERROR dfc.report: code=reporter.state_disk_full 源 dfc-report 的状态文件写入失败（OSError），已停止该源本轮上送：磁盘上已确认水位 306，内存已推进至 532（未落盘）；…
+R5-after-space-freed exit=0  state_after: worker acked_offset=645 accepted_through=6 next_sequence=7 gaps=[] stopped=null
+                                 report acked_offset=532 accepted_through=5 next_sequence=6 gaps=[] stopped=null
+R6/R7（满盘竞态）exit=0     state_after 两轮 sha256 与 R5 相同、stopped=null（未把降级落盘）
+R5（释放后）exit=0          worker acked_offset 645→945 accepted 6→9；report 532→732 accepted 5→7；stopped=null
+alias 复验 exit=0           DFC_REPORTER_STATE_DIR 生效，alias/ 下生成 dfc-report.state.json、dfc-worker.state.json
+```
+
+注：`A68_PHASE=full` 进程 rc=1 是脚本自身把 `a68-full.json` 写进满盘 tmpfs 失败所致（`OSError: [Errno 28]`），两轮产品上送均 `exit=0`，非产品失败；`A68_OUT` 指到满盘目录属于夹具布局问题，已按原文如实记录。
+
+## 残留（需设计/实现侧定案）
+
+- `dfc/cli/reporter.py:2662-2672`：`_load_state` 阶段状态文件不可读（含「状态目录路径是普通文件」）只打无 code 的 ERROR 并 `return 1`，与「状态不可用必须给可检索 code」的口径不一致；建议补 `reporter.state_unusable`（与 `reporter.state_dir_unusable` 区分：前者是读不出、后者是建不出）。
+- 本次复验仍走夹具注入 transport（真实 TLS 与真实 ack 校验强度未覆盖），`transport_status` 只能以单测证明；真实链路由 8899 dev 控制面因 `tls_required` 前置禁用，属既有设计（36/37 已记）。
+
+## 清理
+
+```
+sudo umount /mnt/enospc
+mount | grep enospc || echo "umount ok: no enospc mount"
+```
+
+- 本次未触碰 81244/85456/85248/75576/82244/54540 等运行进程；未改 `dfc/`、`tests/`、`docs/`、`web/`。

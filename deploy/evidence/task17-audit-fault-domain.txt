@@ -1,0 +1,252 @@
+# 台账 17 — 审计独立故障域 · WSL 独立盘真机演练（2026-12-06 10:59–11:04，WSL Ubuntu-20.04）
+
+结论：**通过（Linux/独立盘路径）**。① 审计卷建在 WSL 根盘（独立虚拟盘 /dev/sdd）上，导出到
+`~/dfc-audit/evidence`、`verify --offline` 验链通过；② 证据目录 chattr +i 后再次导出**明确失败**
+（exit 2，`kind=config`，`[Errno 1] Operation not permitted`），不是静默跳过；③ 停掉 PG 后
+`verify --offline` 仍 exit 0，证明取证不依赖被审计库；PG 已重启（PID 32935，55432 在听）。
+未覆盖：heads.log 无签名（可回滚，见 §5）、真 WORM 介质、与 PG 的 CAS 行比对、独立主机/凭据。
+
+**替代关系**：本文件替代 `deploy/evidence/task01-audit-fault-domain.txt` 与
+`deploy/evidence/real-machine-checklist.md` 第 15 行（清单 #1 / 台账 17）作为第 17 条的现行记录；
+task01 保留为历史记录，仍是有效的 **Windows/D: 路径** 变体（icacls 只读、无停库步骤），
+本文件补充的是 **Linux 独立盘 + chattr 不可变 + 停库离线取证** 三项新证据，二者冲突处以本文件为准。
+
+## 0) 环境与独立性事实
+
+| 项 | 值 |
+| --- | --- |
+| WSL | Ubuntu-20.04，用户 xcl（uid 1000，sudo 可用） |
+| 审计卷 | `/home/xcl/dfc-audit/{journal,evidence,worms}`，设备号 dev=830（`/dev/sdd`，ext4） |
+| PG 数据 | `/home/xcl/pg17data`（`/home/xcl/pg17/bin`，端口 55432，socket `/tmp`） |
+| Windows 共享盘 | `/mnt/d` dev=45（**不同设备**，本次未用） |
+| Python | `/usr/local/bin/python3.14`（3.14.7；需 py>=3.11），`PYTHONPATH=<repo>` |
+
+**独立性口径（必须如实说明）**：审计卷与 PG 数据目录**同在一块 WSL 虚拟盘 /dev/sdd**、同一个 ext4
+文件系统上，只做到「目录级隔离 + 不依赖 PG 运行」。它独立于 Windows 盘与仓库（`/mnt/c`），
+但**不是**独立物理设备：/dev/sdd 的 VHDX 整体损坏时，审计日志与被审计库会一起丢。
+要主张真正的「独立故障域」，还需把 evidence/journal 落到另一块盘（如 dev=45 的 /mnt/d）或远端只追加服务。
+
+## 1) 建审计卷与主密钥
+
+$ mkdir -p ~/dfc-audit/{journal,evidence,worms}
+$ openssl rand -hex 32 > ~/dfc-audit/journal.key && chmod 600 ~/dfc-audit/journal.key
+$ ls -l ~/dfc-audit/journal.key
+-rw------- 1 xcl xcl 65 ... journal.key          ← 64 位十六进制 + 换行，权限 0600
+公钥（写入 evidence/keys/k1.pub）：MZ5eHLydTDbewuSYm7ZmutWrOgYo0Nnx8UFHsN9YG2E=
+
+**注意（踩到的配置缺口）**：任务书里的 `openssl rand -out ~/dfc-audit/journal.key 32` 生成的是
+**32 字节原始二进制**，产品直接拒收，且不是结构化错误而是 traceback：
+
+$ printf 'x' | openssl rand -out /tmp/t17keytest/raw.key 32   # 实际为 raw 32B
+$ env DFC_JOURNAL_DIR=/tmp/t17keytest/journal DFC_JOURNAL_KEY_FILE=/tmp/t17keytest/raw.key python3.14 -m dfc.cli.audit verify --offline
+Traceback (most recent call last):
+  ...
+  File ".../dfc/config.py", line 521, in validate_journal_key_file
+    credential_files.read_credential_file(target)
+  File ".../dfc/services/security/credential_files.py", line 170, in read_credential_file
+    text = raw.decode("utf-8")
+UnicodeDecodeError: 'utf-8' codec can't decode byte 0xb7 in position 0: invalid start byte
+dfc.config.ConfigError: DFC_JOURNAL_KEY_FILE 不被接受：凭据文件不是 UTF-8 文本：/tmp/t17keytest/raw.key
+exit 1
+
+密钥必须是 **十六进制或 base64 文本**（32 字节种子）。用 raw 二进制时退出码是 1（import 期抛错），
+不是文档承诺的 2（EXIT_CONFIG）。
+
+## 2) 产生审计事件（写 journal，Ed25519 逐条签名）
+
+用 SDK 直接播种 3 条（驱动脚本 `/tmp/t17_append.py`，不入库、不进仓库；未起 API/worker 的原因见 §6）：
+
+from dfc.services.workspace import journal_service
+svc = journal_service.service_at(Path("/home/xcl/dfc-audit/journal"), KEY_HEX, "k1")
+svc.append(event_type="workspace.purge", event_id="t17-evidence-001", workspace_id="ws-t17-alpha", ...)
+
+结果：3 条记录、逐条 sig_len=88（Ed25519），`verify_chain` 通过：
+
+| 记录 | workspace_id | record_hash |
+| --- | --- | --- |
+| t17-evidence-001 | ws-t17-alpha | c24469a80cc83295bf18ccd464c2f44a87d43d2dda6898e188bc3ffa160cb38d |
+| t17-evidence-002 | ws-t17-beta | c372cf9eb03b0e50171f18eefba038d9e6f795a7133ebe634013f21b88d4a489 |
+| t17-evidence-003 | ws-t17-gamma | 55bab8b4df13a23fa94d90467958f016ecb3996f6b66a8f6f1e79c47c28190fb |
+
+journal 目录：`records.log`（3 行 + 末尾 head）、`head.json`、`keys/k1.pub`。
+
+## 3) ① 导出 + 离线验链
+
+$ export DFC_ENV=dev DFC_DB_DSN=postgresql://postgres:111111@127.0.0.1:55432/dfc \
+         DFC_JOURNAL_DIR=$HOME/dfc-audit/journal DFC_JOURNAL_KEY_FILE=$HOME/dfc-audit/journal.key \
+         DFC_JOURNAL_EXPORT_DIR=$HOME/dfc-audit/evidence
+$ python3.14 -m dfc.cli.audit export
+{"ts": "...", "event": "audit_export_conclusion", "appended": 3, "records": 3, "head_sequence": 3,
+ "head_record_hash": "55bab8b4…", "records_log": "…/evidence/records.log", "heads_log": "…/heads.log"}
+exit 0
+
+证据目录内容（首次导出生成目录 0755；演练收尾为 0700，文件全部 0600）：
+
+$ stat -c '%A %s %n' ~/dfc-audit/evidence ~/dfc-audit/evidence/* ~/dfc-audit/evidence/keys/*
+drwx------ 4096 /home/xcl/dfc-audit/evidence
+-rw------- 374  /home/xcl/dfc-audit/evidence/heads.log     ← 2 行（两次导出点）
+drwxr-xr-x 4096 /home/xcl/dfc-audit/evidence/keys
+-rw------- 2059 /home/xcl/dfc-audit/evidence/records.log
+-rw------- 118  /home/xcl/dfc-audit/evidence/source.json
+-rw------- 44   /home/xcl/dfc-audit/evidence/keys/k1.pub
+
+$ python3.14 -m dfc.cli.audit verify --offline
+{"event": "audit_verify_chain", "source": "export", "record_count": 3, "head_sequence": 3,
+ "head_entries": 1, "problems": [], "warnings": [], "ok": true, "deep": false, "offline": true}
+{"event": "audit_verify_conclusion", "ok": true, "pg_checked": false, "conclusion":
+ "仅凭本地/导出文件：链自校验通过（游标连续、前序 hash 相连、逐条验签）；未与 PG CAS 行比对（--offline），
+  不能据此宣称 PG 侧已确认"}
+exit 0
+
+**幂等性复核**：再导出一次 → `appended=0 records=3`，heads.log 追加第 2 行，记录 hash 不变
+（只追加、不重写既有证据）。
+
+**证据目录自包含**：不配 `DFC_JOURNAL_DIR`、不配密钥，只给 `DFC_JOURNAL_EXPORT_DIR` 跑
+`verify --offline` 仍 exit 0（验签用的是 evidence 内的 `keys/k1.pub`）→ 取证机无需原 journal 与私钥。
+
+**篡改可判**：复制 evidence 到 /tmp/t17-tamper，翻转 record-002 一个字节后：
+ok=false，`记录 t17-evidence-002 的 record_hash 与内容不符（被篡改或落盘损坏）`，**exit 6**（EXIT_EVIDENCE）。
+这条把「证据坏」与「配置坏（2）」清楚分开。
+
+## 4) ② 不可写即停（含 chmod 500 的失败教训）
+
+(a) `chattr +i`（WSL / 是 ext4，生效）：
+
+$ chattr +i ~/dfc-audit/evidence && lsattr -d ~/dfc-audit/evidence
+----i---------e----- /home/xcl/dfc-audit/evidence
+$ touch ~/dfc-audit/evidence/probe
+touch: cannot touch '.../probe': Permission denied                    exit 1
+
+$ python3.14 -m dfc.cli.audit export
+{"ts": "2026-12-06 11:02:26", "event": "audit_verify_error", "exit_code": 2, "kind": "config",
+ "error": "导出目录不可用：/home/xcl/dfc-audit/evidence（[Errno 1] Operation not permitted:
+           '/home/xcl/dfc-audit/evidence/.export.lock'）"}
+exit 2
+
+失败点是 `_export_lock` 的 O_CREAT|O_EXCL（`dfc/services/audit_fault_domain.py:442-479`）→ 目录不可写就
+**明确失败**，没有跳过、也没有假成功。目录被锁后离线验链仍 exit 0（只读校验不被不可变属性挡住）。
+
+副作用核查（关键）：失败前后
+$ sha256sum -c   ← 记录/头文件摘要
+records.log 90595f1d80a0544d383e6e711d65c463ad74b82522bd0b242a17b5f8fa2a8a76 OK
+heads.log   e076375c6bbae791ebdb004692e001920d0a30c78d195ffe43e4241f12a494af OK
+即失败导出没有留下半条记录/半个 head，也没有残留 `.export.lock`（现已解除 immutable，
+`lsattr` 为 `----------------e-----`，evidence 目录仍 0700）。
+
+(b) `chmod 500`（做不到「不可写即停」——这不是产品缺陷，而是测法无效，记录避免后人踩坑）：
+
+$ chmod 500 ~/dfc-audit/evidence
+$ touch ~/dfc-audit/evidence/probe     → Permission denied（符合预期）
+$ mv ~/dfc-audit/evidence ~/dfc-audit/evidence.moved
+exit 0                                  ← **目录重命名成功**
+$ mv ~/dfc-audit/evidence.moved ~/dfc-audit/evidence && chmod 700 …
+
+结论：POSIX 权限位不保护父目录里的 rename/替换，只有 `chattr +i`（或真 WORM 介质/远端只追加）
+能挡住「换掉整个目录」；产品侧也没有跨次导出绑定目录身份，见 §5。
+
+## 5) ③ 停 PG 后仍可取证
+
+$ ~/pg17/bin/pg_isready -h 127.0.0.1 -p 55432         → 127.0.0.1:55432 - accepting connections (rc=0)
+$ sudo -u xcl ~/pg17/bin/pg_ctl -D ~/pg17data -m fast stop
+waiting for server to shut down.... done
+server stopped (rc=0)
+$ ~/pg17/bin/pg_isready -h 127.0.0.1 -p 55432         → no response (rc=2)
+
+$ python3.14 -m dfc.cli.audit verify --offline        → ok=true record_count=3 head_entries=2 exit 0
+$ python3.14 -m dfc.cli.audit verify                  → exit 3，pg_checked=false, ok=true
+  {"event": "audit_verify_pg_unavailable", "error": "PoolTimeout: pool initialization incomplete after 2.0 sec"}
+  （诚实降级：标出未与 PG 比对，而不是把「连不上库」说成链坏）
+
+重启：
+$ sudo -u xcl ~/pg17/bin/pg_ctl -D ~/pg17data -l /tmp/pg17-t17-restart.log \
+      -o "-p 55432 -k /tmp" start   → server started (rc=0)
+$ ~/pg17/bin/pg_isready …             → accepting connections (rc=0)，pid 32935
+$ psql -p 55432 -U postgres -d dfc -c "select count(*) from dfc_workspace_deletion_outbox" → 0
+
+### 5.1 停库时间线与归属（与 real-25 归档验证的冲突核对）
+
+停的是 **WSL 内 55432 这个实例**（`-D /home/xcl/pg17data`），由本演练执行，原因就是台账 17 的
+「停库仍可离线取证」步骤；**不是** Windows 侧另起的 pg_ctl。调用链是 Windows bash → `wsl.exe` →
+WSL 内 `/home/xcl/pg17/bin/pg_ctl`，进程本身是 WSL Linux 进程。
+
+| 时刻（CST） | 事件 | 依据 |
+| --- | --- | --- |
+| 11:02:26 | 幂等复导出（appended=0）完成，此时 PG 仍在跑 | `heads.log` 的 `last_exported_at` |
+| ~11:02:45 | `pg_ctl -D ~/pg17data -m fast stop` 发出 | 本演练命令 |
+| **11:02:49** | 干净关闭完成（shutdown checkpoint 落盘） | 重启日志 `database system was shut down at 2026-12-06 11:02:49 CST` |
+| 11:02:49–11:02:56 | **停机窗口 ≈ 7 秒**：期间 `verify --offline` exit 0；不带 `--offline` 的 verify exit 3（`PoolTimeout`，标 `pg_checked=false`） | 本演练输出 |
+| **11:02:56.626** | 重启为新 postmaster **pid 32935**，11:02:56.703 ready | `/tmp/pg17-t17-restart.log` |
+| 11:03:11 | SIGHUP reload，`archive_command` 变为 `/home/xcl/pitr/archive/…` | 同一日志（**real-25 的配置**，本演练未改归档参数） |
+| 11:04:07 / 11:04:10 | 停机窗口之后复核：真实 evidence 与篡改/回滚副本的 verify | §3、§6 输出 |
+
+对 real-25 的影响与说明：
+- 本演练的 stop 是 `-m fast`（推 checkpoint 后关），会照常归档待写 WAL；若 real-25 在 11:02:49
+  前后统计 `pg_stat_archiver`，可能看到本演练停库时多归档的 1 段 WAL，以及一次时间线内的干净重启
+  （时间线未推进：停机/启动都在同一条 timeline，没有 promote）。
+- 重启只传 `-o "-p 55432 -k /tmp"`（端口/socket），**没有**覆盖 `archive_mode/archive_command`；
+  11:03:11 的 reload 把 real-25 的 `archive_command` 生效，说明他们的 ALTER SYSTEM 设置在停机前已在
+  `postgresql.auto.conf` 中，停机未丢失。
+- 日志里 11:02:56 / 11:04:10 / 11:05:14 的 `FATAL: role "xcl" does not exist` 是本演练
+  `pg_isready` 以默认 OS 用户 xcl 探测造成的，不是库异常，也不是 real-25 的失败。
+- 审计侧不依赖 55432 的库内容（见 §6.1），因此这次重启/停机**不需要**重跑导出；证据文件 sha256
+  在停机前后一致。
+
+## 6) 证据链构成与缺什么
+
+- `records.log`：每行一条审计记录，含 `prev_hash` + `record_hash` + Ed25519 签名（`keys/k1.pub` 验签），
+  游标连续、前序 hash 相连 → 改/删/插单条可判（§3 篡改测试 exit 6）。
+- `heads.log`：每行一个导出点，字段只有 `sequence/record_hash/records/exported_at/source_dir`
+  （`dfc/services/audit_fault_domain.py:559-566`）——**没有签名、没有链、没有外部锚**。
+- `source.json`：记 journal 来源目录；`keys/k1.pub` 让证据自包含。
+
+**缺什么（实测证据）**：把 heads.log 只留最后一行（删掉更早的导出点，等于抹掉「曾经导出过 X 次」）：
+
+$ tail -n 1 ~/dfc-audit/evidence/heads.log > /tmp/t17-headroll/heads.log
+$ verify --offline → ok=true, head_entries=1, exit 0
+
+所以 heads.log 只能防「头部不前进/乱序」，防不了回滚；`_check_heads`
+（`dfc/services/audit_fault_domain.py:254-292`）也只做单调性与「末行==tail」校验。补法：heads 链式签名
+或把 head 签名后外锚（另一台机器/时间戳/透明日志），并在 verify 里对 heads 计数与 records 做交叉核对。
+
+### 6.1 与 55432 库内容解耦（为何停库/重启不必重跑）
+
+- 3 条审计记录由本演练用 SDK **本地播种**写入 `~/dfc-audit/journal`（`records.log` 自持 prev_hash 与
+  Ed25519 签名），不是从 PG 表里 SELECT 出来的；`dfc_workspace_deletion_outbox` 全程 0 行。
+- `export` 只读 journal 目录追加到 evidence；`--offline` 的 verify 在 `dfc/cli/audit.py:188-202`
+  直接返回，**不建连接池**（停机窗口内 exit 0 即为证）。真正碰 PG 的只有可选的行级比对
+  （`--records`/非 offline），而本库没有可比对的行。
+- 停机前后 `records.log`/`heads.log` 的 sha256 不变（§4），所以重启后无需再导出或重跑；
+  11:04 的复核已是在新 postmaster 上跑通的。
+
+## 7) 发现的实现/配置缺口（file:line）
+
+| # | 缺口 | 位置 | 影响 |
+| --- | --- | --- | --- |
+| 1 | heads.log 无签名/无外锚，可整段回滚；verify 不发现 | `dfc/services/audit_fault_domain.py:559-566`、`:254-292` | 抹掉「导出过几次」不可判（§6 实测 exit 0） |
+| 2 | 权限失败映射为 `kind=config`/exit 2，而非 EXIT_EVIDENCE 6 | `dfc/services/audit_fault_domain.py:467`、`dfc/cli/audit.py:47` | 告警侧难区分「配置错」与「证据域被攻陷/介质只读」，WORM 退化会被当配置噪声 |
+| 3 | 主密钥文件校验在 import 期执行，坏密钥 = traceback + exit 1 | `dfc/config.py:542`（`:508-523`） | 文档承诺的 EXIT_CONFIG(2) 拿不到；裸 32 字节 `openssl rand -out` 写法直接崩 |
+| 4 | 密钥只接受 hex/base64 文本，raw 32 字节被拒 | `dfc/services/security/credential_files.py:170-172`、`dfc/services/workspace/journal_service.py:93-125` | 部署脚本最自然的写法失败（§1） |
+| 5 | 追加只 fsync 文件，不 fsync 目录；也不绑定目录 inode，`_bind_source` 只比对 source_dir 字符串 | `dfc/services/audit_fault_domain.py:409-439`、`:577-604` | 断电可能丢目录项；换掉整个 evidence 目录（同名同内容）不会被识别（§4b 已证 rename 可行） |
+| 6 | 取证目录与 PG 数据同盘（本次部署），无跨设备/跨主机强制 | 部署选择，非代码 | 单盘损坏时审计与被审计库同亡；只能靠运维放到另一块盘 |
+| 7 | 未与 PG CAS 行比对（outbox 空，只能 --offline） | 环境 | 「PG 侧已确认」未证；仅证「文件链自洽」 |
+| 8 | 无密钥轮换/历史公钥集合验证、无真 WORM 介质、无独立凭据域 | 设计未覆盖 | 私钥与被审计机同域时，「谁签的」强度有限 |
+
+## 8) 未覆盖项（明确声明）
+
+- heads.log 签名/外锚（缺，§6 已实测绕过）。
+- 真 WORM 介质（本次用 `chattr +i`，root 可解除；非硬件一次写）。
+- 独立物理设备/独立主机/独立凭据域（本次同机同盘）。
+- PG CAS 行级比对（`verify --records` 需 outbox 有行；本库 outbox 为 0 行）。
+- 密钥轮换、历史公钥、时间戳/透明日志锚定。
+
+## 9) 清理与现场
+
+- 未改产品代码，未 git commit/push，未触碰 `dfc/ tests/ docs/ web/`；仅新增本文件。
+- 临时件都在 /tmp：`/tmp/t17_append.py`、`/tmp/t17-tamper`、`/tmp/t17-headroll`、
+  `/tmp/t17keytest`、`/tmp/t17_selfcontained.sh`、`/tmp/pg17-t17-restart.log`。
+- 自起的进程：无残留（脚本均前台退出）；`~/dfc-audit/evidence` 的 immutable 已解除（`lsattr`
+  无 `i`），权限 0700，无 `.export.lock` 残留。
+- **PG 55432 保持运行**：pid 32935，`pg_isready` = accepting connections，库 `dfc` 可查。
+- 保留物：`~/dfc-audit/journal`（3 条签名记录，原 journal，含私钥 `~/dfc-audit/journal.key` 0600）
+  与 `~/dfc-audit/evidence`（本次验收证据）；`~/dfc-audit/worms` 为空占位（产品当前只写 evidence 目录，
+  未落地独立 WORM 桶策略）。

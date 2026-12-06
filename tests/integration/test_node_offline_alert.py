@@ -27,7 +27,7 @@ import psycopg
 from psycopg.types.json import Jsonb
 
 from dfc.common import timeutil
-from dfc.services.node import coordinator
+from dfc.services.node import coordinator, heartbeat_ingest, heartbeat_wire
 from dfc.store.pg import Database
 
 import support
@@ -134,6 +134,30 @@ async def _accept(dsn: str, node_id: str, identity: dict[str, Any], payload: dic
     try:
         async with db.transaction() as conn:
             return await coordinator.accept_report(conn, node_id, identity, payload)
+    finally:
+        await db.close()
+
+
+async def _heartbeat(
+    dsn: str,
+    node_id: str,
+    identity: dict[str, Any],
+    *,
+    seq: int = 1,
+    nonce: str = "hb-1",
+    boot_id: str = "boot-a",
+):
+    """独立心跳通道（§9.13.0）：恢复只认它，不认 `reports`。"""
+    db = Database(dsn, name="node-alert-test", min_size=1, max_size=1)
+    await db.open()
+    try:
+        async with db.transaction() as conn:
+            return await heartbeat_ingest.accept_heartbeat(
+                conn,
+                node_id,
+                identity,
+                heartbeat_wire.build_body(boot_id=boot_id, seq=seq, nonce=nonce),
+            )
     finally:
         await db.close()
 
@@ -259,9 +283,9 @@ def test_second_transition_reuses_the_active_alert(api_db: str) -> None:
 
 
 # --------------------------------------------------------------------------- #
-# ③ 合格报告恢复心跳 → 告警被收口
+# ③ 独立心跳恢复 → 告警被收口（只补报告不算恢复，§9.13.0）
 # --------------------------------------------------------------------------- #
-def test_qualified_report_resolves_the_alert(api_db: str) -> None:
+def test_heartbeat_resolves_the_alert_but_a_report_alone_does_not(api_db: str) -> None:
     node_id = "alert-recover"
     principal = "node-alert-recover"
     _seed_node(api_db, node_id)
@@ -269,8 +293,16 @@ def test_qualified_report_resolves_the_alert(api_db: str) -> None:
     support.run(lambda: _sweep(api_db))
     assert len(_active(api_db, node_id)) == 1
 
+    # 定稿 83 的正题：报告不再续租，只补一条合格报告不能把告警收口。
     status, receipt = support.run(
         lambda: _accept(api_db, node_id, identity, _report(seq=1, nonce="recover-1"))
+    )
+    assert status == 202
+    assert receipt["accepted"] is True
+    assert len(_active(api_db, node_id)) == 1, "只上报报告不得收口失联告警（§9.13.0）"
+
+    status, receipt = support.run(
+        lambda: _heartbeat(api_db, node_id, identity, seq=1, nonce="8f14e45f-ceea-4a1b-9f5c-0d1a2b3c4d5e")
     )
 
     assert status == 202
@@ -294,7 +326,7 @@ def test_second_outage_opens_a_new_alert(api_db: str) -> None:
     _seed_node(api_db, node_id)
     identity = _seed_identity(api_db, node_id, principal)
     support.run(lambda: _sweep(api_db))
-    support.run(lambda: _accept(api_db, node_id, identity, _report(seq=1, nonce="again-1")))
+    support.run(lambda: _heartbeat(api_db, node_id, identity, seq=1, nonce="7c9e6679-7425-40de-944b-e07fc1f90ae7"))
     first = _alerts(api_db, node_id)
     assert len(first) == 1 and first[0]["condition_state"] == "resolved"
     first_id = first[0]["id"]
@@ -345,7 +377,9 @@ def test_alert_center_lists_and_resolves_the_alert(api_db: str) -> None:
             assert item["target"] == node_id, item
             assert item["resolution_reason"] is None, item
 
-            status, receipt = await _accept(api_db, node_id, identity, _report(seq=1, nonce="center-1"))
+            status, receipt = await _heartbeat(
+                api_db, node_id, identity, seq=1, nonce="16fd2706-8baf-433b-82eb-8c7fada847da"
+            )
             assert status == 202
             assert receipt["accepted"] is True
 

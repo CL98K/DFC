@@ -29,7 +29,7 @@ import psycopg
 from psycopg.types.json import Jsonb
 
 from dfc.common import timeutil
-from dfc.services.node import coordinator, offline
+from dfc.services.node import coordinator, heartbeat_ingest, heartbeat_wire, offline
 from dfc.store.pg import Database
 
 import support
@@ -129,6 +129,30 @@ async def _resolve(dsn: str, node_id: str) -> tuple[str, ...]:
     await db.open()
     try:
         return await offline.resolve(db, node_id, now=timeutil.utcnow())
+    finally:
+        await db.close()
+
+
+async def _heartbeat(
+    dsn: str,
+    node_id: str,
+    identity: dict[str, Any],
+    *,
+    seq: int = 1,
+    nonce: str = "hb-1",
+    boot_id: str = "boot-a",
+):
+    """独立心跳通道（§9.13.0）；恢复与 `heartbeat_recovered` 证据只由它产生。"""
+    db = Database(dsn, name="node-offline-test", min_size=1, max_size=1)
+    await db.open()
+    try:
+        async with db.transaction() as conn:
+            return await heartbeat_ingest.accept_heartbeat(
+                conn,
+                node_id,
+                identity,
+                heartbeat_wire.build_body(boot_id=boot_id, seq=seq, nonce=nonce),
+            )
     finally:
         await db.close()
 
@@ -333,8 +357,16 @@ def test_fresh_heartbeat_resolves_with_heartbeat_recovered(api_db: str) -> None:
     support.run(lambda: _sweep(api_db))
     assert len(_active(api_db, node_id)) == 1
 
+    # 只补一条合格报告不算恢复：§9.13.0 规定 reports 永不续租。
     status, receipt = support.run(
         lambda: _accept(api_db, node_id, identity, _report(seq=1, nonce="recover-1"))
+    )
+    assert status == 202, receipt
+    assert receipt["accepted"] is True
+    assert len(_active(api_db, node_id)) == 1, "只上报报告不得收口失联告警（§9.13.0）"
+
+    status, receipt = support.run(
+        lambda: _heartbeat(api_db, node_id, identity, seq=1, nonce="a3f1c2d4-1111-4c2b-9a77-2b8f5c6d7e8f")
     )
     assert status == 202, receipt
     assert receipt["accepted"] is True

@@ -295,8 +295,12 @@ class TickDb(ChainDb):
         return []
 
     async def fetch_one(self, sql: str, params: tuple = ()):
-        if "FROM dfc_execution WHERE id" in " ".join(sql.split()):
+        text = " ".join(sql.split())
+        if "FROM dfc_execution WHERE id" in text:
             return {"flow_id": "flow_1", "release": "r1"}
+        if "dfc_flow_release" in text:
+            # 运行期门禁要 `workspace_id`（查跨空间引用是否已撤销）+ 冻结快照本体。
+            return {"workspace_id": "ws_1", "snapshot_json": self.snapshot}
         return None
 
     async def fetch_value(self, sql: str, params: tuple = ()):

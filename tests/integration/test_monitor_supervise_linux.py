@@ -119,10 +119,14 @@ def _build(
     monkeypatch.setenv("DFC_SHIM_SLEEP_SEQ", sleep_seq)
     monkeypatch.setenv("DFC_SHIM_STATE", str(tmp_path / "runs.txt"))
     monkeypatch.setenv("DFC_SHIM_RUNS", str(tmp_path / "runs.log"))
+    role_dir = tmp_path / "roles"
+    role_dir.mkdir(exist_ok=True)
+    (role_dir / "dfc-api.env").write_text("DFC_ENV=test\nDFC_DB_DSN=dbname=shim_test\n", encoding="utf-8")
     return monitor.Supervisor(
         node_id="node-monitor-linux",
         roles=("api",),
         python=_write_launcher(tmp_path),
+        role_env_dir=str(role_dir),
         max_failures=max_failures,
         interval=interval,
         stable_seconds=stable_seconds,

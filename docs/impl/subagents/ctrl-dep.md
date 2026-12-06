@@ -23,7 +23,7 @@
 | 断言位置 | 断言 | 依据 |
 | --- | --- | --- |
 | `test_controlled_dependency.py:389` | 非成员建引用的 `admission == "classification_shared"` | `docs/design/接口契约.md:1598`（仅 published 算子/模型保留分类共享例外）；`docs/design/接口契约.md:1582` |
-| `:392` | `admission != "super"` | `docs/design/数织云DFC架构设计.md:178`、`docs/design/未决项.md:42`（不冒用 SUPER） |
+| `:392` | `admission != "super"` | `docs/design/数织云DFC架构设计.md` §2.1（不冒用 SUPER；原辅助清单已归并主设计，不改变本历史断言） |
 | `:394-396` | `source_version_id == "v1"`、`state == "active"`、`source_contract_hash` 等于本地手算的合约摘要 | `docs/design/测试与验收.md:407`（固定到精确版本）、`docs/design/接口契约.md:1599` |
 | `:401`（`_assert_dependency_usable`，定义 `:362`） | 这条依赖**被执行的冻结复验接受**：真跑 `dfc/services/exec/execution.py:751-790` 的 `_assert_references_usable`（事务内）→ `dfc/services/workspace/guard.py:307-362` 的 `assert_references_usable` | `docs/design/测试与验收.md:407`「既有精确版本持久引用仍按执行合同可用」；`docs/design/接口契约.md:1582`「每次执行冻结都重验」 |
 | `:408` | 同一时刻 `GET /models/mdl_ctrl_dep` 的键集**恰好**是 `SHARED_MODEL_KEYS`（10 键，`dfc/services/model/shared.py:35-46`） | `docs/design/数织云DFC架构设计.md:176`（统一只返 contract DTO） |

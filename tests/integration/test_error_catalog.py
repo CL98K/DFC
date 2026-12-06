@@ -20,13 +20,22 @@
 
 from __future__ import annotations
 
+import json
+import logging
 import re
 import uuid
 from pathlib import Path
 
+import pytest
+import tornado.web
+from tornado.httpclient import AsyncHTTPClient
+from tornado.httpserver import HTTPServer
+from tornado.netutil import bind_sockets
+
 import support
 
-from dfc.common.errors import ERR_SPEC
+from dfc.common.errors import ERR_SPEC, INTERNAL_ERR, INTERNAL_MESSAGE
+from dfc.web.handlers.base import ApiHandler
 
 #: 仓库根（`tests/integration/` 往上两级）
 ROOT = Path(__file__).resolve().parents[2]
@@ -55,6 +64,13 @@ INTERNAL_ONLY = {
 
 #: 无调用点：全仓（除本表）零出现，契约正文也没有这三个/两个码，登记保留待与设计方确认。
 UNUSED = {
+    # 设计 §8.2.6（61 项）定稿的三条专用拒绝：已登记进 `ERR_SPEC`，但当前仓库没有
+    # 抛点（没有 `dfc/services/catalog`、`dfc/services/registry`，`dfc/services/resource`
+    # 也无「产物回收」概念），契约正文同样未收录，故先列在「无调用点」账目里，
+    # 待设计方回填 §3.2 / §8.2.6 后再接真实抛点。
+    "catalog.query.invalid",
+    "registry.entry_backlog",
+    "resource.artifact_reclaim_pending",
     "bus.invalid_window",
     "bus.schema_unsupported",
     "bus.window_unavailable",
@@ -253,3 +269,73 @@ def test_endpoint_errors_are_all_contract_registered(api_db: str, monkeypatch) -
             assert actual == expected, actual
 
     support.run(_main)
+
+# --------------------------------------------------------------------------- §8.2.6
+
+
+def test_section_8_2_6_codes_are_registered() -> None:
+    """设计 §8.2.6（61 项定稿）：目录查询、注册表积压、产物回收三条专用拒绝必须已登记。
+
+    这三条此前没有专用码，只能落到泛化的 `common.internal_error`（500 + 同一句
+    「服务端处理失败」），运维无法从响应或日志里区分是「查询语法错」还是「回收未完成」。
+    """
+
+    expected = {
+        "catalog.query.invalid": 400,
+        "registry.entry_backlog": 409,
+        "resource.artifact_reclaim_pending": 503,
+    }
+    missing = sorted(code for code in expected if code not in ERR_SPEC)
+    assert missing == [], f"§8.2.6 的码未登记（抛出来会 500）：{missing}"
+    wrong = {
+        code: ERR_SPEC[code][0]
+        for code, status in expected.items()
+        if ERR_SPEC[code][0] != status
+    }
+    assert wrong == {}, f"§8.2.6 的码状态与设计不一致：{wrong}"
+    for code in sorted(expected):
+        assert ERR_SPEC[code][1], f"{code} 缺默认文案"
+
+
+def test_unhandled_exception_log_carries_code(caplog: pytest.LogCaptureFixture) -> None:
+    """未捕获异常：响应 `err` 仍是安全信封，日志行必须带 `code=`，`detail` 不进响应。"""
+
+    class _BoomHandler(ApiHandler):
+        anonymous = True
+
+        async def get(self) -> None:
+            raise RuntimeError("boom: §8.2.6 日志码探针")
+
+    async def scenario() -> None:
+        app = tornado.web.Application([(r"/api/v1/_probe/code-boom", _BoomHandler)])
+        sockets = bind_sockets(0, "127.0.0.1")
+        server = HTTPServer(app)
+        server.add_sockets(sockets)
+        port = sockets[0].getsockname()[1]
+        client = AsyncHTTPClient()
+        try:
+            caplog.clear()
+            resp = await client.fetch(
+                f"http://127.0.0.1:{port}/api/v1/_probe/code-boom", raise_error=False
+            )
+            body = json.loads(resp.body)
+            assert resp.code == 500, (resp.code, body)
+            assert body["err"] == INTERNAL_ERR, body
+            assert body["message"] == INTERNAL_MESSAGE, body
+            assert "boom" not in body["message"], body
+
+            errors = [r for r in caplog.records if r.levelno >= logging.ERROR]
+            logged = [r.getMessage() for r in errors if f"code={INTERNAL_ERR}" in r.getMessage()]
+            assert logged, [
+                (r.name, r.getMessage()) for r in caplog.records if r.levelno >= logging.ERROR
+            ]
+            # detail 只进日志：异常原文出现在日志里，但绝不出现在响应体。
+            assert any("boom" in r.getMessage() for r in caplog.records), [
+                r.getMessage() for r in caplog.records
+            ]
+        finally:
+            client.close()
+            server.stop()
+
+    caplog.set_level(logging.DEBUG)
+    support.run(scenario)

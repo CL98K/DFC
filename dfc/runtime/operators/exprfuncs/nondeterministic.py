@@ -46,14 +46,24 @@ from __future__ import annotations
 
 import datetime as dt
 import hashlib
+import hmac
 import json
 import random
 import time
 from typing import Any
 
-from . import FunctionSpec, register, undefined
+from . import FunctionSpec, error_type, register, undefined
 
 _UTC = dt.timezone.utc
+
+#: 执行上下文版本与派生算法（设计 `:712`/`:716`）。名字要与合同逐字一致：它们会出现在
+#: 冻结执行元数据里，改字就等于改合同版本。
+EVAL_CONTEXT_VERSION = "dfc-eval-context-v1"
+RNG_ALGORITHM = "hmac-sha256-counter-v1"
+
+#: `$random` / `$shuffle` 的派生子流域名（`:716`）。
+_DOMAIN_RANDOM = "random"
+_DOMAIN_SHUFFLE = "shuffle"
 
 #: 快照在 `ctx` 上的属性名（其余模块不读，纯私有）。
 _ATTR = "_exprfuncs_nondet"
@@ -84,13 +94,96 @@ class _DefaultRandom:
         return out
 
 
+def _identity_text(identity: Any) -> str:
+    """身份数组的 JCS UTF-8 形状（`:714`）：紧凑分隔符、无空格，键序无关（这里是数组）。"""
+    return json.dumps(list(identity), ensure_ascii=False, separators=(",", ":"), default=str)
+
+
+def _value_codec(value: Any) -> str:
+    """冻结值 codec 的稳定文本（`$shuffle` 的 `argument_digest` 取它的 SHA-256）。"""
+    text = _canonical(value)
+    return text if text is not None else repr(value)
+
+
+class _HmacCounterRandom:
+    """`hmac-sha256-counter-v1` 派生随机源（设计 `:716`）。
+
+    `K = HMAC-SHA256(bytes.fromhex(seed_hex), eval_identity_bytes)`，子流第 i 块是
+    `HMAC-SHA256(K, JCS_UTF8([domain, argument_digest, str(i)]))`。每条子流（domain +
+    参数摘要）各自计数：`$random` 取一次样、`$shuffle` 只吃自己的块，两者互不消费对方
+    序列（合同要求「不与 `$random` 共享计数」）。
+
+    不用 `random.Random(seed)`：Python 的 Mersenne Twister 输出在跨版本/跨平台上是
+    实现细节，而可复现要求「逐值相同」，只能钉死算式。
+    """
+
+    def __init__(self, seed_hex: str, identity: Any) -> None:
+        try:
+            seed = bytes.fromhex(str(seed_hex))
+        except ValueError as exc:  # 不是十六进制 → 配置错，不是数据问题
+            raise error_type()("spec_invalid", f"执行 seed_hex 不是合法十六进制：{exc}") from exc
+        if not seed:
+            raise error_type()("spec_invalid", "执行 seed_hex 不能为空")
+        self.seed_hex = str(seed_hex)
+        self._key = hmac.new(seed, _identity_text(identity).encode("utf-8"), hashlib.sha256).digest()
+        self._counters: dict[tuple[str, str], int] = {}
+
+    def _next_block(self, domain: str, argument_digest: str) -> bytes:
+        key = (domain, argument_digest)
+        index = self._counters.get(key, 0)
+        self._counters[key] = index + 1
+        message = json.dumps(
+            [domain, argument_digest, str(index)], ensure_ascii=False, separators=(",", ":")
+        )
+        return hmac.new(self._key, message.encode("utf-8"), hashlib.sha256).digest()
+
+    def random(self) -> float:
+        """第 0 块大端前 64 位的高 53 位 / 2^53（`:716`），结果在 `[0, 1)`。"""
+        block = self._next_block(_DOMAIN_RANDOM, "")
+        return (int.from_bytes(block, "big") >> (256 - 53)) / float(1 << 53)
+
+    def shuffle(self, items: list[Any]) -> list[Any]:
+        """逆向 Fisher-Yates；每步用下一块 256-bit 整数并对长度做拒绝采样（`:716`）。"""
+        out = list(items)
+        digest = hashlib.sha256(_value_codec(list(items)).encode("utf-8")).hexdigest()
+        for size in range(len(out), 1, -1):
+            chosen = self._uniform_index(digest, size)
+            out[size - 1], out[chosen] = out[chosen], out[size - 1]
+        return out
+
+    def _uniform_index(self, digest: str, size: int) -> int:
+        """`[0, size)` 上的无偏取值：`x >= 2^256 - (2^256 mod size)` 就重取。"""
+        limit = (1 << 256) - ((1 << 256) % size)
+        while True:
+            drawn = int.from_bytes(self._next_block(_DOMAIN_SHUFFLE, digest), "big")
+            if drawn < limit:
+                return drawn % size
+
+
 class _Snapshot:
     """一次求值内的非确定值快照。"""
 
-    def __init__(self, *, seed: Any = 0, clock: Any = None, rng: Any = None) -> None:
+    def __init__(
+        self,
+        *,
+        seed: Any = 0,
+        clock: Any = None,
+        rng: Any = None,
+        seed_hex: str | None = None,
+        identity: Any = None,
+    ) -> None:
         self.seed = seed
+        self.seed_hex = seed_hex
+        self.identity = identity
         self.clock = _DefaultClock() if clock is None else clock
-        self.rng = _DefaultRandom(seed) if rng is None else rng
+        if rng is not None:
+            self.rng = rng
+        elif seed_hex is not None:
+            # 冻结执行上下文：逐值可复现（重试/接管复用同一 seed 与身份）。
+            self.rng = _HmacCounterRandom(seed_hex, identity)
+        else:
+            # 没有冻结上下文 = 非重放默认（独立表达式调试接口），不得当成生产回落。
+            self.rng = _DefaultRandom(seed)
         self._now: int | None = None
         self._random: float | None = None
         self._shuffles: dict[str, list[Any]] = {}
@@ -134,7 +227,11 @@ def _canonical(value: Any) -> str | None:
 
 
 def _seed_of(ctx: Any) -> int:
-    """跨求值默认种子：行内容摘要（同一行重跑同结果，不同行不同）。"""
+    """**非重放默认**的种子：行内容摘要（仅独立表达式调试用）。
+
+    生产 execution 必须走 `ctx.seed_hex`（冻结上下文，`:712`）；本函数只在没有执行
+    上下文时兜底，且 `entropy_source()` 会如实回报 `fallback`——不冒充可复现。
+    """
     row = getattr(ctx, "row", None)
     text = _canonical(row) if isinstance(row, dict) else None
     if not text:
@@ -142,23 +239,58 @@ def _seed_of(ctx: Any) -> int:
     return int.from_bytes(hashlib.blake2b(text.encode("utf-8"), digest_size=8).digest(), "big")
 
 
+def _identity_of(ctx: Any) -> list[Any] | None:
+    """把 `ctx.eval_identity`（前 7 段）与 `ctx.call_path` 拼成完整身份数组（`:714`）。"""
+    raw = getattr(ctx, "eval_identity", None)
+    if raw is None:
+        return None
+    parts = list(raw)
+    if len(parts) >= 8:  # 调用方已经给全了 8 段：只让当前 call_path 覆盖第 8 段
+        parts = parts[:7]
+    call_path = getattr(ctx, "call_path", ()) or ()
+    return parts + [[str(item) for item in call_path]]
+
+
 def _snapshot(ctx: Any) -> _Snapshot:
-    """取（或惰性挂上）本次求值的快照。`ctx is None` 时每次新建。"""
+    """取（或惰性挂上）本次求值的快照。`ctx is None` 时每次新建（真时钟 + 真随机）。"""
     if ctx is None:
         return _Snapshot()
     snapshot = getattr(ctx, _ATTR, None)
     if isinstance(snapshot, _Snapshot):
         return snapshot
+    seed_hex = getattr(ctx, "seed_hex", None)
+    identity = _identity_of(ctx)
+    if seed_hex is not None and identity is None:
+        # 有执行 seed 却建不出稳定身份：合同 `:714`「无法建立稳定身份就不能执行可复现
+        # 路径」。退回行内容种子等于把串味当复现，宁可明确失败。
+        raise error_type()(
+            "spec_invalid",
+            "可复现求值缺少求值身份（step_id/operator_instance_id/input_edge_id/"
+            "chunk_id/row_ordinal/field_id）：不能退回行内容种子（dfc-eval-context-v1 §:714）",
+        )
     snapshot = _Snapshot(
         seed=_seed_of(ctx),
         clock=getattr(ctx, "clock", None),
         rng=getattr(ctx, "rng", None),
+        seed_hex=seed_hex,
+        identity=identity,
     )
     try:
         setattr(ctx, _ATTR, snapshot)
     except (AttributeError, TypeError):  # 只读 ctx：退化为本次调用自用快照
         pass
     return snapshot
+
+
+def entropy_source(ctx: Any) -> str:
+    """本次求值的熵来源：`"frozen"`（执行冻结 seed）或 `"fallback"`（非重放默认）。
+
+    运维/证据要能一眼分辨「这次 `$random` 是不是可复现的」——审计 R19/O09 的教训是
+    「看起来接了上下文」与「真的接了」在日志里长得一样。
+    """
+    if ctx is None:
+        return "fallback"
+    return "frozen" if _snapshot(ctx).seed_hex is not None else "fallback"
 
 
 def _now(args: list[Any], ctx: Any) -> Any:

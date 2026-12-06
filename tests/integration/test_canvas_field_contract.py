@@ -104,11 +104,17 @@ def _fields() -> list[dict[str, Any]]:
     return [dict(item) for item in FIELDS]
 
 
+def _spec(fields: list[dict[str, Any]] | None = None) -> dict[str, Any]:
+    """`start`/`input`/`output` 的 `spec`：新 I/O 合同 `{structure, mapping}`。"""
+    declared = list(FIELDS if fields is None else fields)
+    return {"structure": support.io_structure(declared), "mapping": support.io_mapping(declared)}
+
+
 def _nodes_ok() -> list[dict[str, Any]]:
     """完整主干：start → input → operator → output → end（保存门禁要求各一 start/input/end）。"""
     return [
         _node_ok("n_start", "start", "输入订单", {"fields": _fields()}, 40),
-        _node_ok("n_in", "input", "接入订单", {"fields": _fields()}, 160),
+        _node_ok("n_in", "input", "接入订单", _spec(), 160),
         _node_ok(
             "n_mid",
             "operator",
@@ -116,7 +122,7 @@ def _nodes_ok() -> list[dict[str, Any]]:
             {"operator_ref": {"op": "clean", "version": 1}},
             240,
         ),
-        _node_ok("n_sink", "output", "写出", {"fields": _fields()}, 440),
+        _node_ok("n_sink", "output", "写出", _spec(), 440),
         _node_ok("n_end", "end", "结束", {}, 620),
     ]
 
@@ -259,10 +265,18 @@ async def _scenario_rename_only_merged(api: support.Api, dsn: str) -> None:
     model_id = await _create_model(api, admin, "只改名也要校验")
 
     # 直接改库，模拟历史坏图（字段缺业务名称）
-    bad_spec = json.dumps({"fields": [{"name": "qty", "type": "int"}]}, ensure_ascii=False)
+    bad_spec = json.dumps(
+        {
+            "structure": support.io_structure(
+                [{"name": "qty", "type": "int", "nullable": "false"}]
+            ),
+            "mapping": support.io_mapping([{"name": "qty", "type": "int"}]),
+        },
+        ensure_ascii=False,
+    )
     await _execute(
         dsn,
-        "UPDATE dfc_model_node SET spec_json = %s WHERE model_id = %s AND node_id = 'n_start'",
+        "UPDATE dfc_model_node SET spec_json = %s WHERE model_id = %s AND node_id = 'n_in'",
         (bad_spec, model_id),
     )
     revision = await _revision(dsn, model_id)
@@ -272,7 +286,7 @@ async def _scenario_rename_only_merged(api: support.Api, dsn: str) -> None:
         token=admin,
         body={"name": "只改名字", "expected_draft_revision": revision},
     )
-    _assert_bad(renamed, "业务名称")
+    _assert_bad(renamed, "布尔值")
 
     # 坏图没被保存：名字没变
     rows = await _fetch_all(dsn, "SELECT name FROM dfc_model WHERE id = %s", (model_id,))
@@ -294,8 +308,8 @@ async def _scenario_resource_and_operator(api: support.Api, dsn: str) -> None:
         _node_ok("r_start", "start", "输入订单", {"fields": []}, 40),
         _node_ok("r_res", "resource", "资源", {}, 240),
         _node_ok("r_vtable", "vtable", "虚拟表", {}, 440),
-        _node_ok("r_sink", "output", "写出", {"fields": []}, 640),
-        _node_ok("r_in", "input", "接入订单", {"fields": []}, 160),
+        _node_ok("r_sink", "output", "写出", _spec(), 640),
+        _node_ok("r_in", "input", "接入订单", _spec(), 160),
         _node_ok("r_end", "end", "结束", {}, 820),
     ]
     edges = [
@@ -327,7 +341,7 @@ async def _scenario_resource_and_operator(api: support.Api, dsn: str) -> None:
         "alias": "r",
     }
     nodes[0]["spec"] = {"fields": [dict(item) for item in FIELDS]}
-    nodes[3]["spec"] = {"fields": [dict(item) for item in FIELDS]}
+    nodes[3]["spec"] = _spec()
     created = await api.post(
         "/models",
         token=admin,

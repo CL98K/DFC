@@ -112,7 +112,15 @@ async def login(db, *, account: Any, password: Any, ip: str | None, ua: str | No
         # 'YYYY-MM-DD HH:MM:SS' 按会话时区（UTC）再解释一次，凭空偏 8 小时。
         (timeutil.utcnow(), ip or None, row["id"]),
     )
-    token, expires_at = await sessions.issue(db, account_text, ip, ua)
+    try:
+        token, expires_at = await sessions.issue(db, account_text, ip, ua)
+    except ApiError as err:
+        # 签发侧会再次复核账号状态（审计 S01）：禁用事务若落在上面那次 status 读
+        # 之后，这里就签不出会话。登录入口照旧留痕，再把同一条错误抛给调用方。
+        if err.err == "auth.account_disabled":
+            await sessions.record_attempt(db, account_text, ip, False, "disabled")
+            await _audit_login_failure(db, row=row, account_text=account_text, ip=ip)
+        raise
     await sessions.record_attempt(db, account_text, ip, True)
     await audit.record(
         db,

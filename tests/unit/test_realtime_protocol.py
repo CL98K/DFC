@@ -212,6 +212,10 @@ class _Providers:
         self.snapshot_calls.append(ref.name)
         return {"topic": ref.name, "seq": 0}
 
+    async def entity_authorize(self, user: dict, ref: ws.TopicRef) -> bool:
+        """实体级复核与矩阵判定同源：协议用例只关心帧的组装。"""
+        return self.authorize(user, ref)
+
     async def revision(self) -> int:
         return self.revision_value
 
@@ -220,6 +224,7 @@ def _hub(providers: _Providers) -> hub_mod.Hub:
     return hub_mod.Hub(
         snapshot_provider=providers.snapshot,
         authorizer=providers.authorize,
+        entity_authorizer=providers.entity_authorize,
         revision_provider=providers.revision,
         instance_id="i-test",
     )

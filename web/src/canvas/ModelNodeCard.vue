@@ -23,7 +23,7 @@ const props = defineProps({
   maxPorts: { type: Number, default: 3 },
 })
 
-const emit = defineEmits(['remove'])
+const emit = defineEmits(['remove', 'open-structure'])
 
 const type = computed(() => String(props.node?.type || ''))
 const typeName = computed(() => props.label || nodeTypeLabel(type.value))
@@ -39,12 +39,32 @@ const fields = computed(() => {
   return raw
     .map((f) => ({
       name: String(f?.name ?? f?.physical_name ?? ''),
+      biz: String(f?.business_name ?? '').trim(),
       type: String(f?.type ?? ''),
       nullable: f?.nullable !== false,
+      children: Array.isArray(f?.children) ? f.children : [],
     }))
     .filter((f) => f.name || f.type)
 })
 const shownFields = computed(() => fields.value.slice(0, props.maxFields))
+// 输入节点卡片只列第一层字段，最多 8 行（用户 23:22）
+const INPUT_ROWS = 8
+const shownInputFields = computed(() => fields.value.slice(0, INPUT_ROWS))
+// 「共 N 个节点」用真实总数，含嵌套子节点（用户 23:21 / 23:22）
+const fieldTotal = computed(() => {
+  const count = (list) =>
+    list.reduce((n, f) => n + 1 + (Array.isArray(f.children) ? count(f.children) : 0), 0)
+  return count(fields.value)
+})
+
+// 类型列紧凑渲染：list/array 写成 list<元素类型>，其余原样（用户 23:54）
+function typeLabel(f) {
+  const t = String(f.type || '').trim()
+  if (!t) return '—'
+  const kids = Array.isArray(f.children) ? f.children : []
+  const elem = kids.length && kids[0]?.type ? String(kids[0].type) : ''
+  return (t === 'list' || t === 'array') && elem ? `list<${elem}>` : t
+}
 
 const resource = computed(() => {
   const spec = props.node?.spec || {}
@@ -62,7 +82,6 @@ const resource = computed(() => {
 const summary = computed(() => {
   if (type.value === 'start') return '整图入口'
   if (type.value === 'end') return '整图终点'
-  if (type.value === 'input') return fields.value.length ? `${fields.value.length} 个字段` : '未声明字段'
   if (type.value === 'operator') {
     const ref = props.node?.spec?.operator_ref || {}
     if (!ref.op) return '未选算子'
@@ -136,6 +155,71 @@ const summary = computed(() => {
           <span class="node-k">数据源表</span>
           <span class="node-v" :title="`${resource.datasource}.${resource.table}`">{{ resource.datasource }}.{{ resource.table || '—' }}</span>
         </div>
+      </template>
+
+
+      <!-- 资源表：单独布局——资源身份 / 不可变版本 / 本层别名 -->
+      <template v-else-if="type === 'resource'">
+        <div class="node-kv" data-testid="node-resource">
+          <span class="node-k">资源身份</span>
+          <span class="node-v" :title="resource.id">{{ resource.id || '未选择' }}</span>
+        </div>
+        <div class="node-kv">
+          <span class="node-k">不可变版本</span>
+          <span class="node-v">{{ resource.version || '—' }}</span>
+        </div>
+        <div class="node-kv">
+          <span class="node-k">本层别名</span>
+          <span class="node-v">{{ resource.alias || '—' }}</span>
+        </div>
+        <div v-if="resource.datasource" class="node-kv">
+          <span class="node-k">数据源表</span>
+          <span class="node-v" :title="`${resource.datasource}.${resource.table}`">{{ resource.datasource }}.{{ resource.table || '—' }}</span>
+        </div>
+      </template>
+
+      <!-- 输入节点：正文列第一层字段（最多 8 行）+ 结构树入口（用户 23:22） -->
+      <template v-else-if="type === 'input'">
+        <div v-if="fields.length" class="node-field-list" data-testid="node-field-list" role="table">
+          <div class="node-field node-field-head" role="row">
+            <span class="node-field-name" role="columnheader">字段</span>
+            <span class="node-field-type" role="columnheader">类型</span>
+            <span class="node-field-biz" role="columnheader">含义</span>
+          </div>
+          <div
+            v-for="(f, i) in shownInputFields"
+            :key="`${f.name}#${i}`"
+            class="node-field"
+            role="row"
+          >
+            <span class="node-field-name" role="cell" :title="f.name">{{ f.name }}</span>
+            <span class="node-field-type" role="cell" :title="f.type || '—'">{{ typeLabel(f) }}</span>
+            <span
+              class="node-field-biz"
+              role="cell"
+              :class="{ 'is-empty': !f.biz }"
+              :title="f.biz || '—'"
+            >{{ f.biz || '—' }}</span>
+          </div>
+          <div v-if="fields.length > shownInputFields.length" class="node-dim node-field-more" data-testid="node-field-more">
+            … 还有 {{ fields.length - shownInputFields.length }} 个
+          </div>
+        </div>
+        <div v-else class="node-dim node-empty" data-testid="node-field-empty">
+          <span>尚未定义结构</span>
+          <span>导入数据后自动生成</span>
+        </div>
+        <button
+          type="button"
+          class="node-structure-link"
+          data-testid="node-structure-link"
+          :title="`打开「${title}」的结构定义`"
+          @click.stop="emit('open-structure', node.id)"
+          @mousedown.stop
+        >
+          <span class="node-structure-text">查看完整结构（{{ fieldTotal }} 个节点）</span>
+          <span class="node-structure-arrow" aria-hidden="true">›</span>
+        </button>
       </template>
 
       <!-- 其余类型：一行摘要（连接信息不在这里显示） -->
@@ -307,9 +391,127 @@ const summary = computed(() => {
   white-space: nowrap;
   font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
 }
+
 .node-dim {
   color: #94a3b8;
   font-size: 10px;
+}
+
+/* 输入节点字段表：紧凑三列（字段 34% / 类型 30% / 含义 36%），字号 12px、行高 28px、
+   细内边距 6px 8px，无表格边框与大留白；8 行封顶后滚动（用户 00:10 定稿） */
+.node-field-list {
+  display: flex;
+  flex-direction: column;
+  max-height: 252px;
+  /* 三列定宽 + 文本省略：任何列都不许把卡片撑出横向滚动（用户 00:24） */
+  overflow-x: hidden;
+  overflow-y: auto;
+  min-width: 0;
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
+  scrollbar-color: #cbd5e1 transparent;
+}
+.node-field-list::-webkit-scrollbar {
+  width: 6px;
+}
+.node-field-list::-webkit-scrollbar-thumb {
+  background: #cbd5e1;
+  border-radius: 3px;
+}
+.node-field {
+  display: grid;
+  /* table-layout: fixed 的等价物：列宽固定比例、不随内容伸缩，超出即省略 */
+  /* fr 而不是百分比：百分比 + 12px 列间距会溢出容器 12px，出现横向滚动 */
+  grid-template-columns: minmax(0, 34fr) minmax(0, 30fr) minmax(0, 36fr);
+  width: 100%;
+  min-width: 0;
+  column-gap: 6px;
+  align-items: center;
+  min-height: 28px;
+  padding: 6px 8px;
+  box-sizing: border-box;
+  /* 三列同字体族/同字号/同行高/同字重，只有「字段」列覆盖成等宽（用户 00:17） */
+  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Hiragino Sans GB",
+    "Microsoft YaHei", sans-serif;
+  font-size: 12px;
+  line-height: 20px;
+  font-weight: 400;
+}
+.node-field > span {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.node-field-head {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  background: #fff;
+  color: #94a3b8;
+}
+.node-field-name {
+  /* 唯一等宽列：字段名与抽屉/结构树一致，便于对齐识别 */
+  font-family: "JetBrains Mono", "Cascadia Code", Consolas, "Courier New", monospace;
+  color: #334155;
+}
+.node-field-head .node-field-name {
+  font-family: inherit;
+  color: inherit;
+}
+.node-field-type {
+  color: var(--dfc-text-2, #5a6a82);
+}
+.node-field-biz {
+  color: var(--dfc-text-3, #8b9ab1);
+}
+.node-field-biz.is-empty {
+  color: #cbd5e1;
+}
+.node-field-more {
+  padding: 4px 8px 6px;
+}
+
+.node-structure-link {
+  display: inline-flex;
+  align-items: center;
+  align-self: flex-start;
+  gap: 4px;
+  margin: 2px 0 0;
+  /* 与字段名起点对齐：字段行内边距 8px */
+  padding: 0 8px;
+  border: 0;
+  border-radius: 0;
+  background: none;
+  box-shadow: none;
+  color: var(--dfc-text-2, #5a6a82);
+  font-family: inherit;
+  font-size: 12px;
+  font-weight: 400;
+  line-height: 1.65;
+  text-align: left;
+  cursor: pointer;
+}
+.node-structure-link:hover,
+.node-structure-link:focus-visible {
+  color: var(--dfc-primary, #2563eb);
+  text-decoration: underline;
+}
+.node-structure-link:focus-visible {
+  outline: 1px dashed var(--dfc-primary, #2563eb);
+  outline-offset: 2px;
+}
+.node-structure-text {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.node-structure-arrow {
+  flex: 0 0 auto;
+  color: inherit;
+  font-size: 12px;
 }
 .node-empty {
   line-height: 1.6;
