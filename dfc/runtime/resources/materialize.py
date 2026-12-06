@@ -1,59 +1,33 @@
-"""资源版本的只读物化：一份冻结版本 → 本机只读 mmap 文件 + 完整行索引（D-160 / §3.2）。
+"""资源版本的只读物化：一份冻结版本 → 本机只读 mmap 版本目录（`dfc-resource-mmap-v1`）。
 
-设计依据（`docs/design/数织云DFC架构设计.md`）：
+设计依据（`docs/design/数织云DFC架构设计.md:248`，§3.2.1 快照→mmap 转换）：
 
-- `:226-231`（§3.2.1）每台 worker 机按版本生成只读 mmap 快照文件与查找索引，
-  step 子进程只读映射，**不得修改源文件**；父进程校验内容摘要、管理引用与文件生命周期；
-  **不设单资源或整机总容量上限、不提供缓存容量配置**，引用中的版本不淘汰。
-- `:232`（§3.2.2）不以资源大小作缓存门禁：本模块因此没有任何行数/字节数/容量判断，
-  只在真正分配或落盘失败时硬失败。
-- `:250-258`（§3.2.5 步骤 3 后台准备）在全部冻结候选节点准备新材料与只读 mmap，
-  **保持旧句柄可用**：产物文件名带「资源 + 冻结版本 + 源摘要」，新版本只会落成新文件，
-  旧版本文件不会被替换，旧句柄在 `close()` 之前一直可读。
-- `:270`（§3.2.4）父进程从 PostgreSQL 读取精确版本材料，**校验 SHA-256 后原子生成只读
-  mmap**；子进程仅映射并通过读接口访问。原子性由「同目录临时文件 + `os.replace`」保证，
-  打开产物的进程永远只会看到完整文件或没有文件。
-- `:256`（§3.2.3）索引构建、分配或落盘失败时**停止本次操作**，保留旧可用版本并报告
-  脱敏原因。本模块把失败统一折成 `ApiError("common.internal_error", …)`：错误文案只说
-  粗粒度原因（内存不足 / 磁盘空间不足 / 无写入权限 / 文件写入失败），不带路径、不带
-  异常文本，符合 `dfc/common/errors.py` 开头 §3.3 的「不得把异常文本、绝对路径当 message」。
-- `:248`（§3.2.1 快照→mmap 转换）父进程先核完整字节数与 SHA-256，再**第二趟顺序逐行
-  转换**。本模块因此是两趟流式：第一趟只算摘要与字节数（路径**不 `read()` 整份**），
-  第二趟用 `restricted.iter_rows` 逐行转换，行区与索引区外排到磁盘、最后按块拼成产物；
-  内存峰值只跟读块与单行有关。不构造整表 `list[dict]`，也不对资源总字节/行数设门禁。
-  失败分类也按 `:256` 分开：字节/类型/形状/字段不一致属于内容损坏（建议重发）；解析
-  窗口、内存或磁盘不足属于**本机实现能力不足**，用 `_CAPACITY` 文案，既不标成「不可
-  解码」，也不建议重发同一个版本。
-
-## 产物布局（一个小端二进制文件，整份只映射一次）
-
-```
-0   8   magic  b"DFCMATL1"
-8   4   uint32 header_len
-12  4   uint32 artifact_format（= ARTIFACT_FORMAT）
-16  8   uint64 index_len
-24  8   uint64 rows_len
-32      header（UTF-8 JSON，长度 header_len）
-32+h    index（每行一条 <QQ>：行字节在 rows 区内的偏移、长度）
-32+h+i  rows（每行一份规范化 pickle 字节，首尾相接）
-```
-
-行区按行独立编码（键排序 + `codec.PICKLE_PROTOCOL`，与 `codec.encode` 同款规范化），
-因此第 N 行可以只解那一行的字节——这正是「随机访问不全量扫描」的实现方式，而
-`dfc_resource_version.payload` 是一整条 pickle 流，没有可切分的行边界。
-
-摘要口径与库里一致：header 的 `sha256` 就是 `dfc_resource_version.sha256`
-（`codec.digest(payload)`），落盘前由调用方（`store.materialize_version`）用
-`verify_payload_bytes` 与登记值核对过；header 另记 `index_sha256` 与 `rows_sha256`
-两个产物自身摘要，打开时逐个复核，文件被改一个字节就会被发现。
+- 派生产物是一个**版本目录**，根下必有 `rows.bin` 与 `offsets.bin`，另有 `meta.json`
+  与 JCS 的 `manifest.json`；不在根 `files` 里的只有 manifest 自己。
+- `rows.bin` 顺次保存每行的**完整规范 MessagePack 行数组字节**（按冻结列序取值的数组，
+  不含总 envelope、不含每行长度前缀）；`offsets.bin` 是 N+1 个小端 uint64 行偏移，首项 0、
+  末项等于 `rows.bin` 长度，其余严格递增；空资源只有偏移 0。
+- `manifest.json` 是 JCS（`dfc/common/jsonx.py`）UTF-8 字节，精确键
+  `{format, codec_version, schema_sha256, payload_sha256, payload_size, row_count, files, indexes}`；
+  `files`/`indexes` 分别按 name/binding_id 的 UTF-8 字节序排序、无重复；`payload_size`、
+  `row_count` 及所有文件 `size` 都是**无前导零的非负十进制字符串**（免 JCS 数字失真），
+  偏移仍是二进制 uint64；文件名是受控相对路径，不允许逃逸版本目录。
+- 使用前核 manifest 身份、所有文件大小/摘要、偏移范围/末端与行数，逐行解析仍核列序。
+  物理布局不影响原 payload 的 `sha256`/`size_bytes`，所以准备收据里的 `material.size`
+  不变。
+- 原材料摘要不符 → 转换前停下；落盘走「同目录 staging + `os.replace` 原子目录安装」，
+  打开产物的进程只会看到完整目录或没有目录。旧 `DFCMATL1` 单文件产物已停用：读到即
+  **失败关闭**（不嗅探回落、不自动迁移、不双读），材料本身不被改动或清除。
+- 索引（`indexes`）只在显式请求时构建：每个索引入口冻结「绑定名、列、唯一性、行数、
+  契约摘要、文件大小/摘要」，索引文件与行区/偏移一样进 manifest 的 `files` 统一校验；
+  没有请求索引时写空数组（不构建就不声明，绝不用行偏移冒充索引）。
 
 ## 生命周期
 
-产物默认落在 `DFC_RESOURCE_MMAP_DIR`，未配置时落到共享数据目录下的 `data/dfc-resource-mmap/`
-（由 `config.DATA_DIR` 推出，父进程与子进程必须算出同一个路径）。
-`keep=False` 的句柄在 `close()` 时尽力删除产物；进程退出时
-`atexit` 还会清理本进程生成且未 `retain()` 的产物。删除一律「尽力而为」：别的进程还
-映射着同一个文件时（Windows 会拒绝删除），保留文件比让读取方崩溃更重要。
+产物默认落在 `DFC_RESOURCE_MMAP_DIR`，未配置时落到系统临时目录下的 `dfc-resource-mmap/`
+（父进程与子进程必须算出同一个路径）。`keep=False` 的句柄在 `close()` 时尽力删除版本
+目录；进程退出时 `atexit` 清理本进程生成且未 `retain()` 的产物。删除一律「尽力而为」：
+别的进程还映射着同一份文件时（Windows 会拒绝删除），保留文件比让读取方崩溃更重要。
 """
 
 from __future__ import annotations
@@ -62,43 +36,71 @@ import atexit
 import errno
 import hashlib
 import io
-import json
 import mmap
 import os
-import pickle
 import re
+import shutil
 import struct
 import tempfile
 import threading
 import weakref
-from typing import Any, BinaryIO, Iterator, NoReturn, Sequence
+from typing import Any, BinaryIO, Iterator, Mapping, NoReturn, Sequence
 
+import msgpack
+
+from dfc.common import jsonx
 from dfc.common.errors import ApiError
 from dfc.runtime.resources import codec
 from dfc.runtime.resources.restricted import (
     ResourceWorksetError,
     RestrictedPickleError,
     iter_rows,
-    loads_row,
 )
 
-#: 产物格式版本（布局或行编码规则变了就必须加一）
-ARTIFACT_FORMAT = 1
+#: 产物格式标识（合同里的 `format`；不再是整数版本号）
+ARTIFACT_FORMAT = "dfc-resource-mmap-v1"
 
-#: 产物魔数，长度固定 8 字节（与 `_HEADER` 的第一个字段对齐）
-MAGIC = b"DFCMATL1"
+#: 行编码口径（合同里的 `codec_version`）
+PAYLOAD_CODEC = "dfc-resource-pickle5-v1"
 
-#: 定长头：magic / header_len / format / index_len / rows_len
-_HEADER = struct.Struct("<8sIIQQ")
+#: 版本目录里的固定文件名
+ROWS_FILE = "rows.bin"
+OFFSETS_FILE = "offsets.bin"
+META_FILE = "meta.json"
+MANIFEST_FILE = "manifest.json"
 
-#: 索引记录：行字节在 rows 区内的偏移与长度
-_INDEX_RECORD = struct.Struct("<QQ")
+#: 行偏移：小端 uint64
+_OFFSET = struct.Struct("<Q")
+
+#: 冻结行 schema 的身份口径（列序文档；materialize 只拿得到列名）
+SCHEMA_FORMAT = "dfc-resource-row-schema-v1"
 
 #: 产物目录的环境变量（与 `DFC_*` 其它配置同风格；不配置就用系统临时目录）
 ENV_DIR = "DFC_RESOURCE_MMAP_DIR"
 
 _DIR_NAME = "dfc-resource-mmap"
 _SLUG_UNSAFE = re.compile(r"[^0-9A-Za-z_.-]")
+
+#: 产物根下固定出现的文件名（受控相对路径：只有单段名字）；索引文件另按 `_INDEX_NAME`
+_ALLOWED_FILES = frozenset({ROWS_FILE, OFFSETS_FILE, META_FILE})
+
+#: 索引契约的身份口径（绑定名 + 列 + 唯一性；JCS 摘要进 manifest 的 `indexes`）
+INDEX_FORMAT = "dfc-lookup-index-v1"
+
+#: 索引文件名：固定前缀 + 受控 slug，且必须出现在 manifest 的 `files` 里
+INDEX_FILE_PREFIX = "index-"
+_INDEX_NAME = re.compile(r"^index-[0-9A-Za-z_.-]{1,80}\.idx$")
+
+#: 索引行数上限：键与行号常驻内存，超过本机实现上限就失败关闭（不静默跳过索引）
+MAX_INDEX_ROWS = 4_000_000
+
+#: 历史单文件产物的魔数（合同切换前的 `DFCMATL1`）。运行期**只认这 8 字节**：
+#: 不按后缀猜、不读魔数之后的内容、不解析、不转换——旧文件的收敛是离线清单
+#: （`deploy/scripts/dfc_artifact_consolidate.py`）的事，不是读取方的事。
+LEGACY_MAGIC = b"DFCMATL1"
+
+#: 拒绝历史产物时给运维的线索（用例与脚本按这句对齐，改动会直接红）
+LEGACY_HINT = "历史格式留待 consolidate 清单认领"
 
 # 对外文案（脱敏：不含路径、不含异常文本、不含异常类名）——§3.3 与 §3.2.3
 _MISSING = "资源版本内容缺失（请重新发布该资源）"
@@ -113,29 +115,57 @@ _CAPACITY = "资源版本只读物化失败：{reason}"
 #: 读取期环境故障（映射失败、映射中途失效、EIO）——同样不是内容损坏，也不建议重发
 _IO_FAULT = "资源版本只读物化读取失败：{reason}"
 
+# 索引构建期的失败文案（脱敏：只给列名，不含路径与值）
+_INDEX_FIELD = "资源版本索引列「{column}」不在冻结列里（请重新发布该资源）"
+_INDEX_KEY = "资源版本索引列「{column}」的值不是标量，无法作为 lookup 键（请更换索引列）"
+_INDEX_DUP = "资源版本唯一索引列「{column}」出现重复值（请改选唯一列或声明非唯一索引）"
+
 
 def _fail(message: str) -> NoReturn:
     """物化链路的失败一律是服务端内部故障（`common.internal_error`，500）。
 
     不新造错误码：`dfc/common/errors.py` 没有物化/mmap 专用码，而 §3.2.3 要求的是
-    「停止本次操作 + 报告脱敏原因」，不是让客户改参数。先例见
-    `dfc/services/resource/dictionary.py:3115-3132`（`ResourceError` → 同一个码）。
+    「停止本次操作 + 报告脱敏原因」，不是让客户改参数。
     """
     raise ApiError("common.internal_error", message)
+
+
+#: 历史单文件产物的拒绝文案（脱敏：不含路径；只给格式与收敛出口）
+_LEGACY = (
+    f"资源版本产物是历史 `DFCMATL1` 单文件格式，本进程不再读取"
+    f"（{LEGACY_HINT}，请重新生成该资源版本）"
+)
+
+
+def _fail_legacy() -> NoReturn:
+    """历史产物：用现成闭集码 `resource.materialize_corrupt` 拒绝（§8.2.3）。
+
+    和其它物化失败（`common.internal_error`）刻意分开：这条是「格式已停用」，
+    不是「内容坏了」，运维要按 `consolidate` 清单认领而不是让客户重发同一份旧产物。
+    """
+    raise ApiError("resource.materialize_corrupt", _LEGACY)
+
+
+def is_legacy_artifact(path: str | os.PathLike[str]) -> bool:
+    """`path` 是否是历史 `DFCMATL1` 单文件产物（普通文件 + 前 8 字节魔数）。
+
+    只读 8 字节：读不了（不存在/是目录/无权限）一律 `False`，交给调用方原样报错。
+    """
+    candidate = os.fspath(path)
+    try:
+        if not os.path.isfile(candidate):
+            return False
+        with open(candidate, "rb") as handle:
+            return handle.read(len(LEGACY_MAGIC)) == LEGACY_MAGIC
+    except OSError:
+        return False
 
 
 # --------------------------------------------------------------------------- #
 # 目录与文件名
 # --------------------------------------------------------------------------- #
 def default_directory() -> str:
-    """产物/清单目录：`DFC_RESOURCE_MMAP_DIR` 优先，否则系统临时目录下的 `dfc-resource-mmap/`。
-
-    默认系统 temp 是 `docs/design/部署与运维.md:231` 的约定（`DFC_RESOURCE_MMAP_DIR`
-    默认系统 temp/dfc-resource-mmap），生产部署要显式指定到**两侧共享**的绝对路径。
-    跨主机部署（Windows 派工 + WSL/远程执行）下两侧 temp 各自独立，父进程写下的清单
-    子进程读不到；这时由计划里的 `input_manifest_dir` 把父进程实际用过的目录带过去
-    （见 `dfc/runtime/step/resource_input.py`），不靠猜默认目录。
-    """
+    """产物/清单目录：`DFC_RESOURCE_MMAP_DIR` 优先，否则系统临时目录下的 `dfc-resource-mmap/`。"""
     configured = os.environ.get(ENV_DIR, "").strip()
     if configured:
         return configured
@@ -148,7 +178,7 @@ def _slug(value: Any) -> str:
 
 
 def artifact_filename(*, resource_id: str, version_id: str, sha256: str) -> str:
-    """产物文件名：资源 + **冻结版本** + 源摘要前缀（版本与摘要都在名字里，§3.2.5）。"""
+    """产物目录名：资源 + **冻结版本** + 源摘要前缀（版本与摘要都在名字里）。"""
     return f"{_slug(resource_id)}--{_slug(version_id)}--{str(sha256)[:16]}.mmap"
 
 
@@ -159,7 +189,7 @@ def artifact_path(
     sha256: str,
     directory: str | os.PathLike[str] | None = None,
 ) -> str:
-    """产物的绝对路径（不创建目录、不碰磁盘）。"""
+    """产物目录的绝对路径（不创建目录、不碰磁盘）。"""
     base = os.fspath(directory) if directory is not None else default_directory()
     return os.path.abspath(
         os.path.join(
@@ -173,6 +203,9 @@ def artifact_path(
 # --------------------------------------------------------------------------- #
 #: 单次顺序读写的块大小：两趟都按块走，任何一步都不把整份快照读进内存（§3.2.1）。
 _READ_CHUNK = 1 << 20
+#: meta / manifest 这类小文件的上限：超限即按坏产物处理，读取按块累加，
+#: 不按上限一次性分配缓冲（`read(n)` 会先把 n 字节分配出来，见 d210 峰值用例）。
+_SMALL_FILE_LIMIT = 8 << 20
 
 
 def _open_payload(payload: Any) -> tuple[BinaryIO, bool]:
@@ -240,15 +273,23 @@ class _Spool:
         return self.digest.hexdigest()
 
     def finish(self) -> None:
-        """flush + fsync：拼接产物前把外排内容真正落到磁盘。"""
+        """flush + fsync + 关闭：安装阶段要把外排文件直接搬进版本目录。"""
+        handle, self._file = self._file, None
+        if handle is None:
+            return
         try:
-            self._file.flush()  # type: ignore[union-attr]
-            os.fsync(self._file.fileno())  # type: ignore[union-attr]
+            handle.flush()
+            os.fsync(handle.fileno())
         except OSError as exc:
             _fail(_WRITE_FAILED.format(reason=_io_reason(exc)))
+        finally:
+            try:
+                handle.close()
+            except OSError:
+                pass
 
     def discard(self) -> None:
-        """关闭并删掉外排文件（拼接成功后与任何失败路径都走这里）。"""
+        """关闭并删掉外排文件（安装成功后与任何失败路径都走这里）。"""
         handle, self._file = self._file, None
         if handle is not None:
             try:
@@ -257,15 +298,6 @@ class _Spool:
                 pass
         if self.path:
             _unlink_quiet(self.path)
-
-
-def _row_bytes(row: dict[str, Any]) -> bytes:
-    """单行的规范化字节：键排序 + protocol 5，与 `codec.encode` 的规范化规则同款。
-
-    不复用 `codec.encode` 是因为它一次吞整表、产出一条流，而行区要的是「一行一段」。
-    规范化规则必须和它逐字一致，否则同一个版本在不同路径上会得到不同的行字节。
-    """
-    return pickle.dumps({str(key): row[key] for key in sorted(row)}, protocol=codec.PICKLE_PROTOCOL)
 
 
 def _type_name(value: Any) -> str:
@@ -288,6 +320,234 @@ def _type_name(value: Any) -> str:
     return type(value).__name__
 
 
+def _encode_row(names: Sequence[str], row: dict[str, Any]) -> bytes:
+    """一行的规范 MessagePack 行数组字节（按冻结列序取值，`strict_types` 拒子类型）。"""
+    values = [row.get(name) for name in names]
+    return msgpack.packb(values, use_bin_type=True, strict_types=True)
+
+
+def _decode_row(names: Sequence[str], blob: bytes) -> dict[str, Any]:
+    """解析一行数组字节；列数不符即产物损坏（行数组必须与冻结列一一对应）。"""
+    try:
+        values = msgpack.unpackb(blob, raw=False, strict_map_key=False)
+    except (msgpack.exceptions.UnpackException, ValueError) as exc:  # type: ignore[attr-defined]
+        raise _CorruptArtifact() from exc
+    if not isinstance(values, list) or len(values) != len(names):
+        raise _CorruptArtifact()
+    return dict(zip(names, values))
+
+
+class _CorruptArtifact(Exception):
+    """产物字节不符合本模块写下的规范（内部信号，统一折成 `_ARTIFACT_BAD`）。"""
+
+
+def _index_filename(binding_id: str) -> str:
+    """索引文件名：绑定名 slug 化（只留受控字符），`.idx` 结尾。"""
+    return f"{INDEX_FILE_PREFIX}{_slug(binding_id)}.idx"
+
+
+def _index_spec_digest(binding_id: str, columns: Sequence[str], unique: bool) -> str:
+    """冻结索引契约的摘要（绑定名 + 列序 + 唯一性）：口径一改摘要就变，读侧能发现。"""
+    return jsonx.canonical_digest(
+        {
+            "format": INDEX_FORMAT,
+            "binding_id": str(binding_id),
+            "columns": [str(column) for column in columns],
+            "unique": bool(unique),
+        }
+    )
+
+
+def _index_key(value: Any, *, column: str) -> Any:
+    """索引键只收标量（JCS 可表达的 JSON 标量）；`True`/`1`/`1.0` 归一为同一个键。"""
+    if value is None or isinstance(value, (bool, int, float, str)):
+        return value
+    _fail(_INDEX_KEY.format(column=column))
+
+
+def _indexes_satisfied(version: Any, specs: Sequence[Mapping[str, Any]]) -> bool:
+    """已有产物是否已经冻结了本次要求的索引。
+
+    复用判定必须带上这一条：先物化过「无索引」的同版本产物，再按发布需求请求索引时，
+    若只比摘要就会静默返回旧产物，lookup 永远报「没有冻结索引」。
+    """
+    if not specs:
+        return True
+    by_id = {contract.binding_id: contract for contract in version.index_contracts}
+    for spec in specs:
+        contract = by_id.get(str(spec["binding_id"]))
+        if contract is None:
+            return False
+        if list(contract.columns) != list(spec["columns"]):
+            return False
+        if bool(contract.unique) != bool(spec["unique"]):
+            return False
+    return True
+
+
+def _normalise_index_specs(specs: Any) -> list[dict[str, Any]]:
+    """核对调用方给的索引声明，返回按绑定名排序的规范列表（空输入返回空列表）。"""
+    if specs is None:
+        return []
+    if isinstance(specs, (str, bytes, Mapping)):
+        _fail("资源版本索引声明必须是一个数组（每项给出 binding_id 与 columns）")
+    result: list[dict[str, Any]] = []
+    seen: set[str] = set()
+    for spec in specs:
+        if not isinstance(spec, Mapping):
+            _fail("资源版本索引声明必须是对象（binding_id + columns）")
+        binding_id = str(spec.get("binding_id") or "").strip()
+        if not binding_id:
+            _fail("资源版本索引缺少 binding_id")
+        if binding_id in seen:
+            _fail(f"资源版本索引「{binding_id}」重复声明")
+        columns = spec.get("columns")
+        if not isinstance(columns, (list, tuple)) or not columns:
+            _fail(f"资源版本索引「{binding_id}」缺少 columns")
+        names = [str(name) for name in columns]
+        if any(not name for name in names) or len(set(names)) != len(names):
+            _fail(f"资源版本索引「{binding_id}」的 columns 不能为空或有重复")
+        if len(names) != 1:
+            _fail(f"资源版本索引「{binding_id}」目前只支持单列索引（lookup 按单列等值）")
+        unique = spec.get("unique", True)
+        if not isinstance(unique, bool):
+            _fail(f"资源版本索引「{binding_id}」的 unique 只能是布尔值")
+        seen.add(binding_id)
+        result.append({"binding_id": binding_id, "columns": names, "unique": unique})
+    result.sort(key=lambda item: item["binding_id"].encode("utf-8"))
+    return result
+
+
+class _IndexTracker:
+    """单趟构建一个冻结索引：键 → 行序号，唯一性在建索引时当场核（不靠事后扫描）。"""
+
+    __slots__ = ("spec", "unique", "entries", "_seen")
+
+    def __init__(self, spec: Mapping[str, Any]) -> None:
+        self.spec = dict(spec)
+        self.unique = bool(spec["unique"])
+        self.entries: list[list[Any]] = []
+        self._seen: dict[tuple[str, Any], int] = {}
+
+    @property
+    def spec_sha256(self) -> str:
+        return _index_spec_digest(str(self.spec["binding_id"]), list(self.spec["columns"]), self.unique)
+
+    def feed(self, row: Mapping[str, Any], index: int) -> None:
+        column = str(self.spec["columns"][0])
+        if column not in row:
+            _fail(_INDEX_FIELD.format(column=column))
+        value = _index_key(row[column], column=column)
+        if len(self.entries) >= MAX_INDEX_ROWS:
+            _fail(_CAPACITY.format(reason=f"索引「{self.spec['binding_id']}」超过本机实现上限"))
+        if self.unique:
+            holder = (type(value).__name__, value)
+            if holder in self._seen:
+                _fail(_INDEX_DUP.format(column=column))
+            self._seen[holder] = int(index)
+        self.entries.append([value, int(index)])
+
+    def document(self) -> dict[str, Any]:
+        """索引文件内容（JCS 文档）：契约身份 + [(键, 行号)]，键序即基表行序。"""
+        return {
+            "format": INDEX_FORMAT,
+            "binding_id": str(self.spec["binding_id"]),
+            "columns": [str(column) for column in self.spec["columns"]],
+            "unique": bool(self.unique),
+            "spec_sha256": self.spec_sha256,
+            "rows": str(len(self.entries)),
+            "entries": [list(entry) for entry in self.entries],
+        }
+
+
+class FrozenIndex:
+    """manifest 里一个冻结索引的只读合同（列、唯一性、行数、契约摘要、文件名/大小/摘要）。"""
+
+    __slots__ = ("binding_id", "columns", "unique", "rows", "spec_sha256", "filename", "size", "sha256")
+
+    def __init__(self, entry: Mapping[str, Any]) -> None:
+        self.binding_id = str(entry["binding_id"])
+        self.columns = tuple(str(column) for column in entry["columns"])
+        self.unique = bool(entry["unique"])
+        self.rows = _declared_int(entry["rows"])
+        self.spec_sha256 = str(entry["spec_sha256"])
+        files = entry["files"]
+        self.filename = str(files[0]["name"])
+        self.size = _declared_int(files[0]["size"])
+        self.sha256 = str(files[0]["sha256"])
+
+    @property
+    def key_column(self) -> str:
+        """等值查找用的列（当前只冻单列索引）。"""
+        return self.columns[0]
+
+
+def _verify_indexes(manifest: Mapping[str, Any]) -> None:
+    """核 manifest 的 `indexes`：形状、排序、契约摘要自洽、文件已在 `files` 里登记。"""
+    entries = manifest.get("indexes")
+    if not isinstance(entries, list):
+        _fail(_ARTIFACT_BAD)
+    if not entries:
+        return
+    binding_ids = [str(item.get("binding_id")) for item in entries if isinstance(item, dict)]
+    if len(binding_ids) != len(entries) or len(set(binding_ids)) != len(binding_ids):
+        _fail(_ARTIFACT_BAD)
+    if list(binding_ids) != sorted(binding_ids, key=lambda value: value.encode("utf-8")):
+        _fail(_ARTIFACT_BAD)
+    declared = {str(item["name"]) for item in manifest["files"] if isinstance(item, dict)}
+    for item in entries:
+        if set(item) != {"binding_id", "columns", "unique", "spec_sha256", "rows", "files"}:
+            _fail(_ARTIFACT_BAD)
+        columns = item["columns"]
+        if not isinstance(columns, list) or not columns:
+            _fail(_ARTIFACT_BAD)
+        if any(not isinstance(column, str) for column in columns):
+            _fail(_ARTIFACT_BAD)
+        if not isinstance(item["unique"], bool):
+            _fail(_ARTIFACT_BAD)
+        _declared_int(item["rows"])
+        if str(item["spec_sha256"]) != _index_spec_digest(str(item["binding_id"]), columns, bool(item["unique"])):
+            _fail(_ARTIFACT_BAD)
+        files = item["files"]
+        if not isinstance(files, list) or len(files) != 1 or not isinstance(files[0], dict):
+            _fail(_ARTIFACT_BAD)
+        name = str(files[0].get("name"))
+        if not _INDEX_NAME.match(name) or name not in declared:
+            _fail(_ARTIFACT_BAD)
+        _declared_int(files[0].get("size"))
+        digest = str(files[0].get("sha256"))
+        if len(digest) != 64 or any(char not in "0123456789abcdef" for char in digest):
+            _fail(_ARTIFACT_BAD)
+
+
+def _schema_digest(names: Sequence[str]) -> str:
+    """冻结行 schema 的身份：列序文档的 JCS 摘要（列名 + 顺序，不含类型）。"""
+    return jsonx.canonical_digest({"format": SCHEMA_FORMAT, "columns": [str(name) for name in names]})
+
+
+def _manifest_bytes(*, schema_sha256: str, payload_sha256: str, payload_size: int,
+                    row_count: int, files: Sequence[tuple[str, int, str]],
+                    indexes: Sequence[Mapping[str, Any]] = ()) -> bytes:
+    """合同里的 `manifest.json`：JCS 字节，计数一律无前导零十进制字符串。"""
+    document = {
+        "format": ARTIFACT_FORMAT,
+        "codec_version": PAYLOAD_CODEC,
+        "schema_sha256": str(schema_sha256),
+        "payload_sha256": str(payload_sha256),
+        "payload_size": str(int(payload_size)),
+        "row_count": str(int(row_count)),
+        "files": [
+            {"name": name, "size": str(int(size)), "sha256": sha256}
+            for name, size, sha256 in sorted(files, key=lambda item: item[0].encode("utf-8"))
+        ],
+        "indexes": [
+            dict(item)
+            for item in sorted(indexes, key=lambda entry: str(entry["binding_id"]).encode("utf-8"))
+        ],
+    }
+    return jsonx.canonical_bytes(document)
+
+
 def _convert(
     source: BinaryIO,
     *,
@@ -297,21 +557,33 @@ def _convert(
     directory: str,
     digest: str,
     size_bytes: int,
-) -> tuple[bytes, _Spool, _Spool]:
-    """第二趟：逐行转换、外排索引与行区，再按同一口径生成 header（§3.2.1）。
+    index_specs: Sequence[Mapping[str, Any]] = (),
+) -> tuple[dict[str, Any], _Spool, _Spool, list[_IndexTracker]]:
+    """第二趟：逐行编码、外排行区与偏移，产出 meta（§3.2.1）。
 
-    返回 `(header 字节, 索引外排, 行区外排)`。用 `restricted.iter_rows` 而不是
-    `codec.decode`，两个原因：整表解码会先拼出完整的 `list[dict]`；而 `codec.CodecError`
-    把「当前解析窗口不够用」和「字节坏了」折成同一个异常，§3.2.3 要求分开报。
+    返回 `(meta, 偏移外排, 行区外排)`。用 `restricted.iter_rows` 而不是 `codec.decode`：
+    整表解码会先拼出完整的 `list[dict]`，而 `codec.CodecError` 把「解析窗口不够」和
+    「字节坏了」折成同一个异常，§3.2.3 要求分开报。
     """
     registered = tuple(str(name) for name in (columns or ()))
-    observed: dict[str, None] = {}  # 保序：首次出现的列序（与 `codec.columns_of` 同口径）
+    observed: dict[str, None] = {}  # 保序：首次出现的列序
     kinds: dict[str, set[str]] = {name: set() for name in registered}
     row_count = 0
     cursor = 0
-    index = _Spool(prefix=".dfc-mat-index-", directory=directory)
+    offsets = _Spool(prefix=".dfc-mat-offsets-", directory=directory)
     rows = _Spool(prefix=".dfc-mat-rows-", directory=directory)
+    trackers = [_IndexTracker(spec) for spec in index_specs]
     try:
+        names: tuple[str, ...] = registered
+        if not names:
+            # 没有登记列时才需要先扫一趟拿列序：行数组必须按同一列序编码
+            for row in iter_rows(source):
+                for key in row:
+                    observed.setdefault(str(key), None)
+            source.seek(0)
+            names = tuple(observed)
+            kinds = {name: set() for name in names}
+        offsets.write(_OFFSET.pack(0))
         for row in iter_rows(source):
             for key, value in row.items():
                 name = str(key)
@@ -320,49 +592,54 @@ def _convert(
                 if registered and name not in registered:
                     # §3.2.5 步骤 3：登记列之外出现新列就是换了材料
                     _fail(_FIELD)
-            blob = _row_bytes(row)
-            index.write(_INDEX_RECORD.pack(cursor, len(blob)))
+            blob = _encode_row(names, row)
+            for tracker in trackers:
+                tracker.feed(row, row_count)
             rows.write(blob)
             cursor += len(blob)
             row_count += 1
-        index.finish()
+            offsets.write(_OFFSET.pack(cursor))
+        offsets.finish()
         rows.finish()
 
-        names: tuple[str, ...] = registered or tuple(observed)
         meta = {
             "artifact_format": ARTIFACT_FORMAT,
-            "codec_version": codec.FORMAT_VERSION,
+            "codec_version": PAYLOAD_CODEC,
+            "codec_format_version": codec.FORMAT_VERSION,
+            "schema_format": SCHEMA_FORMAT,
+            "schema_sha256": _schema_digest(names),
             "resource_id": str(resource_id),
             "version_id": str(version_id),
-            # 与 `dfc_resource_version.sha256` 同口径（`codec.digest(payload)`），第一趟流式算出
+            # 与 `dfc_resource_version.sha256` 同口径（`codec.digest(payload)`）
             "sha256": digest,
-            "size_bytes": size_bytes,
+            "size_bytes": int(size_bytes),
             "row_count": row_count,
             "columns": list(names),
             "columns_observed": list(observed),
             "column_types": {name: sorted(kinds.get(name, set())) for name in names},
-            "index_sha256": index.hexdigest(),
-            "rows_sha256": rows.hexdigest(),
         }
-        header_blob = json.dumps(meta, ensure_ascii=False, sort_keys=True).encode("utf-8")
-        header = _HEADER.pack(MAGIC, len(header_blob), ARTIFACT_FORMAT, index.size, rows.size)
     except ResourceWorksetError:
-        index.discard()
+        offsets.discard()
         rows.discard()
         _fail(_CAPACITY.format(reason="当前解析/外排工作集超过本机实现上限"))
     except MemoryError:
-        index.discard()
+        offsets.discard()
         rows.discard()
         _fail(_CAPACITY.format(reason="内存不足"))
     except RestrictedPickleError:
-        index.discard()
+        offsets.discard()
+        rows.discard()
+        _fail(_UNDECODABLE)
+    except (TypeError, ValueError):
+        # msgpack 拒收的值类型（如未经 codec 归一化的 Decimal/日期）——内容不可解码
+        offsets.discard()
         rows.discard()
         _fail(_UNDECODABLE)
     except BaseException:
-        index.discard()
+        offsets.discard()
         rows.discard()
         raise
-    return header + header_blob, index, rows
+    return meta, offsets, rows, trackers
 
 
 def _io_reason(exc: OSError) -> str:
@@ -388,12 +665,21 @@ def _read_reason(exc: OSError) -> str:
 
 
 def _unlink_quiet(path: str) -> bool:
-    """尽力删除产物；返回是否删掉。
+    """尽力删除产物（文件或版本目录）；返回是否删掉。
 
-    Windows 不允许删除只读文件（`PermissionError`），而产物按设计就是 0o444，所以先放开
-    写位再删——这一步只影响「即将被回收」的文件，不影响任何还在读它的映射。
+    Windows 不允许删除只读文件（`PermissionError`），而产物按设计就是只读，所以先把
+    权限放开再删——这一步只影响「即将被回收」的产物，不影响任何还在读它的映射。
     """
     try:
+        if os.path.isdir(path):
+            for name in os.listdir(path):
+                try:
+                    os.chmod(os.path.join(path, name), 0o666)
+                except OSError:
+                    pass
+            os.chmod(path, 0o777)
+            shutil.rmtree(path, ignore_errors=True)
+            return not os.path.exists(path)
         os.chmod(path, 0o666)
     except OSError:
         pass
@@ -402,18 +688,6 @@ def _unlink_quiet(path: str) -> bool:
         return True
     except OSError:
         return False
-
-
-def _copy_into(destination: BinaryIO, path: str, length: int) -> None:
-    """把外排文件按块拷进产物：产物再大，内存里也只有这一个读块。"""
-    remaining = length
-    with open(path, "rb", buffering=_READ_CHUNK) as source:
-        while remaining > 0:
-            chunk = source.read(min(_READ_CHUNK, remaining))
-            if not chunk:
-                raise OSError(errno.EIO, "外排临时文件提前结束")
-            destination.write(chunk)
-            remaining -= len(chunk)
 
 
 def _region_sha256(mm: mmap.mmap, offset: int, length: int) -> str:
@@ -429,51 +703,128 @@ def _region_sha256(mm: mmap.mmap, offset: int, length: int) -> str:
     return digest.hexdigest()
 
 
-def _write_artifact(
-    *,
+def _file_sha256(path: str) -> tuple[str, int]:
+    """按块算文件摘要与字节数（打开期核 manifest 用）。"""
+    digest = hashlib.sha256()
+    size = 0
+    with open(path, "rb", buffering=_READ_CHUNK) as handle:
+        while True:
+            chunk = handle.read(_READ_CHUNK)
+            if not chunk:
+                break
+            digest.update(chunk)
+            size += len(chunk)
+    return digest.hexdigest(), size
+
+
+def _install_artifact(
     target: str,
-    header: bytes,
-    index_path: str,
-    index_len: int,
-    rows_path: str,
-    rows_len: int,
+    *,
+    meta: dict[str, Any],
+    offsets: _Spool,
+    rows: _Spool,
+    index_entries: Sequence[_IndexTracker] = (),
 ) -> None:
-    """同目录临时文件 + `os.replace` 原子就绪，落盘后把产物置为只读（§3.2.4/§3.2.1）。
+    """同目录 staging 目录 + `os.replace` 原子安装，安装前把文件与目录置为只读。
 
-    行区与索引区已经是磁盘上的外排文件，这里按块拼接后一次 `replace`：内存里只有
-    header（很小），落盘前的可见性由临时文件保证。
+    行区/偏移已是磁盘上的外排文件，这里只搬进 staging（同卷 rename），再写 meta 与
+    manifest：内存里只有几十字节的 JSON，可见性由「staging 完整才 replace」保证。
     """
-    directory = os.path.dirname(target) or "."
+    parent = os.path.dirname(target) or "."
+    staging = ""
     try:
-        os.makedirs(directory, exist_ok=True)
-        fd, tmp = tempfile.mkstemp(prefix=".dfc-mat-", suffix=".tmp", dir=directory)
-    except MemoryError:
-        _fail(_WRITE_FAILED.format(reason="内存不足"))
-    except OSError as exc:
-        _fail(_WRITE_FAILED.format(reason=_io_reason(exc)))
-
-    try:
-        with os.fdopen(fd, "wb") as handle:
-            handle.write(header)
-            _copy_into(handle, index_path, index_len)
-            _copy_into(handle, rows_path, rows_len)
-            handle.flush()
-            os.fsync(handle.fileno())
-        # 只读在替换之前设：任何进程都只能看到「完整的只读产物」
-        os.chmod(tmp, 0o444)
+        os.makedirs(parent, exist_ok=True)
+        staging = tempfile.mkdtemp(prefix=".dfc-mat-", dir=parent)
+        os.replace(rows.path, os.path.join(staging, ROWS_FILE))
+        os.replace(offsets.path, os.path.join(staging, OFFSETS_FILE))
+        files = [
+            (name, _size(os.path.join(staging, name)), _sha(os.path.join(staging, name)))
+            for name in (ROWS_FILE, OFFSETS_FILE)
+        ]
+        meta_blob = jsonx.canonical_bytes(meta)
+        _write_file(os.path.join(staging, META_FILE), meta_blob)
+        files.append((META_FILE, len(meta_blob), hashlib.sha256(meta_blob).hexdigest()))
+        index_declarations: list[dict[str, Any]] = []
+        for tracker in index_entries:
+            binding_id = str(tracker.spec["binding_id"])
+            index_blob = jsonx.canonical_bytes(tracker.document())
+            index_name = _index_filename(binding_id)
+            _write_file(os.path.join(staging, index_name), index_blob)
+            index_size = len(index_blob)
+            index_sha = hashlib.sha256(index_blob).hexdigest()
+            files.append((index_name, index_size, index_sha))
+            index_declarations.append(
+                {
+                    "binding_id": binding_id,
+                    "columns": [str(column) for column in tracker.spec["columns"]],
+                    "unique": bool(tracker.unique),
+                    "spec_sha256": tracker.spec_sha256,
+                    "rows": str(len(tracker.entries)),
+                    "files": [{"name": index_name, "size": str(index_size), "sha256": index_sha}],
+                }
+            )
+        _write_file(
+            os.path.join(staging, MANIFEST_FILE),
+            _manifest_bytes(
+                schema_sha256=str(meta["schema_sha256"]),
+                payload_sha256=str(meta["sha256"]),
+                payload_size=int(meta["size_bytes"]),
+                row_count=int(meta["row_count"]),
+                files=files,
+                indexes=index_declarations,
+            ),
+        )
+        # 只读在安装之前设：任何进程都只能看到「完整的只读产物」
+        for name in os.listdir(staging):
+            os.chmod(os.path.join(staging, name), 0o444)
+        os.chmod(staging, 0o555)
         if os.path.exists(target):
-            # 只读目标在 Windows 上无法被 os.replace 覆盖，先放开写位再替换
-            try:
-                os.chmod(target, 0o666)
-            except OSError:
-                pass
-        os.replace(tmp, target)
+            # 同名残留（校验未通过）才走到这里：先回收再安装，活跃产物在复用路径就返回了
+            _unlink_quiet(target)
+        os.replace(staging, target)
+        staging = ""
     except MemoryError:
-        _unlink_quiet(tmp)
         _fail(_WRITE_FAILED.format(reason="内存不足"))
     except OSError as exc:
-        _unlink_quiet(tmp)
         _fail(_WRITE_FAILED.format(reason=_io_reason(exc)))
+    finally:
+        if staging:
+            _unlink_quiet(staging)
+
+
+def _size(path: str) -> int:
+    return os.stat(path).st_size
+
+
+def _sha(path: str) -> str:
+    return _file_sha256(path)[0]
+
+
+def _write_file(path: str, blob: bytes) -> None:
+    with open(path, "wb") as handle:
+        handle.write(blob)
+        handle.flush()
+        os.fsync(handle.fileno())
+
+
+def _read_small_file(path: str) -> bytes:
+    """按块读一个应当很小的文件；超过 `_SMALL_FILE_LIMIT` 视为坏产物。
+
+    与 `handle.read(_SMALL_FILE_LIMIT)` 的区别：不按上限一次性分配缓冲，常见几百字节
+    的 meta / manifest 只占几百字节，峰值不随上限走。
+    """
+    chunks = bytearray()
+    with open(path, "rb", buffering=_READ_CHUNK) as handle:
+        while True:
+            if len(chunks) > _SMALL_FILE_LIMIT:
+                break
+            chunk = handle.read(64 * 1024)
+            if not chunk:
+                break
+            chunks += chunk
+    if len(chunks) > _SMALL_FILE_LIMIT:
+        _fail(_ARTIFACT_BAD)
+    return bytes(chunks)
 
 
 # --------------------------------------------------------------------------- #
@@ -483,7 +834,7 @@ def _write_artifact(
 _BUILT: set[str] = set()
 #: 被 retain() 顶住、进程退出也不清理的产物路径
 _RETAINED: set[str] = set()
-#: path -> 仍打开着的句柄数（还有句柄时不删文件）
+#: path -> 仍打开着的句柄数（还有句柄时不删产物）
 _OPEN_COUNT: dict[str, int] = {}
 _REGISTRY_LOCK = threading.Lock()
 
@@ -506,11 +857,7 @@ def release_artifact(path: str) -> None:
 
 
 def cleanup_unpinned() -> int:
-    """清理本进程生成、未 retain、也没有打开句柄的产物；返回删掉的个数。
-
-    挂在 `atexit` 上（模块末尾已注册）。删除是尽力而为：文件被别的进程映射着时
-    Windows 会拒绝，这里吞掉异常而不是让进程退出路径报错。
-    """
+    """清理本进程生成、未 retain、也没有打开句柄的产物；返回删掉的个数。"""
     with _REGISTRY_LOCK:
         candidates = sorted(_BUILT - _RETAINED)
     removed = 0
@@ -525,23 +872,134 @@ def cleanup_unpinned() -> int:
     return removed
 
 
+def _read_manifest(path: str, *, verify: bool = True) -> tuple[dict[str, Any], dict[str, Any]]:
+    """核 manifest 身份并返回 `(manifest, meta)`；任何不符都失败关闭。
+
+    `verify=False` 只核声明与文件大小、不逐文件重算摘要（`open_artifact` 的快速路径：
+    调用方已校验过的同一份产物），行区/偏移区的摘要校验仍由 `_open` 的 `verify` 负责。
+    """
+    manifest_path = os.path.join(path, MANIFEST_FILE)
+    try:
+        raw = _read_small_file(manifest_path)
+    except OSError:
+        _fail(_ARTIFACT_MISSING)
+    try:
+        manifest = jsonx.loads_strict(raw)
+    except ValueError:
+        _fail(_ARTIFACT_BAD)
+    if not isinstance(manifest, dict):
+        _fail(_ARTIFACT_BAD)
+    expected = {
+        "format",
+        "codec_version",
+        "schema_sha256",
+        "payload_sha256",
+        "payload_size",
+        "row_count",
+        "files",
+        "indexes",
+    }
+    if set(manifest) != expected:
+        _fail(_ARTIFACT_BAD)
+    if manifest["format"] != ARTIFACT_FORMAT or manifest["codec_version"] != PAYLOAD_CODEC:
+        _fail(_ARTIFACT_BAD)
+    if not isinstance(manifest["indexes"], list):
+        _fail(_ARTIFACT_BAD)
+    entries = manifest["files"]
+    if not isinstance(entries, list) or not entries:
+        _fail(_ARTIFACT_BAD)
+    names = [entry.get("name") for entry in entries if isinstance(entry, dict)]
+    if len(names) != len(entries) or len(set(names)) != len(names):
+        _fail(_ARTIFACT_BAD)
+    if list(names) != sorted(names, key=lambda value: str(value).encode("utf-8")):
+        _fail(_ARTIFACT_BAD)
+    if not {ROWS_FILE, OFFSETS_FILE} <= set(names):
+        _fail(_ARTIFACT_BAD)
+    for entry in entries:
+        name = str(entry["name"])
+        if name not in _ALLOWED_FILES and not _INDEX_NAME.match(name):
+            _fail(_ARTIFACT_BAD)
+        declared_size = _declared_int(entry.get("size"))
+        entry_path = os.path.join(path, name)
+        if not os.path.isfile(entry_path) or os.stat(entry_path).st_size != declared_size:
+            _fail(_ARTIFACT_BAD)
+        if verify:
+            digest, actual_size = _file_sha256_quiet(entry_path)
+            if digest is None or actual_size != declared_size or digest != str(entry.get("sha256")):
+                _fail(_ARTIFACT_BAD)
+    meta_path = os.path.join(path, META_FILE)
+    try:
+        meta_raw = _read_small_file(meta_path)
+        meta = jsonx.loads_strict(meta_raw)
+    except OSError:
+        _fail(_ARTIFACT_BAD)
+    except ValueError:
+        _fail(_ARTIFACT_BAD)
+    if not isinstance(meta, dict):
+        _fail(_ARTIFACT_BAD)
+    if (
+        meta.get("artifact_format") != ARTIFACT_FORMAT
+        or meta.get("codec_version") != PAYLOAD_CODEC
+        or str(meta.get("sha256")) != str(manifest["payload_sha256"])
+        or str(meta.get("schema_sha256")) != str(manifest["schema_sha256"])
+        or _declared_int(meta.get("size_bytes")) != _declared_int(manifest["payload_size"])
+        or _declared_int(meta.get("row_count")) != _declared_int(manifest["row_count"])
+    ):
+        _fail(_ARTIFACT_BAD)
+    return manifest, meta
+
+
+def _declared_int(value: Any) -> int:
+    """manifest/meta 里的计数与大小是无前导零十进制字符串；也接受等价整数。"""
+    text = str(value)
+    if not text.isdigit() or (len(text) > 1 and text.startswith("0")):
+        _fail(_ARTIFACT_BAD)
+    return int(text)
+
+
+def _file_sha256_quiet(path: str) -> tuple[str | None, int]:
+    try:
+        return _file_sha256(path)
+    except OSError:
+        return None, -1
+
+
+def _offsets_bounds(mm: mmap.mmap, row_count: int, rows_size: int) -> None:
+    """核 N+1 个小端 uint64 偏移：首 0、末等于行区长度、其余严格递增。"""
+    if mm.size() != (row_count + 1) * _OFFSET.size:
+        _fail(_ARTIFACT_BAD)
+    previous = -1
+    for index in range(row_count + 1):
+        (value,) = _OFFSET.unpack(mm[index * _OFFSET.size:(index + 1) * _OFFSET.size])
+        if index == 0 and value != 0:
+            _fail(_ARTIFACT_BAD)
+        if index and value <= previous:
+            _fail(_ARTIFACT_BAD)
+        previous = value
+    if previous > rows_size or (row_count == 0 and previous != 0):
+        _fail(_ARTIFACT_BAD)
+    if row_count and previous != rows_size:
+        _fail(_ARTIFACT_BAD)
+
+
 class MaterializedVersion:
     """一份只读物化产物的句柄（§3.2.4「版本句柄」）。
 
-    只读两件事：索引（行偏移/长度）与行字节。`row_count` / `columns` / `digest` 在打开
-    时从 header 读出，`read_row(i)` 只解第 i 行那一段字节，`iter_rows()` 顺序走同一批
-    字节——两条路径读到的是同一份 mmap 内容，不会出现「随机访问与全量扫描不一致」。
+    只读两件事：偏移（行边界）与行字节。`row_count`/`columns`/`digest` 在打开时从
+    `meta.json` 读出并与 manifest 核对，`read_row(i)` 只解第 i 行那一段字节，
+    `iter_rows()` 顺序走同一批字节——不会出现「随机访问与全量扫描不一致」。
     """
 
     __slots__ = (
         "__weakref__",
         "_path",
-        "_file",
+        "_files",
         "_mm",
+        "_offsets",
         "_meta",
-        "_index_offset",
-        "_rows_offset",
+        "_manifest",
         "_artifact_bytes",
+        "_indexes",
         "_closed",
         "_keep",
         "_lock",
@@ -554,69 +1012,70 @@ class MaterializedVersion:
     @classmethod
     def _open(cls, path: str, *, keep: bool, verify: bool) -> "MaterializedVersion":
         absolute = os.path.abspath(path)
+        if not os.path.isdir(absolute):
+            if is_legacy_artifact(absolute):
+                # 历史 `DFCMATL1` 单文件：合同已切换，明确拒绝（不嗅探回落、不迁移）
+                _fail_legacy()
+            _fail(_ARTIFACT_MISSING if not os.path.exists(absolute) else _ARTIFACT_BAD)
         try:
-            handle = open(absolute, "rb")
-        except OSError:
-            _fail(_ARTIFACT_MISSING)
-        mm = None
+            manifest, meta = _read_manifest(absolute, verify=verify)
+        except ApiError:
+            raise
+        _verify_indexes(manifest)
+        indexes = tuple(FrozenIndex(item) for item in manifest["indexes"])
+        files: list[BinaryIO] = []
+        offsets = rows_mm = None
         try:
-            head = handle.read(_HEADER.size)
-            if len(head) != _HEADER.size:
-                _fail(_ARTIFACT_BAD)
-            magic, header_len, artifact_format, index_len, rows_len = _HEADER.unpack(head)
-            if magic != MAGIC or artifact_format != ARTIFACT_FORMAT:
-                _fail(_ARTIFACT_BAD)
-            artifact_bytes = os.fstat(handle.fileno()).st_size
-            index_offset = _HEADER.size + header_len
-            rows_offset = index_offset + index_len
-            if rows_offset + rows_len != artifact_bytes:
-                _fail(_ARTIFACT_BAD)
-            handle.seek(_HEADER.size)
-            header_blob = handle.read(header_len)
-            if len(header_blob) != header_len:
-                _fail(_ARTIFACT_BAD)
+            rows_path = os.path.join(absolute, ROWS_FILE)
+            offsets_path = os.path.join(absolute, OFFSETS_FILE)
             try:
-                meta = json.loads(header_blob.decode("utf-8"))
-            except (UnicodeDecodeError, ValueError):
-                _fail(_ARTIFACT_BAD)
-            if not isinstance(meta, dict):
-                _fail(_ARTIFACT_BAD)
-            row_count = int(meta.get("row_count") or 0)
-            if row_count < 0 or row_count * _INDEX_RECORD.size != index_len:
-                _fail(_ARTIFACT_BAD)
+                rows_handle = open(rows_path, "rb")
+                offsets_handle = open(offsets_path, "rb")
+            except OSError:
+                _fail(_ARTIFACT_MISSING)
+            files.extend((rows_handle, offsets_handle))
+            row_count = _declared_int(manifest["row_count"])
+            rows_size = os.fstat(rows_handle.fileno()).st_size
             try:
-                mm = mmap.mmap(handle.fileno(), 0, access=mmap.ACCESS_READ)
+                rows_mm = mmap.mmap(rows_handle.fileno(), 0, access=mmap.ACCESS_READ) if rows_size else None
+                offsets = mmap.mmap(
+                    offsets_handle.fileno(), 0, access=mmap.ACCESS_READ
+                )
             except MemoryError:
                 _fail(_CAPACITY.format(reason="映射只读物化文件所需内存不足"))
             except OSError as exc:
                 _fail(_CAPACITY.format(reason=f"映射只读物化文件失败（{_read_reason(exc)}）"))
-            if verify:
-                # 分块哈希：映射区整段切片会临时复制出与 payload 同阶的 bytes，把峰值
-                # 重新拉回「整份读入」的量级（§3.2.1 要求峰值只随当前批共增长）。
-                if _region_sha256(mm, index_offset, index_len) != str(
-                    meta.get("index_sha256") or ""
-                ):
-                    _fail(_ARTIFACT_BAD)
-                if _region_sha256(mm, rows_offset, rows_len) != str(
-                    meta.get("rows_sha256") or ""
-                ):
-                    _fail(_ARTIFACT_BAD)
+            _offsets_bounds(offsets, row_count, rows_size)
+            if verify and _region_sha256_quiet(rows_path, rows_size, mm=rows_mm) != _manifest_digest(
+                manifest, ROWS_FILE
+            ):
+                _fail(_ARTIFACT_BAD)
+            if verify and _region_sha256_quiet(offsets_path, (row_count + 1) * _OFFSET.size, mm=offsets) \
+                    != _manifest_digest(manifest, OFFSETS_FILE):
+                _fail(_ARTIFACT_BAD)
         except BaseException:
-            try:
+            for handle in files:
+                try:
+                    handle.close()
+                except OSError:
+                    pass
+            for mm in (rows_mm, offsets):
                 if mm is not None:
-                    mm.close()
-            finally:
-                handle.close()
+                    try:
+                        mm.close()
+                    except (BufferError, ValueError):
+                        pass
             raise
 
         instance = object.__new__(cls)
         instance._path = absolute
-        instance._file = handle
-        instance._mm = mm
+        instance._files = files
+        instance._mm = rows_mm
+        instance._offsets = offsets
         instance._meta = meta
-        instance._index_offset = index_offset
-        instance._rows_offset = rows_offset
-        instance._artifact_bytes = artifact_bytes
+        instance._manifest = manifest
+        instance._artifact_bytes = _directory_bytes(absolute)
+        instance._indexes = indexes
         instance._closed = False
         instance._keep = bool(keep)
         instance._lock = threading.Lock()
@@ -630,8 +1089,30 @@ class MaterializedVersion:
     # -- 只读属性 --------------------------------------------------------- #
     @property
     def mmap_path(self) -> str:
-        """产物文件的绝对路径（子进程按它映射同一份文件）。"""
+        """产物**目录**的绝对路径（子进程按它映射同一份产物）。"""
         return self._path
+
+    @property
+    def rows_path(self) -> str:
+        return os.path.join(self._path, ROWS_FILE)
+
+    @property
+    def offsets_path(self) -> str:
+        return os.path.join(self._path, OFFSETS_FILE)
+
+    @property
+    def manifest_path(self) -> str:
+        return os.path.join(self._path, MANIFEST_FILE)
+
+    @property
+    def path(self) -> str:
+        """产物目录的宿主路径（绝对路径）。"""
+        return os.path.abspath(self._path)
+
+    @property
+    def manifest(self) -> dict[str, Any]:
+        """manifest 的只读副本；内容已被 `_read_manifest` 按字节摘要核过。"""
+        return dict(self._manifest)
 
     @property
     def resource_id(self) -> str:
@@ -648,19 +1129,80 @@ class MaterializedVersion:
 
     @property
     def index_digest(self) -> str:
-        return str(self._meta.get("index_sha256") or "")
+        """偏移文件摘要（manifest 里的 `offsets.bin` 摘要）。"""
+        return _manifest_digest(self._manifest, OFFSETS_FILE)
 
     @property
     def rows_digest(self) -> str:
-        return str(self._meta.get("rows_sha256") or "")
+        """行区文件摘要（manifest 里的 `rows.bin` 摘要）。"""
+        return _manifest_digest(self._manifest, ROWS_FILE)
+
+    @property
+    def index_contracts(self) -> tuple[FrozenIndex, ...]:
+        """冻结索引合同（manifest 里声明的那些；没有索引就是空元组）。"""
+        return self._indexes
+
+    def index_contract(self, binding_id: str) -> FrozenIndex | None:
+        """按绑定名取一个冻结索引合同（没有就 None，不退回「扫全表」）。"""
+        for contract in self._indexes:
+            if contract.binding_id == str(binding_id):
+                return contract
+        return None
+
+    def read_index(self, binding_id: str) -> tuple[FrozenIndex, tuple[tuple[Any, int], ...]]:
+        """读一个冻结索引：返回 `(合同, ((键, 行号), ...))`；内容与合同不符即失败关闭。"""
+        contract = self.index_contract(binding_id)
+        if contract is None:
+            _fail(_ARTIFACT_BAD)
+        path = os.path.join(self._path, contract.filename)
+        try:
+            with open(path, "rb") as handle:
+                raw = handle.read(1 << 28)
+        except OSError:
+            _fail(_ARTIFACT_MISSING)
+        try:
+            document = jsonx.loads_strict(raw)
+        except ValueError:
+            _fail(_ARTIFACT_BAD)
+        if not isinstance(document, dict) or document.get("format") != INDEX_FORMAT:
+            _fail(_ARTIFACT_BAD)
+        if (
+            str(document.get("binding_id")) != contract.binding_id
+            or [str(column) for column in (document.get("columns") or ())] != list(contract.columns)
+            or document.get("unique") is not contract.unique
+            or str(document.get("spec_sha256")) != contract.spec_sha256
+            or _declared_int(document.get("rows")) != contract.rows
+        ):
+            _fail(_ARTIFACT_BAD)
+        entries = document.get("entries")
+        if not isinstance(entries, list) or len(entries) != contract.rows:
+            _fail(_ARTIFACT_BAD)
+        pairs: list[tuple[Any, int]] = []
+        for entry in entries:
+            if not isinstance(entry, list) or len(entry) != 2:
+                _fail(_ARTIFACT_BAD)
+            row = entry[1]
+            if isinstance(row, bool) or not isinstance(row, int) or row < 0 or row >= self.row_count:
+                _fail(_ARTIFACT_BAD)
+            pairs.append((entry[0], row))
+        return contract, tuple(pairs)
+
+    @property
+    def schema_digest(self) -> str:
+        return str(self._meta.get("schema_sha256") or "")
+
+    @property
+    def manifest_digest(self) -> str:
+        return hashlib.sha256(jsonx.canonical_bytes(self._manifest)).hexdigest()
 
     @property
     def size_bytes(self) -> int:
-        """源 payload 的字节数（登记值，不是产物文件大小）。"""
+        """源 payload 的字节数（登记值，不是产物大小）。"""
         return int(self._meta.get("size_bytes") or 0)
 
     @property
     def artifact_bytes(self) -> int:
+        """产物目录内全部文件的字节数之和（父进程与子进程算出同一个值）。"""
         return self._artifact_bytes
 
     @property
@@ -678,7 +1220,6 @@ class MaterializedVersion:
 
     @property
     def keep(self) -> bool:
-        """进程当前是否顶住这份产物（以注册表为准，`release_artifact` 之后即为 False）。"""
         with _REGISTRY_LOCK:
             return self._path in _RETAINED
 
@@ -702,12 +1243,17 @@ class MaterializedVersion:
             raise ValueError("物化句柄已关闭")
 
     def _read_region(self, offset: int, length: int) -> bytes:
-        """从只读映射取一段字节。
-
-        唯一的"读映射"接缝：分类测试在这里注入 ENOSPC/EIO/映射失效，避免另造一条
-        不经过真实读路径的假分支。
-        """
+        """从只读行映射取一段字节（唯一的「读映射」接缝，便于注入 EIO/截断）。"""
+        if self._mm is None or not length:
+            return b""
         return self._mm[offset : offset + length]
+
+    def _bounds(self, position: int) -> tuple[int, int]:
+        start = _OFFSET.unpack(self._offsets[position * _OFFSET.size : (position + 1) * _OFFSET.size])[0]
+        end = _OFFSET.unpack(
+            self._offsets[(position + 1) * _OFFSET.size : (position + 2) * _OFFSET.size]
+        )[0]
+        return int(start), int(end) - int(start)
 
     def read_row(self, index: int) -> dict[str, Any]:
         """读第 `index` 行（0 起，支持负数）；只解这一段字节，不扫全表。"""
@@ -718,28 +1264,18 @@ class MaterializedVersion:
         if not 0 <= position < self.row_count:
             raise IndexError(f"行号超出范围：0..{self.row_count - 1}，请求 {index}")
         try:
-            offset, length = _INDEX_RECORD.unpack(
-                self._read_region(
-                    self._index_offset + position * _INDEX_RECORD.size, _INDEX_RECORD.size
-                )
-            )
-            start = self._rows_offset + int(offset)
-            blob = self._read_region(start, int(length))
+            start, length = self._bounds(position)
+            blob = self._read_region(start, length)
         except OSError as exc:
-            # 映射在中途失效（基础文件被截断/换盘、页读 EIO）：可诊断，但仍是环境故障，
-            # 不能报成内容损坏（§3.2.3）
             _fail(_IO_FAULT.format(reason=f"产物映射读取失败（{_read_reason(exc)}）"))
         except (ValueError, struct.error):
             _fail(_IO_FAULT.format(reason="产物映射已失效（基础文件被截断或卸载）"))
         if len(blob) != int(length):
             _fail(_ARTIFACT_BAD)
         try:
-            row = loads_row(blob)
-        except RestrictedPickleError:  # noqa: PERF203 - 坏字节只可能是产物损坏，统一折成内部故障
+            return _decode_row(self.columns, blob)
+        except _CorruptArtifact:
             _fail(_UNDECODABLE)
-        if not isinstance(row, dict):
-            _fail(_UNDECODABLE)
-        return dict(row)
 
     def iter_rows(self) -> Iterator[dict[str, Any]]:
         """顺序遍历全部行（与 `read_row(i)` 走同一批字节）。"""
@@ -749,7 +1285,6 @@ class MaterializedVersion:
 
     # -- 生命周期 --------------------------------------------------------- #
     def retain(self) -> "MaterializedVersion":
-        """顶住产物：本句柄关闭或进程退出都不删它（还有引用时用）。"""
         with self._lock:
             self._keep = True
         retain_artifact(self._path)
@@ -761,14 +1296,18 @@ class MaterializedVersion:
             if self._closed:
                 return
             self._closed = True
-            try:
-                self._mm.close()
-            except (BufferError, ValueError):
-                pass
-            try:
-                self._file.close()
-            except OSError:
-                pass
+            for mm in (self._mm, self._offsets):
+                if mm is None:
+                    continue
+                try:
+                    mm.close()
+                except (BufferError, ValueError):
+                    pass
+            for handle in self._files:
+                try:
+                    handle.close()
+                except OSError:
+                    pass
             with _REGISTRY_LOCK:
                 remaining = _OPEN_COUNT.get(self._path, 0) - 1
                 if remaining > 0:
@@ -776,7 +1315,6 @@ class MaterializedVersion:
                 else:
                     _OPEN_COUNT.pop(self._path, None)
                 kept = self._path in _RETAINED
-            # 是否保留以注册表为准：`release_artifact` 之后即使打开时 keep=True 也要回收
             if not kept:
                 _unlink_quiet(self._path)
                 with _REGISTRY_LOCK:
@@ -795,6 +1333,38 @@ class MaterializedVersion:
             self.close()
         except Exception:  # noqa: BLE001 - 析构里不允许抛
             pass
+
+
+def _manifest_digest(manifest: dict[str, Any], name: str) -> str:
+    for entry in manifest.get("files") or ():
+        if isinstance(entry, dict) and entry.get("name") == name:
+            return str(entry.get("sha256") or "")
+    return ""
+
+
+def _region_sha256_quiet(path: Any, length: int, *, mm: Any = None) -> str:
+    """算文件/映射区摘要；无法读时返回空串（调用方按不符处理）。"""
+    try:
+        if isinstance(path, (bytes, bytearray)) or mm is not None:
+            target = mm if mm is not None else path
+            if target is None:
+                return hashlib.sha256(b"").hexdigest() if not length else ""
+            return _region_sha256(target, 0, length)
+        return _file_sha256(path)[0]
+    except OSError:
+        return ""
+
+
+def _directory_bytes(path: str) -> int:
+    total = 0
+    try:
+        for name in sorted(os.listdir(path)):
+            candidate = os.path.join(path, name)
+            if os.path.isfile(candidate):
+                total += os.path.getsize(candidate)
+    except OSError:
+        return 0
+    return total
 
 
 def _release_on_collect(path: str) -> None:
@@ -823,19 +1393,20 @@ def materialize(
     sha256: str | None = None,
     size_bytes: int | None = None,
     columns: Sequence[str] | None = None,
+    index_specs: Sequence[Mapping[str, Any]] | None = None,
     directory: str | os.PathLike[str] | None = None,
     keep: bool = False,
 ) -> MaterializedVersion:
-    """把一版冻结快照落成本机只读 mmap 产物并打开句柄（§3.2.4）。
+    """把一版冻结快照落成本机只读 mmap 产物并打开句柄（§3.2.4 / `:248`）。
 
-    `payload` 是字节、已落盘的快照文件路径，或已经打开的可重读字节流。两趟流式：第一趟
-    只算 SHA-256 与字节数并与登记值核对（不一致硬失败，转换前停下，§3.2.3/§3.2.4），
-    第二趟逐行转换 + 外排，再按块拼成产物。同名产物已存在且核验通过时直接复用——同一
-    版本重复准备不重写文件，也就不会打扰正在读它的其它进程。
+    两趟流式：第一趟只算 SHA-256 与字节数并与登记值核对（不一致硬失败，转换前停下），
+    第二趟逐行编码 + 外排，再按块拼成版本目录。同名产物已存在且核验通过时直接复用——
+    同一版本重复准备不重写文件，也就不会打扰正在读它的其它进程。
     """
     source, owned = _open_payload(payload)
-    index: _Spool | None = None
+    offsets: _Spool | None = None
     rows: _Spool | None = None
+    frozen_indexes = _normalise_index_specs(index_specs)
     try:
         digest, size = _digest_stream(source)
         if not size:
@@ -848,7 +1419,11 @@ def materialize(
         target = artifact_path(
             resource_id=resource_id, version_id=version_id, sha256=digest, directory=directory
         )
-        if os.path.exists(target):
+        if is_legacy_artifact(target):
+            # 同名位置是历史单文件：**不覆盖**（`_install_artifact` 会先 unlink 同名文件，
+            # 那等于把旧产物静默迁移成新格式，违反 §8.2.3「不批量重写、不静默转格式」）
+            _fail_legacy()
+        if os.path.isdir(target):
             try:
                 existing = MaterializedVersion._open(target, keep=keep, verify=True)
             except ApiError:
@@ -858,6 +1433,7 @@ def materialize(
                     existing.digest == digest
                     and existing.version_id == str(version_id)
                     and existing.resource_id == str(resource_id)
+                    and _indexes_satisfied(existing, frozen_indexes)
                 ):
                     _register_built(target)
                     return existing
@@ -875,7 +1451,7 @@ def materialize(
             source.seek(0)
         except (AttributeError, OSError):
             _fail(_WRITE_FAILED.format(reason="待物化的字节流不可重读"))
-        header, index, rows = _convert(
+        meta, offsets, rows, trackers = _convert(
             source,
             resource_id=resource_id,
             version_id=version_id,
@@ -883,19 +1459,13 @@ def materialize(
             directory=work_directory,
             digest=digest,
             size_bytes=size,
+            index_specs=frozen_indexes,
         )
-        _write_artifact(
-            target=target,
-            header=header,
-            index_path=index.path,
-            index_len=index.size,
-            rows_path=rows.path,
-            rows_len=rows.size,
-        )
+        _install_artifact(target, meta=meta, offsets=offsets, rows=rows, index_entries=trackers)
         _register_built(target)
         return MaterializedVersion._open(target, keep=keep, verify=True)
     finally:
-        for spool in (index, rows):
+        for spool in (offsets, rows):
             if spool is not None:
                 spool.discard()
         if owned:
@@ -905,10 +1475,10 @@ def materialize(
 def open_artifact(
     path: str | os.PathLike[str], *, keep: bool = False, verify: bool = True
 ) -> MaterializedVersion:
-    """打开已存在的产物（子进程读父进程准备的同一份文件时用这个）。
+    """打开已存在的产物目录（子进程读父进程准备的同一份产物时用这个）。
 
-    `verify=True` 会复核索引与行区摘要（改一个字节就失败）；`verify=False` 只校验定长头
-    与区域边界，适合「父进程刚校验过、子进程要尽快映射」的路径。
+    `verify=True` 会复核行区与偏移摘要（改一个字节就失败）；`verify=False` 只核 manifest、
+    文件大小与偏移边界，适合「父进程刚校验过、子进程要尽快映射」的路径。
     """
     return MaterializedVersion._open(os.fspath(path), keep=keep, verify=verify)
 

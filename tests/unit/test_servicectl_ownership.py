@@ -123,8 +123,9 @@ def test_operation_node_id_comes_from_the_stored_row() -> None:
 class _FakeChild:
     """`asyncio.create_subprocess_exec` 的替身：只记录参数，不真起进程。"""
 
-    def __init__(self) -> None:
+    def __init__(self, pid: int = 4321) -> None:
         self.returncode = 0
+        self.pid = pid
 
     async def communicate(self) -> tuple[bytes, bytes]:
         return b'{"installed": true}\n', b""
@@ -137,7 +138,7 @@ class _FakeChild:
 
 
 def test_run_local_puts_the_node_id_into_the_child_environment(
-    monkeypatch: pytest.MonkeyPatch,
+    monkeypatch: pytest.MonkeyPatch, fake_isolation
 ) -> None:
     captured: dict[str, Any] = {}
     child = _FakeChild()
@@ -164,7 +165,7 @@ def test_run_local_puts_the_node_id_into_the_child_environment(
 
 
 def test_run_local_without_env_and_without_node_id_keeps_the_plain_call(
-    monkeypatch: pytest.MonkeyPatch,
+    monkeypatch: pytest.MonkeyPatch, fake_isolation
 ) -> None:
     captured: dict[str, Any] = {}
 
@@ -177,6 +178,50 @@ def test_run_local_without_env_and_without_node_id_keeps_the_plain_call(
 
     # 没有上下文就传 None（= 继承），而不是传一个空 dict（那会把宿主环境清空）
     assert captured["kwargs"]["env"] is None
+
+
+@pytest.fixture()
+def fake_isolation(monkeypatch: pytest.MonkeyPatch):
+    """执行隔离的替身：`run_local` 现在要求作业树可证明（§5.3-14）。
+
+    生产路径没有开关，只有测试能把 `prepare()` 换掉；这里返回的 binding 记录
+    挂了哪个 pid，并给出一棵「回收即成功」的假树。
+    """
+
+    class _Tree:
+        def __init__(self, pid: int) -> None:
+            self.pid = pid
+            self.closed = 0
+
+        def kill_tree(self) -> list[int]:
+            return [self.pid]
+
+        def close(self) -> None:
+            self.closed += 1
+
+    class _Binding:
+        mechanism = "test"
+        creationflags = 0
+        preexec_fn = None
+        handle_ref = "test"
+
+        def __init__(self) -> None:
+            self.attached: list[int] = []
+            self.aborted = 0
+            self.trees: list[_Tree] = []
+
+        def attach(self, pid: int) -> _Tree:
+            self.attached.append(pid)
+            tree = _Tree(pid)
+            self.trees.append(tree)
+            return tree
+
+        def abort(self) -> None:
+            self.aborted += 1
+
+    binding = _Binding()
+    monkeypatch.setattr(executor.executor_isolation, "prepare", lambda **kwargs: binding)
+    return binding
 
 
 def _install_fake_asyncssh(monkeypatch: pytest.MonkeyPatch, sent: list[dict[str, Any]]) -> None:
