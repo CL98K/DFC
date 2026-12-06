@@ -233,8 +233,17 @@ async def _scenario_pin_summary(api: Any, dsn: str) -> None:
 # --------------------------------------------------------------------------- #
 # 2. 校验先行：存储被改坏 → 硬失败，客户只看到「重新发布」
 # --------------------------------------------------------------------------- #
-def _leaks(payload_text: str, sha256: str, *, size: int) -> list[str]:
-    """客户文案里不该出现的运维细节（指纹、字节数、英文术语）。"""
+def _leaks(body: dict[str, Any], sha256: str, *, size: int) -> list[str]:
+    """客户文案里不该出现的运维细节（指纹、字节数、英文术语）。
+
+    `trace_id` 是每次请求随机的十六进制串（`common.ids.new_trace_id`），其中的数字
+    片段会与字节数偶发撞串（实测 `94f59c8a…` 撞上 `size=94`），不是客户文案泄露，
+    故只对除 `trace_id` 之外的响应体做检查。
+    """
+    payload_text = json.dumps(
+        {key: value for key, value in body.items() if key != "trace_id"},
+        ensure_ascii=False,
+    )
     leaks = []
     lower = payload_text.lower()
     for needle in ("checksum", "sha256", "size_bytes", "payload", "digest"):
@@ -272,7 +281,7 @@ async def _scenario_payload_integrity(api: Any, dsn: str) -> None:
         assert bad_size.status == 500, bad_size.raw
         assert bad_size.err == "common.internal_error"
         assert bad_size.message == INTEGRITY_MESSAGE, bad_size.message
-        assert _leaks(json.dumps(bad_size.json, ensure_ascii=False), sha256, size=size) == []
+        assert _leaks(bad_size.json, sha256, size=size) == []
 
         # 2b. 字节被改一个 → 指纹对不上；先把长度还原，确保这次失败只能来自指纹。
         await db.execute(
@@ -289,7 +298,7 @@ async def _scenario_payload_integrity(api: Any, dsn: str) -> None:
         assert bad_hash.status == 500, bad_hash.raw
         assert bad_hash.err == "common.internal_error"
         assert bad_hash.message == INTEGRITY_MESSAGE, bad_hash.message
-        assert _leaks(json.dumps(bad_hash.json, ensure_ascii=False), sha256, size=size) == []
+        assert _leaks(bad_hash.json, sha256, size=size) == []
 
         # 判断的是「这一版」，不是整个资源：同资源的另一版照旧可读。
         still_ok = await api.get(f"/resources/{rid}/versions/{vid2}/rows", token=token)
