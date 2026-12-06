@@ -268,7 +268,7 @@ def row_schema_of_contract(
 async def load_datasource(db: Any, ds_id: str) -> dict[str, Any]:
     row = await db.fetch_one(
         "SELECT id, name, type, type_label, host, db_name, db_user, cred_cipher,"
-        "       source_class, config FROM dfc_datasource WHERE id = %s",
+        "       source_class, config, revision FROM dfc_datasource WHERE id = %s",
         (ds_id,),
     )
     if not row:
@@ -595,6 +595,40 @@ async def _draft_contract(db: Any, resource_id: str) -> tuple[dict[str, Any] | N
     return schema, keys
 
 
+def _contract_drift_problem(
+    snapshot: dict[str, Any] | None,
+    schema: dict[str, Any] | None,
+    key_ids: list[str],
+    ds_row: dict[str, Any] | None,
+) -> tuple[str, str] | None:
+    """回执冻结的发布口径与执行时实际口径不一致时，返回 `(code, 客户可读说明)`。
+
+    回执开出时冻结了两件事（`dfc/services/resource/dictionary.py` 的 `_publish_refresh`）：
+
+    * `schema_digest`——按哪版字典结构发布；
+    * `datasource_revision`——按哪版数据源配置（连接/凭据，审计 §10 Q06）读数据。
+
+    执行侧若照当前 draft / 当前数据源发布，回执说的和落库版本就不是同一件事：同一个
+    `receipt_hash` 会兑出结构或连接不同的版本，存证失效。所以判据只认冻结值。
+
+    冻结值缺失时逐项跳过（保持旧行为）：0048 之前开出的历史回执没有这些项，凭缺失就
+    拒绝会把正常刷新打成「作废」，与「不伪造失败」同一条纪律。
+    """
+    snapshot = snapshot or {}
+    expected_digest = str(snapshot.get("schema_digest") or "")
+    if expected_digest and expected_digest != store_mod.schema_fingerprint(schema, key_ids):
+        return "schema_changed", "字典结构在回执开出后被修改，这次刷新作废，请按最新结构重新发起"
+    frozen_ds = snapshot.get("datasource_revision")
+    if frozen_ds is not None and ds_row is not None:
+        current_ds = int(ds_row.get("revision") or 0)
+        if int(frozen_ds) != current_ds:
+            return (
+                "source_changed",
+                "数据源的连接或凭据在回执开出后被修改，这次刷新作废，请按最新配置重新发起",
+            )
+    return None
+
+
 async def refresh_resource(
     db: Any,
     resource_id: str,
@@ -683,6 +717,13 @@ async def refresh_resource(
         if kind != "upload":
             work["_ds_row"] = await load_datasource(db, str(row["source_ds_id"]))
         schema, key_ids = await _draft_contract(db, resource_id)
+        if receipt is not None:
+            frozen = await receipts_service.frozen_snapshot(db, str(receipt["id"]))
+            drift = _contract_drift_problem(frozen, schema, key_ids, work.get("_ds_row"))
+            if drift is not None:
+                code, detail = drift
+                await _close_receipt(db, receipt, code, detail, when=when)
+                return RefreshOutcome(resource_id=resource_id, status="cancelled", detail=detail)
         # 封块要绑定的行 schema 从这份资源的字典列定义派生（§6.3.3）。没有契约时
         # `bound` 是 None，connector 会明确报错退出——不按列序或数据样本兜底。
         bound = row_schema_of_contract(schema, key_ids)
