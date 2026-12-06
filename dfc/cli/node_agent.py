@@ -221,6 +221,9 @@ async def _serve(args: argparse.Namespace, dsn: str, shutdown: common.Shutdown) 
         db, "dfc-node", probe=self_status.db_probe_for(db)
     )
     epoch = 0
+    # 独立续期任务（台账 67、部署与运维 :255）：扫描一轮里含 OS 操作与上传，
+    # 可能阻塞远超 90 秒 TTL，续租不能挂在回合尾。
+    keeper: common.LeaseKeeper | None = None
     try:
         epoch = await common.acquire_role_lease(
             db, role=LEASE_ROLE, scope=LEASE_SCOPE, owner_instance_id=local_id
@@ -238,7 +241,25 @@ async def _serve(args: argparse.Namespace, dsn: str, shutdown: common.Shutdown) 
         )
         if not args.once:
             reporter.start()
+            keeper = common.LeaseKeeper(
+                db,
+                role=LEASE_ROLE,
+                scope=LEASE_SCOPE,
+                owner_instance_id=local_id,
+                epoch=epoch,
+            )
+            await keeper.start()
+            common.emit(
+                "node_agent_lease_keeper_started",
+                node_id=local_id,
+                epoch=epoch,
+                interval=keeper.interval,
+                ttl=keeper.ttl_seconds,
+            )
         while True:
+            if keeper is not None:
+                # 每个新的业务单元开工前自检：失租后不再受理新工作（fail closed）
+                keeper.require_held()
             summary = await _tick(
                 db,
                 node_id=args.node_id or local_id,
@@ -249,30 +270,24 @@ async def _serve(args: argparse.Namespace, dsn: str, shutdown: common.Shutdown) 
             common.emit("node_tick", node_id=local_id, epoch=epoch, **summary)
             if args.once:
                 break
-            renewed = await common.renew_role_lease(
-                db,
-                role=LEASE_ROLE,
-                scope=LEASE_SCOPE,
-                owner_instance_id=local_id,
-                epoch=epoch,
-            )
-            if not renewed:
-                # 已被接管：重新抢，抢不到就按 LeaseHeldError 的既有口径退出（码 4）。
-                epoch = await common.acquire_role_lease(
-                    db, role=LEASE_ROLE, scope=LEASE_SCOPE, owner_instance_id=local_id
-                )
-                common.emit("node_agent_lease_reacquired", node_id=local_id, epoch=epoch)
             if await common.sleep_or_stop(shutdown, interval):
                 break
     finally:
+        if keeper is not None:
+            await keeper.stop()
         if not args.once:
             await reporter.stop()
-        if epoch:
+        if epoch and (keeper is None or not keeper.lost):
             await common.release_role_lease(
                 db, role=LEASE_ROLE, scope=LEASE_SCOPE, owner_instance_id=local_id, epoch=epoch
             )
         await db.close()
         common.emit("node_agent_stopped", node_id=local_id, epoch=epoch)
+        if keeper is not None and keeper.lost:
+            # 失租：退出码 4（复用既有 LeaseHeld 映射），不假装成功、不删行
+            raise common.LeaseLostError(
+                LEASE_ROLE, LEASE_SCOPE, reason=keeper.lost_reason or "renew_failed"
+            )
 
 
 def _startup_preflight(args: argparse.Namespace) -> None:

@@ -93,7 +93,12 @@ def lsn_to_int(value: Any) -> int:
 
 
 def int_to_lsn(number: int) -> str:
-    """64 位整数 → PG 的 `'X/Y'` 文本（大写、无前导零，与 `::text` 输出一致）。"""
+    """64 位整数 → 规范 `'X/Y'` 文本（大写、两段都不补零）。
+
+    注意：这与 `pg_lsn::text` 并不逐字符相等 —— PG 会把低 32 位补足 8 位
+    （`15/01B10580`），这里给的是 `15/1B10580`。采集端在落库前用
+    `int_to_lsn(lsn_to_int(text))` 归一，存储/比较只认这一种写法。
+    """
     if isinstance(number, bool) or not isinstance(number, int):
         raise ValueError(f"LSN 整数必须是 int，收到 {type(number).__name__}")
     if not 0 <= number <= LSN_MAX:

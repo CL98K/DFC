@@ -241,6 +241,34 @@ def test_collect_wal_evidence_success() -> None:
     assert wal_continuity.verify_interval(evidence)["ok"] is True
 
 
+def test_collect_wal_evidence_normalizes_pg_padded_lsn() -> None:
+    """PG 的 `pg_lsn::text` 会把低 32 位补足 8 位；采集端必须归一后再落库。"""
+    handle = _FakeHandle(
+        position={"lsn": "15/01B10580", "in_recovery": False},
+        checkpoint={"checkpoint_lsn": "15/00173A8D", "timeline": 1},
+    )
+    evidence = _collect(handle)
+    assert evidence["start_lsn"] == "15/1B10580"
+    assert evidence["checkpoint_lsn"] == "15/173A8D"
+    assert evidence["error"] is None
+    verdict = wal_continuity.verify_interval(evidence)
+    assert verdict["ok"] is True
+    assert verdict["start_lsn"] == evidence["start_lsn"]
+    assert "15/1B10580" in verdict["detail"]
+
+
+def test_collect_wal_evidence_unparseable_lsn_records_error() -> None:
+    handle = _FakeHandle(
+        position={"lsn": "not-an-lsn", "in_recovery": False},
+        checkpoint={"checkpoint_lsn": "0x10/2", "timeline": 1},
+    )
+    evidence = _collect(handle)
+    assert evidence["start_lsn"] is None
+    assert evidence["checkpoint_lsn"] is None
+    assert "不可解析" in evidence["error"]
+    assert wal_continuity.verify_interval(evidence)["skipped"] is True
+
+
 def test_collect_wal_evidence_checkpoint_denied_keeps_start() -> None:
     handle = _FakeHandle(
         position={"lsn": "1A/2B3C", "in_recovery": True},

@@ -307,8 +307,18 @@ COMMENT ON COLUMN public.dfc_dependency_status.last_success_at IS
 -- sampler.<node_id>.<channel>（channel ∈ dependency_probe/node_component_scan/
 -- platform_facts）/ backup_chain.primary；role 恒 NULL。规则集合变化使
 -- PLATFORM_RULE_VERSION / PLATFORM_MONITORING_REVISION 升到 2（旧段按 monitoring_ended
--- 收口，不在新代次里被复用）。broker 连接目前没有可信事实源，故只登记
--- host_budget（spool 容量 + 每节点执行槽位预算），见差异文档 §9.34。
+-- 收口，不在新代次里被复用）。
+--
+-- 2026-12-06 扩展（差异文档第 42 条 / 可观测性 §6.3 第 5 行「broker 预算」）：
+-- broker 连接仍然没有可信事实源，但「Python 规则登记 / 库内白名单 / 受限入口核验」
+-- 三处必须就位；能力未部署时只暴露监测缺口，不伪造容量。新增三条规则，target 固定
+-- 为唯一登记维度 broker.primary（不接受调用方给任意维度/单位）：
+--   broker_budget_exceeded           broker        fault               {budget_exceeded}
+--   broker_budget_hard_exceeded      broker        fault               {budget_exceeded}
+--   broker_unobserved                broker        observation_unknown {unknown}
+-- 只把 PLATFORM_RULE_VERSION 升到 3：monitor 侧还没有 broker 评估接线，规则登记之后
+-- 也不会有新观测进库，因此不推进 PLATFORM_MONITORING_REVISION（既有 active 段不被
+-- 强制收口，符合「代次变更不是恢复」）。§9.34 的「只登记 host_budget」缺口到此关闭。
 --
 
 -- 12.1 身份列。历史行与业务告警行为的这些列为 NULL（语义封闭，见 12.2 的 CHECK）。
@@ -619,6 +629,22 @@ BEGIN
         v_kind := 'host_budget';
         v_condition := 'observation_unknown';
         v_states := ARRAY['unknown', 'healthy'];
+    ELSIF p_rule_id = 'broker_budget_exceeded' THEN
+        -- §6.3 第 5 行：broker 预算同口径连续 3 次超限 → warning（次数由生产者
+        -- 按冻结规则累计；跨单位/跨监测版本不拼次数）。
+        v_kind := 'broker';
+        v_condition := 'fault';
+        v_states := ARRAY['budget_exceeded', 'healthy'];
+    ELSIF p_rule_id = 'broker_budget_hard_exceeded' THEN
+        -- 明确的写入拒绝或硬预算耗尽 → 立即 critical。
+        v_kind := 'broker';
+        v_condition := 'fault';
+        v_states := ARRAY['budget_exceeded', 'healthy'];
+    ELSIF p_rule_id = 'broker_unobserved' THEN
+        -- 能力未部署或计量缺失不当 0：独立 unknown 规则，不冒充容量故障。
+        v_kind := 'broker';
+        v_condition := 'observation_unknown';
+        v_states := ARRAY['unknown', 'healthy'];
     ELSIF p_rule_id = 'sampler_unobserved' THEN
         -- §6.3 第 6 行：采样/监管通道无有效观测或连续 3 次已完成采样失败。
         v_kind := 'sampler';
@@ -665,17 +691,22 @@ BEGIN
         END IF;
         v_target := p_target_id;
     ELSE
-        -- host_budget / identity / backup_chain / sampler：target 由调用方给出，
-        -- 形状按「<kind>.<目标>」登记（唯一预算是 spool 容量，target 固定），
-        -- role 恒 NULL；不接受自由文本，避免同一目标被写成多个 id。
+        -- host_budget / identity / backup_chain / sampler / broker：target 由调用方
+        -- 给出，形状按「<kind>.<目标>」登记（唯一预算是 spool 容量与 broker 预算，
+        -- target 固定），role 恒 NULL；不接受自由文本，避免同一目标被写成多个 id。
         IF v_role IS NOT NULL THEN
             RAISE EXCEPTION 'rule % must not carry control role', p_rule_id
                 USING ERRCODE = '22023';
         END IF;
         IF p_rule_id = 'service_log_capacity' THEN
             v_target := 'service_log.spool';
+        ELSIF p_rule_id IN ('broker_budget_exceeded', 'broker_budget_hard_exceeded',
+                            'broker_unobserved') THEN
+            -- 本部署只有一个受信 broker 预算维度；单位/阈值冻结在规则登记里，
+            -- 库内不接受调用方自造维度（避免同一预算写成多个 target_id）。
+            v_target := 'broker.primary';
         ELSIF p_target_id IS NULL
-              OR p_target_id !~ '^(host_budget|identity|backup_chain|sampler)\.[a-z0-9][a-z0-9._:-]{0,199}$' THEN
+              OR p_target_id !~ '^(host_budget|identity|backup_chain|sampler|broker)\.[a-z0-9][a-z0-9._:-]{0,199}$' THEN
             RAISE EXCEPTION 'target_id for rule % must match <kind>.<registered target>', p_rule_id
                 USING ERRCODE = '22023';
         ELSE

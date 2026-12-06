@@ -26,7 +26,11 @@ from dfc.common import ids, timeutil
 #: 规则登记版本：改规则集合/语义时 +1（进唯一身份，旧段不会被新规则复用）。
 #: v2：补齐 §6.3 首版缺省规则的四类目标（identity / backup_chain / host_budget
 #: 非 spool 预算 / sampler），见差异文档 §9.36。
-PLATFORM_RULE_VERSION = 2
+#: v3：登记 broker 预算的三条规则（连续超限 / 硬预算耗尽 / 计量缺失），
+#: 见差异文档第 42 条。本次**只登记**：`dfc/cli/monitor.py` 还没有可信的 broker
+#: 事实源（`facts.py` 不读 broker、库内无配额表），所以不接线评估、不伪造容量，
+#: 也不推进 `PLATFORM_MONITORING_REVISION`（既有 active 段不被强制收口）。
+PLATFORM_RULE_VERSION = 3
 #: 观测规则代次：布置新规则集合/阈值时 +1；切换时旧段先按 `monitoring_ended`
 #: 收口再开新段 —— **代次变更不是恢复**（`接口契约.md:1954`）。
 PLATFORM_MONITORING_REVISION = 2
@@ -47,6 +51,14 @@ SAMPLER_TARGET_PREFIX = "sampler"
 SAMPLER_CHANNELS = ("dependency_probe", "node_component_scan", "platform_facts")
 #: 主机预算目标登记的计量单位（同口径才可比；跨单位不拼次数，见 §6.3）。
 HOST_BUDGET_RESOURCE_EXEC_SLOTS = "exec_slots"
+#: broker 预算目标前缀：``broker.<resource>``。
+BROKER_TARGET_PREFIX = "broker"
+#: broker 预算的登记维度：本部署只有一个受信 broker（单集群），预算单位与阈值
+#: 由部署侧冻结在登记里；不接受调用方给任意维度/单位（§6.3「不提供任意 URL/
+#: 命令/自定义规则」）。
+BROKER_RESOURCE_PRIMARY = "primary"
+#: broker 预算目标的稳定登记 ID（target_id 进六元身份，必须是固定值）。
+BROKER_TARGET_ID = f"{BROKER_TARGET_PREFIX}.{BROKER_RESOURCE_PRIMARY}"
 
 #: 平台健康规则登记表（与 ``dfc/store/schema/delta.sql`` 里的登记表逐条一致）。
 #: ``title`` 是固定模板：只在 ``{target}`` / ``{role}`` 上替换登记值，不拼异常原文。
@@ -143,7 +155,7 @@ PLATFORM_RULES: dict[str, dict[str, Any]] = {
         "observed_states": ("unknown",),
         "title": "备份链观测中断：{target}",
     },
-    # ── §6.3 首版缺省规则：broker/主机预算（第 5 行） ────────────────────
+    # ── §6.3 首版缺省规则：主机预算（第 5 行，broker 预算见下方登记） ─────
     # 同一 kind 下 severity 由阈值形态决定：连续 3 次同口径超限是 warning，
     # 硬预算耗尽（计量超过登记配额 = 明确写入拒绝）立即 critical。
     "host_budget_exceeded": {
@@ -166,6 +178,32 @@ PLATFORM_RULES: dict[str, dict[str, Any]] = {
         "condition": "observation_unknown",
         "observed_states": ("unknown",),
         "title": "主机预算计量缺失：{target}",
+    },
+    # ── §6.3 第 5 行：broker 预算（登记就绪，事实源尚未接线） ────────────
+    # 契约：仅受信 broker 管理只读事实 + 冻结的预算身份/单位支持判定；同口径连续
+    # 3 次超限是 warning，明确的写入拒绝/硬预算耗尽立即 critical，计量缺失或能力
+    # 未部署是独立 unknown 规则（不当 0）。三条规则共用一个登记目标
+    # ``broker.primary``：容量 fault 与观测缺失不共用段，跨单位/跨版本不拼次数。
+    "broker_budget_exceeded": {
+        "target_kind": "broker",
+        "severity": "warning",
+        "condition": "fault",
+        "observed_states": ("budget_exceeded",),
+        "title": "broker 预算连续超限：{target}",
+    },
+    "broker_budget_hard_exceeded": {
+        "target_kind": "broker",
+        "severity": "critical",
+        "condition": "fault",
+        "observed_states": ("budget_exceeded",),
+        "title": "broker 硬预算耗尽：{target}",
+    },
+    "broker_unobserved": {
+        "target_kind": "broker",
+        "severity": "warning",
+        "condition": "observation_unknown",
+        "observed_states": ("unknown",),
+        "title": "broker 预算计量缺失：{target}",
     },
     # ── §6.3 首版缺省规则：采样/监管通道（第 6 行） ──────────────────────
     # 只有「已登记预期采样」的通道才监测；180s 无有效观测或连续 3 次已完成
@@ -191,6 +229,11 @@ HOST_BUDGET_RULE_IDS = (
     "host_budget_unobserved",
 )
 SAMPLER_RULE_IDS = ("sampler_unobserved",)
+#: broker 预算规则清单直接由登记表派生：规则集合只有 `PLATFORM_RULES` 一处定义，
+#: 库内白名单由 `tests/unit/test_alert_broker_rules.py` 逐条钉住。
+BROKER_RULE_IDS = tuple(
+    rule_id for rule_id, rule in PLATFORM_RULES.items() if rule["target_kind"] == "broker"
+)
 
 #: 受限函数的唯一入口：参数名与 `dfc/store/schema/delta.sql` §12.5 的签名一致。
 _WRITE_SQL = (
@@ -314,9 +357,20 @@ def sampler_target(node_id: str, channel: str) -> str:
     return f"{SAMPLER_TARGET_PREFIX}.{_platform_node_id(node_id)}.{name}"
 
 
-#: 四类新增目标的登记形状（与 ``delta.sql`` 库函数白名单同一条正则）；
-#: 库函数是最终边界，这里先拒绝，避免把非法 target 打成一次 SQL 往返。
-NEW_TARGET_TOKEN_RE = re.compile(r"^(host_budget|identity|backup_chain|sampler)\.[a-z0-9][a-z0-9._:-]{0,199}$")
+def broker_target(resource: str = BROKER_RESOURCE_PRIMARY) -> str:
+    """broker 预算目标：``broker.<resource>``，本部署只登记一个预算维度。"""
+
+    if str(resource or "") != BROKER_RESOURCE_PRIMARY:
+        raise ValueError(f"未登记的 broker 预算维度：{resource}")
+    return BROKER_TARGET_ID
+
+
+#: 新增目标（identity/backup_chain/host_budget/sampler/broker）的登记形状，与
+#: ``delta.sql`` 库函数白名单同一条正则；库函数是最终边界，这里先拒绝，
+#: 避免把非法 target 打成一次 SQL 往返。
+NEW_TARGET_TOKEN_RE = re.compile(
+    r"^(host_budget|identity|backup_chain|sampler|broker)\.[a-z0-9][a-z0-9._:-]{0,199}$"
+)
 
 
 def _validate_new_target(kind: str, rule_id: str, target: str) -> None:
@@ -335,6 +389,8 @@ def _validate_new_target(kind: str, rule_id: str, target: str) -> None:
         raise ValueError(f"未登记的采样通道：{target}")
     if kind == "backup_chain" and target != BACKUP_CHAIN_TARGET_ID:
         raise ValueError(f"未登记的备份链目标：{target}（本部署只有 {BACKUP_CHAIN_TARGET_ID}）")
+    if kind == "broker" and target != BROKER_TARGET_ID:
+        raise ValueError(f"未登记的 broker 预算目标：{target}（只登记 {BROKER_TARGET_ID}）")
 
 
 def _explicit_target(rule_id: str, target_id: str | None, default: str | None = None) -> str:
@@ -405,13 +461,13 @@ def write_platform_health(
         # target_id 由调用方按 node_component_target(node_id, component) 拼好；
         # 缺省或形状不对由 alerts.normalize_platform_health 与库函数拒绝。
         target = _explicit_target(rule_id, target_id)
-    elif kind in ("identity", "backup_chain", "sampler"):
-        # 四类新增目标（§6.3 首版缺省规则）：target 由调用方按上面的 helper 拼好，
-        # 只有备份链有登记默认值（本部署唯一一条链）。
+    elif kind in ("identity", "backup_chain", "sampler", "broker"):
+        # 五类新增目标（§6.3 首版缺省规则 + broker 预算）：target 由调用方按上面的
+        # helper 拼好；只有备份链与 broker 预算有登记默认值（本部署各只有一个）。
         target = _explicit_target(
             rule_id,
             target_id,
-            BACKUP_CHAIN_TARGET_ID if kind == "backup_chain" else None,
+            {"backup_chain": BACKUP_CHAIN_TARGET_ID, "broker": BROKER_TARGET_ID}.get(kind),
         )
     else:  # pragma: no cover - 闭集之外的 kind 在登记表里不会出现
         raise ValueError(f"规则 {rule_id} 的 target_kind 未实现：{kind}")

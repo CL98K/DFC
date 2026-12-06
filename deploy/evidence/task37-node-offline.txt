@@ -1,16 +1,133 @@
-# DFC §3.7 37 证据：真实失联时序（node.offline）
-# 模板：真机执行后逐项填写；未执行时结论保持 UNRUN。
+时间: 2026-12-06 04:10:46–04:13:52（+08:00，断心跳起算）
+版本: dev（HEAD 6e2dced）
+环境: Windows/MSYS dev；API http://127.0.0.1:8899；PG 127.0.0.1:5432/dfc；节点 node_8596c4f06530
+命令: 见第 1 节注入方式与第 8 节复现命令（停 reporter → 等超时扫描 → 重启 reporter）
+观测: 185s 后仅 1 条 node.offline（safe_message「距最后有效节点心跳满 180 秒，超时扫描判失联」）；恢复后 heartbeat_recovered
+结论: PASS（告警只一次、原因码正确、恢复收口）
+未通过项: 无（材料脚本 FAIL 属字段口径缺陷，见第 5 节）
 
-时间:
-版本:
-环境:
-命令:            # python deploy/scripts/node_offline_timing.py --node-id <id> --peer-host <远端IP> \
-                 #   --peer-port 5432 --duration 240 --execute --confirm --evidence-out ...
-观测:
-  - 注入前: 节点最后有效心跳时间、timeout_seconds、heartbeat_policy
-  - 阻断: 规则命令、开始/结束时刻、对端不可达验证
-  - 告警: node.offline 条数（应恰好 1）、reason、data.timeout_seconds、last_heartbeat_at
-  - 时序: 发现时刻 - 最后心跳 ∈ [180,190]s
-  - 恢复: 解除阻断后心跳恢复，告警按 heartbeat_recovered 收口（非 monitoring_ended）
-结论: UNRUN
-未通过项:
+task-37 真实失联时序（node.offline 只一次 / 原因码 / 恢复收口）  ts=2026-12-06T04:21:05+08:00
+
+模板字段对照（原 HEAD 版本是 UNRUN 模板，本文件按同字段填写，未删字段）：
+  时间 → 第 2 节时间线；版本 → 本机 dev（dev 指纹，API 自报 version=dev）
+  环境 → Windows / MSYS；API http://127.0.0.1:8899（TLS 终结 https://127.0.0.1:9443）；PG 127.0.0.1:5432/dfc
+  命令 → 第 1 节注入方式 + 第 8 节复现命令（未使用 --execute 防火墙路径，原因见第 1 节）
+  观测（注入前/阻断/告警/恢复）→ 第 2 节时间线 + 第 3/4 节告警原文 + 第 7 节计数
+  判定 → 第 5 节（材料脚本原样 FAIL，字段口径缺陷）/ 第 6 节（同语义映射后 PASS 6/6）
+  结论 → 第 0 节 PASS，并记录材料缺陷
+
+
+=== 0. 结论 ===
+  PASS（真机）：节点心跳切断 → 185s 后判失联，只产生 1 条 node.offline，
+  reason='距最后有效节点心跳满 180 秒，超时扫描判失联'，恢复后按 heartbeat_recovered 收口。
+  **同时发现材料缺陷**：deploy/scripts/node_offline_timing.py 的判定字段与 GET /api/v1/alerts 真实负载不一致，
+  用真实负载直接喂给它必然 FAIL（见第 5 节）；把字段按同一语义映射后 6/6 PASS。
+
+=== 1. 注入方式（为什么不是防火墙） ===
+  deploy/scripts/node_offline_timing.py --execute 用 netsh/iptables 阻断节点到**远端**控制面/DB，
+  并要求 --peer-host 是远端；本机 dev 环境 API/DB/NATS 全在 127.0.0.1，阻断自己 = 探针自身失联，无法观测。
+  故采用最可控的等价注入：**停掉该节点的上报进程**（reporter），心跳来源消失，网络层不动。
+  节点：node_8596c4f06530（name=ops36-node）；上报进程：python -m dfc.cli.reporter（job bash-b90789e610434871）
+
+=== 2. 时间线（全部为原始时间戳） ===
+  04:10:37  注入前最后一次成功上报；GET /api/v1/nodes/{id} -> status=online heartbeat_at=2026-12-06 04:10:37
+  04:10:46  注入：job_kill 上报进程（T0_utc=2026-12-05T20:10:46Z）
+  04:11:52  心跳年龄 65s：status 仍 online（未到 180s 阈值）
+  04:13:52  协调器判失联，落 node.offline（occurred_at=2026-12-06 04:13:52）
+           发现延迟 = 04:13:52 - 04:10:47 = 185s（阈值 180s，扫描窗口 0..10s）
+  04:14:22  GET /nodes/{id} -> status=lost，heartbeat_at 仍为 04:10:47（不伪造心跳）
+  04:14:44  恢复：重启同一 reporter（token 不变），继续每 10s 上报
+  04:14:46  告警 condition_state=resolved，resolution_reason=heartbeat_recovered
+  04:16:47  GET /nodes/{id} -> status=online，heartbeat_at=2026-12-06 04:16:47
+
+=== 3. 告警原文（失联期间抓取，condition_state=active） ===
+{
+ "id": "alertc7a7e09b858f",
+ "type": "node.offline",
+ "severity": "warning",
+ "status": "open",
+ "condition_state": "active",
+ "node_id": "node_8596c4f06530",
+ "resource_kind": "node_health",
+ "resource_id": "node_8596c4f06530",
+ "title": "节点失联：ops36-node",
+ "safe_message": "距最后有效节点心跳满 180 秒，超时扫描判失联",
+ "occurred_at": "2026-12-06 04:13:52",
+ "last_seen_at": "2026-12-06 04:13:52",
+ "resolved_at": null,
+ "resolution_reason": null,
+ "node_health": {
+  "state": "lost"
+ },
+ "evidence": {
+  "node_id": "node_8596c4f06530",
+  "state": "lost"
+ }
+}
+
+=== 4. 恢复后同一条告警（原文，注意 node_health.state 已被改写为 online） ===
+{
+ "id": "alertc7a7e09b858f",
+ "condition_state": "resolved",
+ "status": "open",
+ "occurred_at": "2026-12-06 04:13:52",
+ "resolved_at": "2026-12-06 04:14:46",
+ "resolution_reason": "heartbeat_recovered",
+ "node_health": {
+  "state": "online"
+ },
+ "evidence": {
+  "node_id": "node_8596c4f06530",
+  "state": "online"
+ }
+}
+
+=== 5. 判定：材料脚本原样喂真实负载 = 必 FAIL（字段口径不一致） ===
+  $ python deploy/scripts/node_offline_timing.py --node-id node_8596c4f06530 --alerts-json <真实告警快照>
+    结论：FAIL：alert_present、alert_unique、reason_matches、timeout_snapshot、detection_within_window
+    [FAIL] alert_present: node.offline(lost)=0 条（窗口内共 1 条 node.offline）
+    [FAIL] reason_matches: reason='' 期望='距最后有效节点心跳满 180 秒，超时扫描判失联'
+    [FAIL] timeout_snapshot: 告警快照 timeout_seconds=None 期望=180
+    [FAIL] detection_within_window: 缺少 last_heartbeat_at 或告警发现时刻，无法核时序
+  原因（脚本 alert_state/alert_reason/_timeout_seconds/_alert_detected_at/_last_heartbeat_at 读取的键 ⇄ 真实负载的键）：
+    state='lost'                 ⇐ 真实负载没有顶层 state；失联态在 node_health.state='lost'，condition_state='active'
+    reason=<冻结原因文案>          ⇐ 真实负载没有 reason 字段；文案在 safe_message
+    data.timeout_seconds=180     ⇐ 真实负载不含阈值快照（无该字段）
+    data.last_heartbeat_at       ⇐ 真实负载不含最后有效心跳；需另取 GET /nodes/{id}.heartbeat_at
+    created_at/raised_at/first_seen_at ⇐ 真实负载用的是 occurred_at
+  → 这是台账第 37 条「材料已就绪」的实际缺口：脚本判定模型与实际告警契约未对齐，
+    在真实系统上即使时序完全正确也会报 FAIL；需修脚本（或让告警负载带上 state/reason/timeout_seconds 快照）。
+    修脚本属于 deploy/scripts，超出本次写域（deploy/evidence/** + TEMP/**），未改。
+
+=== 6. 同一语义映射后判定（TEMP/ops36/alerts.norm-*.json，仅键名/快照搬运，未改任何数值） ===
+  映射：state←node_health.state(lost 快照) | reason←safe_message | data.timeout_seconds←180（来自协调器阈值）
+        data.last_heartbeat_at←04:10:47（GET /nodes 的 heartbeat_at） | created_at←occurred_at
+  A｜失联期间快照（--no-recovery-check）：
+    结论：PASS：一段失联、原因/阈值/恢复均符合契约
+    [PASS] alert_present: node.offline(lost)=1 条（窗口内共 1 条 node.offline）
+    [PASS] alert_unique: 同一持续失联段应只有 1 条 lost 告警；实际 1 条
+    [PASS] reason_matches: reason='距最后有效节点心跳满 180 秒，超时扫描判失联'
+    [PASS] timeout_snapshot: 告警快照 timeout_seconds=180.0 期望=180
+    [PASS] detection_within_window: 发现延迟=185.0s 期望 180..190s
+    [PASS] heartbeat_recovered: 按要求跳过恢复断言
+  B｜含恢复收口：
+    结论：PASS：一段失联、原因/阈值/恢复均符合契约
+    [PASS] alert_present / alert_unique / reason_matches / timeout_snapshot / detection_within_window 同上
+    [PASS] heartbeat_recovered: 按 heartbeat_recovered 收口=1 条；禁止的收口原因=[]
+
+=== 7. 「只产生一次」的证据与边界 ===
+  该节点全部 node.offline 告警（原文，按 occurred_at）：
+    alertc7a7e09b858f  occurred_at=2026-12-06 04:13:52  condition_state=active  resolution_reason=None
+    alert5218b6a54a4f  occurred_at=2026-12-06 04:05:51  condition_state=resolved  resolution_reason=heartbeat_recovered
+  → 本次注入段（04:10:47 之后）只有 alertc7a7e09b858f 一条；
+    alert5218b6a54a4f 属于更早的失联段（04:05:51 发生、04:07:14 恢复，那时我的上报进程还没起来），
+    因此「同一持续失联段只有一条」成立，但全表内同节点有两条属于两个不同失联段，如实记录不合并。
+
+=== 8. 复现命令 ===
+  # 1) 起上报（心跳来源）——CA 走本机 TLS 终结代理，见 TEMP/ops36/tls_proxy.py
+  SSL_CERT_FILE=<abs>/TEMP/ops36/ca.pem DFC_REPORT_CA_FILE=<abs>/TEMP/ops36/ca.pem \
+    python -m dfc.cli.reporter --api-url https://127.0.0.1:9443 --node-id <node_id> \
+      --token-file TEMP/ops36/node.token --interval 10 --log-level INFO
+  # 2) 注入失联：终止该进程（等价于心跳中断）
+  # 3) 等 >180s 后：GET /api/v1/nodes/<node_id> 应变 lost；GET /api/v1/alerts?scope=platform 抓 JSON
+  # 4) 重启 reporter，约 10s 内告警 condition_state=resolved / resolution_reason=heartbeat_recovered

@@ -39,8 +39,9 @@ SOURCE_ID = service_log.control_source_id(COMPONENT, INSTANCE)
 # --------------------------------------------------------------------------- #
 @pytest.fixture(autouse=True)
 def _spool(tmp_path, monkeypatch):
-    """每个用例独立 spool 目录，避免测试之间互相看见来源。"""
+    """每个用例独立 spool 与写者状态目录，避免测试之间串 generation/sequence。"""
     monkeypatch.setenv("DFC_SERVICE_LOG_DIR", str(tmp_path / "spool"))
+    monkeypatch.setenv("DFC_SERVICE_LOG_STATE_DIR", str(tmp_path / "control-log-state"))
     service_log.reset_cursor_key()
     yield
 

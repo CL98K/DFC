@@ -42,6 +42,7 @@ from typing import Any, Sequence
 from psycopg import errors as pg_errors
 from psycopg.types.json import Jsonb
 
+from dfc import config
 from dfc.common import ids, timeutil
 from dfc.common.errors import ApiError, bad_param
 from dfc.common.paging import paged
@@ -728,9 +729,12 @@ def _install_dir_value(value: Any, *, os_value: str | None) -> str:
     1. 缺失 / 空白 / 非文本 → 400 `node.install_dir_required`；
     2. 纯语法：相对路径、穿越（`..`、`.`）、根目录、UNC/设备命名空间、控制字符、
        目标 OS 非法字符 → 400 `node.install_dir_invalid`（`normalize_install_dir`）；
-    3. `os` 已知时再按该 OS 的管理员允许根判定：允许根为空或目录不在允许根内
-       → 400 `node.install_dir_invalid`；`os` 未知时**不做允许根判定**，保留登记值，
-       按契约 :1216 延迟到安装执行前按目标 OS 复核。
+    3. 安装位置由用户自选（契约 :1331/:1336「不限定…安装根白名单」「不以未列入安装
+       根白名单为由拒绝」）：控制面已按契约 :1336 移除安装允许根部署键（`DFC_NODE_INSTALL_ROOTS_*`
+       不再读取），登记期只查
+       部署清单里**已登记**的保护目录是否与它相同或互为祖先
+       （`_known_protected_entries`）；该节点专属清单、远端路径真实性与链接逃逸留在
+       install 受理/执行前由 `install_policy.check_install_dir()` 复核（fail closed）。
 
     登记期**不调用** `install_policy.check_install_dir()`：它第一步就取该 `node_id`
     的受保护目录清单，而清单按节点在执行期配置，刚生成的节点不可能命中，会把所有
@@ -743,9 +747,9 @@ def _install_dir_value(value: Any, *, os_value: str | None) -> str:
     if not value.strip():
         raise ApiError("node.install_dir_required", "登记节点必须给出安装目录")
     # 语法口径（契约 :1216-1217「安装地址登记时按目标 OS 校验语法」）：
-    # - `os` 未知：按 POSIX 先做静态校验，允许根判定延迟到安装执行前（契约 :1216）；
+    # - `os` 未知：按 POSIX 先做静态校验，其余复核延迟到安装受理/执行前（契约 :1216）；
     # - `os` 已知：按**路径风格**选语法（`C:\DFC\nats` → Windows、`/opt/dfc/nats` → POSIX），
-    #   这样 `os` 与路径风格不一致的登记值仍按其真实写法规整、并按**同一风格**的允许根判定，
+    #   这样 `os` 与路径风格不一致的登记值仍按其真实写法规整、并按**同一风格**复核，
     #   不会把 POSIX 路径套上 Windows 语法判死（等价 `install_policy._path_entries` 的混写口径）。
     if os_value is None:
         windows = False
@@ -761,25 +765,55 @@ def _install_dir_value(value: Any, *, os_value: str | None) -> str:
         raise ApiError("node.install_dir_invalid", str(exc)) from exc
     if os_value is None:  # os 未知：延迟校验（契约 :1216）
         return normalized
-    try:
-        roots = install_policy.allowed_roots(windows)
-    except install_policy.InstallPolicyError as exc:
-        raise ApiError("node.install_dir_invalid", str(exc)) from exc
-    if not roots:
-        raise ApiError(
-            "node.install_dir_invalid",
-            "当前没有配置管理员允许的安装根目录，因此不能登记安装目录",
-        )
+    # 契约 :1331/:1336：安装位置由用户自选，「不以未列入安装根白名单为由拒绝」。
+    # 允许根因此不再参与登记准入；登记期只查**部署清单里已登记**的保护目录，
+    # 该节点专属清单与远端路径真实性留在 install 受理/执行前 fail closed 复核。
     target = _path_parts(normalized, windows=windows)
-    for root in roots:  # allowed_roots() 已返回规范化键
-        if _path_is_ancestor_or_same(_path_parts(root, windows=windows), target):
-            return normalized
-    raise ApiError(
-        "node.install_dir_invalid",
-        "安装目录必须落在管理员允许的根目录内（当前允许："
-        + "、".join(roots)
-        + f"），收到 {normalized}",
+    for blocked in _known_protected_entries():
+        blocked_parts = _path_parts(blocked, windows=windows)
+        if _path_is_ancestor_or_same(
+            blocked_parts, target
+        ) or _path_is_ancestor_or_same(target, blocked_parts):
+            raise ApiError(
+                "node.install_dir_invalid",
+                f"安装目录 {normalized} 与部署清单里已登记的保护目录 {blocked} "
+                "相同或互为上级/下级（那些位置要保留数据、恢复与配置），"
+                "请换一个只放程序的目录",
+            )
+    return normalized
+
+
+def _known_protected_entries() -> tuple[str, ...]:
+    """部署清单里已登记的受保护目录并集；表缺省/不可解析时返回空。
+
+    登记期只拿得到「已经写在 `DFC_NODE_PROTECTED_PATHS` 里的位置」：新节点此刻还没有
+    自己的清单（`install_policy._declared_protected(node_id)` 必然抛「还没登记」），所以
+    这里用跨节点并集做**已知**保护目录冲突判定（契约 :1336）。清单缺失本身不构成登记
+    拒绝理由——install 受理与执行前会按该节点完整清单 fail closed 复核。
+    """
+    data = install_policy._load_json_env(
+        install_policy.PROTECTED_PATHS_ENV, config.node_protected_paths()
     )
+    if not isinstance(data, dict):
+        return ()
+    entries: list[str] = []
+    for raw in data.values():
+        if not isinstance(raw, list):
+            continue
+        for item in raw:
+            if not isinstance(item, str) or not item.strip():
+                continue
+            try:
+                entries.append(
+                    install_policy.normalize_install_dir(
+                        item,
+                        windows=install_policy._looks_windows(item),
+                        source=install_policy.PROTECTED_PATHS_ENV,
+                    )
+                )
+            except install_policy.InstallPolicyError:
+                continue  # 清单里写坏的项由 install 期报错，不影响登记准入
+    return tuple(entries)
 
 
 def _port_value(value: Any) -> int:
@@ -826,8 +860,8 @@ async def create_node(
 
     - `ip` 必填（400 `node.ip_required`），不再用节点名兜底当地址；
     - `install_dir` 必填（400 `node.install_dir_required`）；相对路径、穿越、根目录、
-      UNC/设备命名空间、控制字符、目标 OS 非法字符、以及（`os` 已知时）不在管理员
-      允许根内 → 400 `node.install_dir_invalid`。只登记归属、**不连接目标机**、不宣称
+      UNC/设备命名空间、控制字符、目标 OS 非法字符、以及与部署清单里已登记的保护目录
+      相同或互为上级/下级 → 400 `node.install_dir_invalid`。只登记归属、**不连接目标机**、不宣称
       远端已存在；执行前另行复核真实路径与保护目录。同时写 `dfc_node.install_dir` 与
       `dfc_node_installation` 首行（唯一归属语义，已存在归属时不覆盖）。
     - `ssh_port` 省略为 22，必须是 1..65535 的整数（400 `node.ssh_port_invalid`）。

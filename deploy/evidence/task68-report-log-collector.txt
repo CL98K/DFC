@@ -1,0 +1,34 @@
+# 台账 68：report 有界 tail/spool 采集端与轮转 / 磁盘满 / 撤权
+日期：2026-12-06
+结论：**轮转与撤权已实现并有测试；磁盘满（ENOSPC）缺降级实现 → 未闭合。**
+
+## 1. 有界采集与预算（已实现）
+- `dfc/cli/reporter.py:1013 LOG_GAP_REASONS = ("capacity","expired","source_truncated")`：丢弃必须记 gap，不允许静默丢。
+- 单源预算 `LOG_SOURCE_PENDING_BYTES`=32MiB（`:1353 self.source_budget`），节点预算 `LOG_NODE_PENDING_BYTES`=128MiB（`:1354`），
+  `:2129 _enforce_node_budget()`：超节点预算即 `_trim_front(..., total - node_budget)`，docstring 明确"绝不因为日志积压把进程内存或磁盘吃穿"。
+- `:1629 _trim_front()` 按整行裁，`:1647 self._record_gap(state, dropped, "capacity")`；`:1679-1723` 待发送前缀裁剪（capacity_dropped / expired，`reason = "expired" if expired else "capacity"`）。
+- 单条 8KiB 截断带标记（测试 `test_entry_over_8k_is_truncated_with_marker`），批次 200 条/字节上限（`test_batch_units_are_capped_at_200`、`test_batch_bytes_are_capped_on_real_encoded_size`）。
+- 服务端预算：`dfc/services/system/service_log.py:1092` "全局 spool 预算已满，拒绝新来源"（接收侧同样有界）。
+
+## 2. 轮转（已实现）
+- 状态字段 `LOG_STATE_FIELDS` 含 `generation`、`file_dev`、`file_ino`（`:1019-1030`）；`:1495-1496 _save_state` 记录当前 inode/dev。
+- `:1555 _rotated()`：dev/ino 变化即判定换文件；`:1572 _begin_close()`"一旦封代，本代不再读文件，只补 gap，确认后才 generation + 1"，`:1608 state["generation"] += 1`。
+- 测试：`tests/unit/test_reporter_logs.py:165 test_source_generation_rotates_after_truncation_with_gap`。
+
+## 3. 撤权 / 停止采集（已实现，两层）
+- 进程级：`dfc/cli/reporter.py:90-91 FATAL_STATUS = (401, 403, 404)`，注释"401/403 这类凭据或权限问题重试没有意义，直接退出让运维去修"。
+- 源级：`:1864 state["stopped"] = {"code": code, "message": ..., "at": ...}`；`:2083-2090` 发现 `stopped` 即记 `stopped:<source>` 事件并不再采集/不重写水位。
+- 测试：`test_sequence_conflict_stops_source_without_overwriting`、`test_cursor_expired_stops_source`、`test_stopped_source_is_not_resumed_or_rewritten`。
+
+## 4. 磁盘满（未实现 → 本条未闭合）
+- `dfc/cli/reporter.py:1484 _save_state()`：`self.state_dir.mkdir(...)` → `open(tmp,"wb")` → `flush` → `os.fsync` → `os.replace`，**全程没有捕获 ENOSPC/OSError**。
+- 状态写失败时异常上抛到 `_run_source` 之外的调用者，`run_logs` 主循环只在 `:2044`/`:2356` 等处捕获 `OSError` 做通用告警，没有"磁盘满 → 停采 + 记 gap + 保水位"的显式降级分支。
+- 因此：磁盘写满时可能反复异常并在状态文件无法落盘的情况下继续读/重发，属于"未降级"而不是"已闭合"。
+- 缺的验证：ENOSPC 注入（可用只读目录 / 小容量卷模拟）下的行为测试，以及 spool 写失败时 gap 记账与水位保护的用例。
+
+## 5. 测试执行
+命令：DFC_PGPW=111111 PYTHONPATH=. python -m pytest tests/unit/test_reporter_logs.py tests/unit/test_reporter_capacity.py -q
+结果：全绿（exit=0；项目 pyproject.toml:53 addopts="-q"，默认不打印汇总行）。
+    config.cache.set("cache/nodeids", sorted(self.cached_nodeids))
+
+-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html

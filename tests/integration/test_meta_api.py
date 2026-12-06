@@ -944,7 +944,7 @@ async def _scenario_preview(api: support.Api, dsn: str, monkeypatch) -> None:
     first = data["rows"][0]
     assert first[0] == 1
     assert first[1] == "12.50"
-    assert first[2] == "2026-01-02 03:04:05"
+    assert first[2] == "2026-01-02T03:04:05.000000"
     assert first[3] == {"$binary": "AP8=", "bytes": 2}
     assert first[4] == "首行"
     assert data["rows"][1][1] is None

@@ -390,6 +390,11 @@ def test_dependency_thresholds_need_three_failures_and_two_successes():
     assert len(writes) == written, writes
 
 
+def _control_rules(writes):
+    """只看控制服务三类规则：`service_log_capacity` 是独立规则，会额外写一条 healthy。"""
+    return [w for w in writes if str(w["rule_id"]).startswith("control_service_")]
+
+
 def test_unexpected_exit_alerts_immediately_but_expected_stop_does_not():
     """非预期退出立即 critical；正常退出（预期停止）不报（可观测性 §6.3）。"""
 
@@ -400,20 +405,23 @@ def test_unexpected_exit_alerts_immediately_but_expected_stop_does_not():
     child = supervisor._children["api"]
     child.code = 1
     supervisor.tick()
-    assert [w["rule_id"] for w in writes] == ["control_service_abnormal_exit"], writes
-    assert writes[0]["control_role"] == "api", writes
-    assert writes[0]["observed_state"] == "abnormal_exit", writes
+    control_writes = _control_rules(writes)
+    assert [w["rule_id"] for w in control_writes] == ["control_service_abnormal_exit"], writes
+    assert control_writes[0]["control_role"] == "api", writes
+    assert control_writes[0]["observed_state"] == "abnormal_exit", writes
 
     clock.advance(1)
     supervisor.tick()  # 退避：还没到重启时间，不得重复报
-    assert len(writes) == 1, writes
+    assert len(_control_rules(writes)) == 1, writes
 
     clock.advance(monitor.EXIT_BACKOFF)
     supervisor.tick()  # 到点重启
     child = supervisor._children["api"]
     child.code = 0  # 预期停止
     supervisor.tick()
-    assert [w["rule_id"] for w in writes] == ["control_service_abnormal_exit"], writes
+    assert [w["rule_id"] for w in _control_rules(writes)] == [
+        "control_service_abnormal_exit"
+    ], writes
 
 
 def test_start_failure_alerts_and_still_counts_against_backoff():
@@ -446,11 +454,12 @@ def test_stable_runtime_recovers_once_per_role():
     supervisor.start("api")
     clock.advance(31.0)
     supervisor.tick()
-    assert {w["rule_id"] for w in writes} == {
+    stable = _control_rules(writes)
+    assert {w["rule_id"] for w in stable} == {
         "control_service_abnormal_exit",
         "control_service_start_failed",
     }, writes
-    assert {w["observed_state"] for w in writes} == {"healthy"}, writes
+    assert {w["observed_state"] for w in stable} == {"healthy"}, writes
     clock.advance(31.0)
     supervisor.tick()
-    assert len(writes) == 2, writes
+    assert len(_control_rules(writes)) == 2, writes

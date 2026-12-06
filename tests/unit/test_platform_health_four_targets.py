@@ -139,8 +139,8 @@ def test_new_rules_declared_in_python_and_sql() -> None:
         assert rule["condition"] == condition, rule_id
         assert rule["observed_states"] == states, rule_id
         assert rule["severity"] in ("warning", "critical"), rule_id
-    # 规则集合变了 → 版本必须升（旧段不被新规则复用）
-    assert (platform_write.PLATFORM_RULE_VERSION, platform_write.PLATFORM_MONITORING_REVISION) == (2, 2)
+    # 规则集合变了 → 版本必须升（旧段不被新规则复用）；v3 只登记 broker，未推进监测代次
+    assert (platform_write.PLATFORM_RULE_VERSION, platform_write.PLATFORM_MONITORING_REVISION) == (3, 2)
 
 
 def test_targets_match_sql_whitelist_shape() -> None:

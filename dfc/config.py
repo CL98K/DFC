@@ -390,9 +390,6 @@ NATS_TOKEN_ENV = "DFC_NATS_TOKEN"
 #: 上传（`dfc/services/node/upload.py`，D-234）。键名原先只在 `dfc/cli/node_agent.py` 里
 #: 拼过一遍，现收敛到此处。
 KNOWN_HOSTS_ENV = "DFC_KNOWN_HOSTS"
-#: 安装允许根：JSON 绝对路径数组，默认均 `[]` = 不允许 install（部署与运维 §3.1）
-NODE_INSTALL_ROOTS_LINUX_ENV = "DFC_NODE_INSTALL_ROOTS_LINUX"
-NODE_INSTALL_ROOTS_WINDOWS_ENV = "DFC_NODE_INSTALL_ROOTS_WINDOWS"
 #: 受保护目录清单：JSON 对象，键为已登记的 node_id（部署与运维 §3.1）
 NODE_PROTECTED_PATHS_ENV = "DFC_NODE_PROTECTED_PATHS"
 #: 资源文件导入预算的键前缀（7 个数值键 + `SCRATCH_DIR`，部署与运维 §3.1）
@@ -450,11 +447,6 @@ def known_hosts_path() -> str | None:
     终端都按 `common.not_ready` 拒绝，并点名本键）。空串等同于未配置。
     """
     return deploy_env(KNOWN_HOSTS_ENV) or None
-
-
-def node_install_roots(windows: bool) -> str | None:
-    """该目标 OS 的安装允许根原始 JSON 文本（解析与校验在安装目录策略里做）。"""
-    return deploy_env(NODE_INSTALL_ROOTS_WINDOWS_ENV if windows else NODE_INSTALL_ROOTS_LINUX_ENV)
 
 
 def node_protected_paths() -> str | None:

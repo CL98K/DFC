@@ -278,15 +278,20 @@ def test_stable_runtime_resets_failure_counter(
     monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
 ) -> None:
-    """④ 真跑满 `stable_seconds` 再崩：计数清零，从 1 重新记。"""
+    """④ 真跑满 `stable_seconds` 再崩：计数清零，从 1 重新记。
 
-    # 前两次立刻崩（记为 1、2），第三次先活 0.6s（真跑满 0.4s 的 stable_seconds）再崩。
+    时间余量按「并行分片/机器忙」留足：`stable_seconds=2.0`、第三次真活 2.5s，两次立刻
+    崩的进程即使被调度拖慢（解释器启动 + 收尸）也不会越过 2s 被判成「稳定运行」——
+    旧口径 0.4s 曾在 8 片并行时被启动开销干穿，`[1,1,1] != [1,2,1]`。
+    """
+
+    # 前两次立刻崩（记为 1、2），第三次先活 2.5s（真跑满 2.0s 的 stable_seconds）再崩。
     supervisor = _build(
         tmp_path,
         monkeypatch,
         seq="7",
-        sleep_seq="0,0,0.6",
-        stable_seconds=0.4,
+        sleep_seq="0,0,2.5",
+        stable_seconds=2.0,
     )
 
     code = supervisor.run_forever(should_stop=lambda: supervisor.states["api"].exits >= 3)
@@ -295,9 +300,9 @@ def test_stable_runtime_resets_failure_counter(
 
     exits = [e for e in _events(capsys.readouterr().out) if e["event"] == "monitor_exit"]
     assert [e["consecutive_failures"] for e in exits] == [1, 2, 1]
-    assert exits[2]["runtime_seconds"] >= 0.4  # 真活够了 stable_seconds
+    assert exits[2]["runtime_seconds"] >= 2.0  # 真活够了 stable_seconds
     assert exits[2]["action"] == "restart"
-    assert exits[0]["runtime_seconds"] < 0.4
+    assert exits[0]["runtime_seconds"] < 2.0
     assert [row[2] for row in _runs(tmp_path)] == [0, 1, 2]
 
 

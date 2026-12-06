@@ -515,6 +515,19 @@ WAL_CHECKPOINT_SQL = (
 )
 
 
+def _canonical_lsn(value: Any) -> str | None:
+    """把 PG 的 `pg_lsn` 文本归一成 `wal_continuity.int_to_lsn` 的规范形式。
+
+    PG 的 `pg_lsn` 输出会把低 32 位补足 8 位（`15/01B10580`），而校验结论里的
+    `start_lsn`/`checkpoint_lsn` 与区间描述用无补零形式（`15/1B10580`）。两者数值
+    相同但字符串不等，会让「证据里的 LSN 是否出现在恢复校验详情里」这类断言假失败，
+    所以采集时就归一，存储只有一种写法。
+    """
+    if value is None:
+        return None
+    return wal_continuity.int_to_lsn(wal_continuity.lsn_to_int(str(value)))
+
+
 async def collect_wal_evidence(handle: Any, *, now: datetime | None = None) -> dict[str, Any]:
     """采集备份时刻的 WAL 证据；**任何失败都只记进 `error`，绝不抛出**。
 
@@ -540,7 +553,11 @@ async def collect_wal_evidence(handle: Any, *, now: datetime | None = None) -> d
         errors.append(f"pg_current_wal_lsn 查询失败：{type(exc).__name__}: {exc}")
     if row is not None:
         lsn = row.get("lsn") if hasattr(row, "get") else None
-        evidence["start_lsn"] = None if lsn is None else str(lsn)
+        try:
+            evidence["start_lsn"] = _canonical_lsn(lsn)
+        except ValueError as exc:
+            evidence["start_lsn"] = None
+            errors.append(f"pg_current_wal_lsn 返回值不可解析：{exc}")
         in_recovery = row.get("in_recovery") if hasattr(row, "get") else None
         evidence["in_recovery"] = None if in_recovery is None else bool(in_recovery)
         if evidence["start_lsn"] is None:
@@ -554,7 +571,11 @@ async def collect_wal_evidence(handle: Any, *, now: datetime | None = None) -> d
     if control is not None:
         checkpoint = control.get("checkpoint_lsn") if hasattr(control, "get") else None
         timeline = control.get("timeline") if hasattr(control, "get") else None
-        evidence["checkpoint_lsn"] = None if checkpoint is None else str(checkpoint)
+        try:
+            evidence["checkpoint_lsn"] = _canonical_lsn(checkpoint)
+        except ValueError as exc:
+            evidence["checkpoint_lsn"] = None
+            errors.append(f"checkpoint_lsn 返回值不可解析：{exc}")
         evidence["timeline"] = None if timeline is None else int(timeline)
 
     if errors:

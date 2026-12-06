@@ -41,6 +41,7 @@ AES-256-GCM 加密，AAD 绑定节点 id 与字段用途），任何响应、审
 
 from __future__ import annotations
 
+import asyncio
 from typing import Any
 
 from dfc.common import paging
@@ -510,30 +511,72 @@ class NodeCredentialsHandler(ApiHandler):
         self.write_json(result.data, status=result.status, message=result.message)
 
 
+class _DiscoverAudit:
+    """发现端点的审计下沉：意图在建连前写，结果在扫描后写（契约 :1323）。
+
+    只写操作者、规范网段、候选/完成/可达/超时计数与安全结果；不写口令、banner
+    或任何连接内容。写失败由服务层转成 503，**不建连**。
+    """
+
+    ACTION = "扫描本网段节点"
+
+    def __init__(self, handler: "NodeDiscoverHandler") -> None:
+        self._handler = handler
+
+    async def intent(self, *, cidr: str, address_count: int) -> None:
+        """追加脱敏扫描意图。"""
+        await audit.record_for(
+            self._handler.db,
+            self._handler.current_user,
+            self.ACTION,
+            cidr,
+            ip=self._handler.client_ip,
+            masked_summary=(
+                f"手动扫描意图：{cidr}，候选 {address_count} 个，"
+                f"仅 TCP/{discover.SSH_PORT} 建连"
+            ),
+        )
+
+    async def result(self, *, cidr: str, summary: dict[str, Any]) -> None:
+        """追加结果/超时摘要。"""
+        await audit.record_for(
+            self._handler.db,
+            self._handler.current_user,
+            self.ACTION,
+            cidr,
+            ip=self._handler.client_ip,
+            masked_summary=(
+                f"扫描结果：{cidr}，完成 {summary['scanned']}/"
+                f"{summary['address_count']}，可达 {summary['reachable']}，"
+                f"超时 {summary['timed_out']}，截断 {summary['truncated']}"
+            ),
+        )
+
+
 class NodeDiscoverHandler(ApiHandler):
-    """`POST /api/v1/nodes/discover`：扫描**指定私网段**里 22 端口开着的地址。
+    """`POST /api/v1/nodes/discover`：手动发现本机回环或已登记私网里的候选节点。
 
-    为什么是 POST：它带 `{cidr}` 入参且不是幂等读——虽然服务层只做只读建连探测，
-    但语义上是「动手探一批地址」，用 POST 才不会让中间层把它当缓存读。
+    权限是 `node.operate`（平台锁定动作：仅当前有效 SUPER 且启用 node 模块），
+    不沿用 `node.read`；GET/刷新/后台/登记/缓存失效都不探测（契约 §8.6 :1318）。
 
-    与设计红线的偏差（差异台账 §3.10 有新条目）：设计前提是「内网离线优先、不主动
-    扫描未知网段」，而本入口会主动去连一个网段。收窄口径由
-    `dfc/services/node/discover.py` 强制：**只有用户点「扫描本网段」才发生**（无定时、
-    无后台巡检）、只接受 `ip_network(...).is_private`、缺省只取本机网卡 `/24`、
-    最多 1024 个地址、只做 TCP 22 建连（不发 SSH 握手、不试口令）。
-
-    权限用 `node.read`（读动作）：它只是「这个网段里有谁开着 22」，不写任何事实。
-    `cidr` 缺省或空串时由服务层自动识别本机私网 `/24`；非私网 / 非法 / IPv6 一律
-    400 `common.bad_param`。`{"state": "new"}` 之类的过滤**还没有契约**，服务层只
-    回答「连通与否」，把「是不是待装节点」留给后续判断（见台账条目）。
+    收窄口径由 `dfc/services/node/discover.py` 强制：缺省只探 API 进程所在
+    netns 的 `127.0.0.1/32`，显式放行 `::1/128`；非回环只接受部署清单
+    （`DFC_NODE_DISCOVER_CIDRS`）登记、且与本机接口 on-link 的 RFC1918 网段；
+    整段候选 ≤1024，超数先拒绝而不是截前 1024；只做 TCP/22 建连，建连即关闭，
+    不发 SSH 握手、不试口令、不安装、不注册。TCP 成功只代表「该地址 22 端口可
+    建连」，不冒充 SSH/DFC/身份证据。
 
     响应 `data`：`{cidr, items[{ip, port, reachable, latency_ms, timed_out}],
     reachable[{ip, reachable}], truncated, scanned, generated_at, cached,
-    deadline_exceeded}`；形状与前端 `Nodes.vue` 的 `scanLan()` 一致（它读 `items`，
-    只取 `reachable === true`），`reachable` 精简视图同时给出以兼容按 ip 过滤的调用方。
+    deadline_exceeded}`；前端 `Nodes.vue` 的 `scanLan()` 读 `items` 并按
+    `reachable === true` 取 ip，`reachable` 精简视图同时给出。
     """
 
-    required_perms = {"POST": NODE_READ}
+    #: 契约 :1318 要求「仅当前有效 SUPER」，`node.operate` 是平台锁定动作。
+    required_perms = {"POST": NODE_OPERATE}
+
+    #: 断连/撤权时让服务层取消未完成的连接（契约 :1323）。
+    _cancel: asyncio.Event | None = None
 
     async def post(self) -> None:
         body = self.body_json()
@@ -541,8 +584,33 @@ class NodeDiscoverHandler(ApiHandler):
             body = {}
         if not isinstance(body, dict):
             raise bad_param("body", "请求体必须是 JSON 对象")
-        data = await discover.discover(body.get("cidr", None))
+        unknown = sorted(set(body) - {"cidr"})
+        if unknown:
+            raise bad_param("body", "不支持的字段：" + "、".join(unknown))
+        user = self.current_user or {}
+        cancel = asyncio.Event()
+        self._cancel = cancel
+        try:
+            data = await discover.discover(
+                body.get("cidr", None),
+                subject=str(user.get("id") or user.get("account") or ""),
+                permission_version=(
+                    f"{user.get('role', '')}|"
+                    + ",".join(sorted(perm.role_modules(user)))
+                ),
+                audit=_DiscoverAudit(self),
+                cancel=cancel,
+            )
+        finally:
+            self._cancel = None
         self.write_json(data)
+
+    def on_connection_close(self) -> None:
+        """客户端断开即视为撤权/放弃：取消尚未完成的建连。"""
+        cancel = self._cancel
+        if cancel is not None:
+            cancel.set()
+        super().on_connection_close()
 
 
 ROUTES = [

@@ -1,0 +1,82 @@
+task-39 runtime-log 分源采集证据  ts=2026-12-06T04:09:07+08:00  api=http://127.0.0.1:8899
+
+【文件关系】本文件是第 39 条的第二份真机证据（节点 node_8596c4f06530，TLS 终结 + 常驻 reporter 链路）。
+  与本目录已提交的 task39-runtime-log-source.txt（节点 node_152e1c7ed0a5，2026-12-06 00:36–00:57）互补，
+  互不覆盖：原文件保留原样，本文件独立命名。
+
+=== 0. 结论 ===
+PASS(部分): 真 worker/reporter 进程产生的运行日志被控制面按源登记，两类源身份可区分：
+  node:node_8596c4f06530:dfc-worker   （节点运行日志源，component=dfc-worker）
+  node:node_8596c4f06530:dfc-report   （节点运行日志源，component=dfc-report）
+  GET /api/v1/nodes/{id}/runtime-logs?component=... 分别返回各自条目，条目 cursor 内 src 字段为对应源身份。
+NOT DONE: 「stage/执行任务」派工未执行——见第 6 节实测阻塞，未伪造执行记录。
+
+=== 1. 环境与进程 ===
+node_id=node_8596c4f06530  host=127.0.0.1  install_dir=D:/worker  os=windows  arch=amd64
+worker : DFC_ENV=dev DFC_BUS=local DFC_DB_DSN=postgresql://postgres:***@127.0.0.1:5432/dfc \
+         python -m dfc.cli.worker --node-id node_8596c4f06530 --interval 5 --log-level INFO
+reporter: SSL_CERT_FILE=<ca.pem> DFC_REPORT_CA_FILE=<ca.pem> \
+          python -m dfc.cli.reporter --api-url https://127.0.0.1:9443 --node-id node_8596c4f06530 \
+          --token-file TEMP/ops36/node.token --interval 10 --log-level INFO
+（控制面本身是 http://127.0.0.1:8899；dfc/cli/reporter.py:1324 要求 https 才上送运行日志，
+  故用 TEMP/ops36/tls_proxy.py 在本机 9443 做 TLS 终结反向代理到 8899，未改任何业务代码。）
+
+=== 2. worker 真实启动输出（TEMP/ops36/worker.console.log 尾部） ===
+  2026-12-06T04:05:54.449+08:00 INFO dfc.cli role=dfc-worker pid=70720 dfc-worker 启动：dsn=postgresql://***@127.0.0.1:5432/dfc interval=5.0 once=False
+  2026-12-06T04:05:54.529+08:00 INFO dfc.runtime.worker role=dfc-worker pid=70720 持租：role=worker scope=node_8596c4f06530 epoch=1 until=2026-12-05 20:07:24.520604+00:00
+  {"ts": "2026-12-06 04:05:54", "event": "worker_ready", "node_id": "node_8596c4f06530", "epoch": 1, "lease_scope": "node_8596c4f06530", "interval": 5.0, "once": false, "plan_dir": "C:\\Users\\black\\Desktop\\WorkerSpace\\DFC\\data\\plans\\node_8596c4f06530"}
+  {"ts": "2026-12-06 04:05:54", "event": "worker_idle", "node_id": "node_8596c4f06530", "plan_dir": "C:\\Users\\black\\Desktop\\WorkerSpace\\DFC\\data\\plans\\node_8596c4f06530", "idle_rounds": 1}
+  {"ts": "2026-12-06 04:08:24", "event": "worker_idle", "node_id": "node_8596c4f06530", "plan_dir": "C:\\Users\\black\\Desktop\\WorkerSpace\\DFC\\data\\plans\\node_8596c4f06530", "idle_rounds": 31}
+
+=== 3. reporter 真实上送输出（TEMP/ops36/reporter.live.log 尾部） ===
+  "message": "第 10 轮进程快照不可用（proc_unavailable）：不带 processes 字段上报"
+  "message": "第 10 次上报成功：已接收（可信度 good）"
+  "message": "第 11 轮进程快照不可用（proc_unavailable）：不带 processes 字段上报"
+  "message": "第 11 次上报成功：已接收（可信度 good）"
+  "message": "第 12 轮进程快照不可用（proc_unavailable）：不带 processes 字段上报"
+  "message": "第 12 次上报成功：已接收（可信度 good）"
+
+=== 4. GET /api/v1/service-logs/sources（节选 NODE 源） ===
+http=200  total_sources=8
+  {"source_id": "node:node_152e1c7ed0a5:dfc-worker", "scope": "node", "component": "dfc-worker", "instance_id": "dfc-worker", "source_generation": 1, "collection_state": "stale", "last_received_at": "2026-12-05T16:51:29.130Z", "gap": false, "node_id": "node_152e1c7ed0a5", "oldest_available_at": "2026-12-05T16:01:09.955Z"}
+  {"source_id": "node:node_8596c4f06530:dfc-report", "scope": "node", "component": "dfc-report", "instance_id": "dfc-report", "source_generation": 1, "collection_state": "available", "last_received_at": "2026-12-05T20:09:06.053Z", "gap": false, "node_id": "node_8596c4f06530", "oldest_available_at": "2026-12-05T16:00:02.651Z"}
+  {"source_id": "node:node_8596c4f06530:dfc-worker", "scope": "node", "component": "dfc-worker", "instance_id": "dfc-worker", "source_generation": 1, "collection_state": "available", "last_received_at": "2026-12-05T20:07:24.792Z", "gap": false, "node_id": "node_8596c4f06530", "oldest_available_at": "2026-12-05T16:01:09.955Z"}
+
+=== 5. 分源读取（同一节点、两个 component） ===
+--- GET /api/v1/nodes/node_8596c4f06530/runtime-logs?component=dfc-worker&limit=3  http=200 ---
+  items=[{"level": "INFO", "logger": "dfc.runtime.worker", "msg": "持租：role=worker scope=node_8596c4f06530 epoch=1 until=2026-12-05 20:07:24.520604+00:00", "sequence": 22, "truncated": false, "ts": "2026-12-05T20:05:54.529Z", "generation": 1}, {"level": "INFO", "logger": "dfc.cli", "msg": "dfc-worker 启动：dsn=postgresql://***@127.0.0.1:5432/dfc interval=2.0 once=False", "sequence": 23, "truncated": false, "ts": "2026-12-05T20:07:19.789Z", "generation": 1}, {"level": "INFO", "logger": "dfc.runtime.worker", "msg": "持租：role=worker scope=worker@LAPTOP-VRCP42O5:81604 epoch=1 until=2026-12-05 20:08:49.898322+00:00", "sequence": 24, "truncated": false, "ts": "2026-12-05T20:07:19.908Z", "generation": 1}]
+  cursor_payload={"f": "d0e75631d0f6407a", "gen": 1, "k": "entries", "p": 24, "pr": 12, "src": "node:node_8596c4f06530:dfc-worker", "uid": "ud398ea87b16c"}
+--- GET /api/v1/nodes/node_8596c4f06530/runtime-logs?component=dfc-report&limit=3  http=200 ---
+  items=[{"level": "WARNING", "logger": "dfc.report", "msg": "第 1140 次上报失败：连接中断（RemoteDisconnected）", "sequence": 950, "truncated": false, "ts": "2026-12-05T20:09:03.164Z", "generation": 1}, {"level": "WARNING", "logger": "dfc.report", "msg": "第 12 轮进程快照不可用（proc_unavailable）：不带 processes 字段上报", "sequence": 951, "truncated": false, "ts": "2026-12-05T20:09:05.942Z", "generation": 1}, {"level": "INFO", "logger": "dfc.report", "msg": "第 12 次上报成功：已接收（可信度 good）", "sequence": 952, "truncated": false, "ts": "2026-12-05T20:09:05.984Z", "generation": 1}]
+  cursor_payload={"f": "d0e75631d0f6407a", "gen": 1, "k": "entries", "p": 952, "pr": 12, "src": "node:node_8596c4f06530:dfc-report", "uid": "ud398ea87b16c"}
+
+=== 6. 服务端 spool 落盘（data/service-logs/dfc/*/meta.json） ===
+  40526dadff2e724d980842e7  source_id=node:node_152e1c7ed0a5:dfc-worker  component=dfc-worker  node_id=node_152e1c7ed0a5  generation=1
+  95e45be1cf49b8f27a85afb1  source_id=node:node_8596c4f06530:dfc-report  component=dfc-report  node_id=node_8596c4f06530  generation=1
+  eae54729b79fcc9c233fc496  source_id=node:node_8596c4f06530:dfc-worker  component=dfc-worker  node_id=node_8596c4f06530  generation=1
+
+=== 7. stage/执行派工未执行的原因（实测） ===
+  dfc_execution=0, dfc_flow=0, dfc_model_version=0（psycopg 查 dfc 库实测）
+  dfc_web 路由里创建执行的唯一入口是 POST /api/v1/flows/{id}/run（dfc/web/handlers/flow.py:164），
+  它需要已有已发布 flow；仓库内没有 flow/执行生成器（data/plans/* 全空），
+  手写计划或直接 INSERT 业务表属于伪造证据与越界写业务数据，故未做。
+  worker 侧因此停在真实空闲态：
+
+=== 8. 复现命令 ===
+  # 1) 起节点上报身份（一次性）
+  python -m dfc.cli.reporter --api-url https://127.0.0.1:9443 --node-id node_8596c4f06530 --token-file TEMP/ops36/node.token --once
+  # 2) 起真 worker + 常驻 reporter（见第 1 节）
+  # 3) 读取
+  curl -s -H 'Authorization: Bearer <token>' 'http://127.0.0.1:8899/api/v1/nodes/node_8596c4f06530/runtime-logs?component=dfc-worker&limit=3'
+  curl -s -H 'Authorization: Bearer <token>' 'http://127.0.0.1:8899/api/v1/nodes/node_8596c4f06530/runtime-logs?component=dfc-report&limit=3'
+
+=== 5b. 同一 dfc-worker 源里我这条 worker 进程（scope=node_8596c4f06530）的条目 ===
+  查询 http=200，items=24，其中 scope=node_8596c4f06530 的条目 1 条；示例：
+  {'seq': 22, 'ts': '2026-12-05T20:05:54.529Z', 'msg': '持租：role=worker scope=node_8596c4f06530 epoch=1 until=2026-12-05 20:07:24.520604+00:00'}
+
+=== 5c. 说明与边界 ===
+  a) 日志落盘路径是 LOG_DIR/dfc-worker.log（dfc/config.py:24 LOG_DIR=BASE_DIR/logs，无 env 覆盖）。
+     本机同时跑着基础 worker（未带 --node-id，scope=worker@host:<pid>）与本证据 worker，两者写同一个文件，
+     因此同一源里能看到两类租约 scope 的条目；这不影响「按 component 分源」的结论，但说明分源粒度是 component 不是进程。
+  b) 分源断言只基于 GET /api/v1/service-logs/sources 的 source_id 与 runtime-logs 的 cursor.src 一致；
+     未做的部分（stage 派工/执行记录）已在第 7 节写明原因，未用合成数据补齐。

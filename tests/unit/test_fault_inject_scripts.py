@@ -549,3 +549,45 @@ def test_scripts_parse_and_have_main(filename):
     functions = {node.name for node in tree.body if isinstance(node, ast.FunctionDef)}
     assert "main" in functions
     assert "TODO" not in source and "pass  # 占位" not in source
+
+
+# --------------------------------------------------------------------------- #
+# 真机证据守门：模板字段与关键观测数字
+# --------------------------------------------------------------------------- #
+_FILLED_EVIDENCE = {
+    "task36-process-fault-injection.txt": (
+        "126s",
+        "8 类 UNRUN",
+        "ttl_s=84",
+        "dfc_role_lease",
+    ),
+    "task37-node-offline.txt": (
+        "185s",
+        "heartbeat_recovered",
+        "node_health.state",
+        "alert5218b6a54a4f",
+    ),
+    "task38-node-isolation-admission.txt": (
+        "六表",
+        "roles.node.state",
+        "worker_isolation",
+        "state='unknown'",
+    ),
+}
+
+
+@pytest.mark.parametrize("filename,tokens", sorted(_FILLED_EVIDENCE.items()))
+def test_filled_evidence_records_carry_the_reported_observations(filename, tokens):
+    """真机证据必须逐项可核：模板字段齐全，且保留关键观测数字与原文锚点。
+
+    这些文件是人工按真机结果填写的，测试只做「不许退化成空模板」的守门：
+    字段没了、口径数字被改掉、或关键锚点被删，都必须失败。
+    """
+    path = EVIDENCE / filename
+    assert path.exists(), f"{filename} 必须入库（真机证据随代码一起评审）"
+    text = path.read_text(encoding="utf-8")
+    for field in EVIDENCE_FIELDS:
+        assert field in text, f"{filename} 缺模板字段 {field}"
+    assert len(text) > 2000, f"{filename} 不应是空骨架"
+    for token in tokens:
+        assert token in text, f"{filename} 缺关键观测 {token!r}"

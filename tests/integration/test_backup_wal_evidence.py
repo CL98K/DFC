@@ -164,6 +164,7 @@ def test_run_drill_rejects_discontinuous_wal(api_db: str, tmp_path: Path) -> Non
             dsn=api_db,
             owner="test-wal",
             approved_by="tester",
+            write_evidence=False,  # 集成不把 drill-*.json 写进仓库证据目录
         )
         rows["drills"] = await db.fetch_value(
             "SELECT count(*) FROM pg_database WHERE datname LIKE %s",
@@ -200,6 +201,7 @@ def test_run_drill_with_sound_wal_passes_gate(api_db: str, tmp_path: Path) -> No
             dsn=api_db,
             owner="test-wal",
             approved_by="tester",
+            write_evidence=False,  # 集成不把 drill-*.json 写进仓库证据目录
         )
 
     _run(api_db, _scenario)

@@ -139,7 +139,7 @@
                   <div class="cell-sub mono ellipsis">{{ row.current_version_id || '—' }}</div>
                 </template>
               </el-table-column>
-              <el-table-column label="操作" width="128" align="right" fixed="right">
+              <el-table-column label="操作" width="136" align="right" fixed="right">
                 <template #default="{ row }">
                   <div class="row-actions">
                     <el-button link size="small" type="primary" @click="openDetail(row)">查看</el-button>
@@ -479,7 +479,9 @@
                   </el-table-column>
                   <el-table-column v-if="canWrite" label="操作" width="76" align="right">
                     <template #default="{ row }">
-                      <el-button size="small" link type="danger" @click="removeRow(row)">删除</el-button>
+                      <div class="row-actions">
+                        <el-button size="small" link type="danger" @click="removeRow(row)">删除</el-button>
+                      </div>
                     </template>
                   </el-table-column>
                   <template #empty>
@@ -583,7 +585,9 @@
                     </el-table-column>
                     <el-table-column label="操作" width="72" align="right">
                       <template #default="{ row }">
-                        <el-button link size="small" type="primary" @click="openReceipt(row)">明细</el-button>
+                        <div class="row-actions">
+                          <el-button link size="small" type="primary" @click="openReceipt(row)">明细</el-button>
+                        </div>
                       </template>
                     </el-table-column>
                     <template #empty>

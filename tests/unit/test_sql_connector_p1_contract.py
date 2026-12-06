@@ -161,14 +161,23 @@ class _PagingConnector(PostgresConnector):
     def describe_table(self, schema: str, table: str) -> TableMeta:  # noqa: ARG002
         return self.meta
 
-    def _query(self, conn: Any, sql: str, params: list[Any]) -> tuple[list[Any], list[str]]:  # noqa: ARG002
+    def _query_full(  # noqa: ARG002
+        self, conn: Any, sql: str, params: list[Any]
+    ) -> tuple[list[Any], list[str], list[Any]]:
+        """读取路径已经改走 `_query_full`（列类型判定需要 description），替身跟着升级。
+
+        描述按 psycopg 的形如 `(name, type_code, ...)` 给：int4=23、text=25，
+        都不在 uuid/interval/json 的边界上，因此分页语义是这份用例真正要钉的东西。
+        """
         self.queries.append((sql, list(params)))
         limit = int(sql.rsplit("LIMIT", 1)[1].strip())
         pool = self.table_rows
         if params:
             pool = [row for row in pool if row["id"] > params[0]]
         picked = pool[:limit]
-        return _project(picked), ["id", "value"]
+        description = [("id", 23, None, None, None, None, None),
+                       ("value", 25, None, None, None, None, None)]
+        return _project(picked), ["id", "value"], description
 
 
 # ----------------------------------------------------------------------

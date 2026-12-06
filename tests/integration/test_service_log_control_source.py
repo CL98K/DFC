@@ -91,9 +91,12 @@ async def _takeover_scenario(tmp_path: Path) -> dict:
         source_id=slot, component="dfc-api", instance_id=old, generation=3,
         entries=[_entry(1, "旧写者一"), _entry(2, "旧写者二")],
     )
+    # 重启后的新实例沿用同一代次接管槽位；它的序列取自自己持久化的游标，
+    # 接着往后续（3、4），服务端**不重编号也不平移**旧序列（契约 §9.17.3）。
+    # 用 1、2 重投会撞上「同序不同内容」——那正是 `log.sequence_conflict` 的合同语义。
     second = await service_log.append_control_batch(
         source_id=slot, component="dfc-api", instance_id=new, generation=3,
-        entries=[_entry(1, "重启后一"), _entry(2, "重启后二")],
+        entries=[_entry(3, "重启后一"), _entry(4, "重启后二")],
     )
     meta = service_log.load_source(slot) or {}
     legacy_slot = "control:dfc-api:api@local-test:12345"

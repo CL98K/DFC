@@ -27,7 +27,7 @@ from dfc import config
 from dfc.common.errors import ApiError, http_status_of
 from dfc.services import crypto
 from dfc.services.node import credentials as credential_service
-from dfc.services.node import node
+from dfc.services.node import install_policy, node
 
 
 # --------------------------------------------------------------------------- #
@@ -71,7 +71,7 @@ LIST_KEYS = {
 TOMBSTONE_KEYS = {"deleted_at", "deleted_by", "delete_operation_id"}
 DETAIL_KEYS = LIST_KEYS | TOMBSTONE_KEYS
 
-#: 部署配置的允许根（《部署与运维》:102「默认均 []」= 一律拒绝安装）。
+#: 合法安装目录样例（安装位置由用户自选，契约 :1331；允许根白名单已移除）。
 LINUX_ROOT = "/opt/dfc"
 WINDOWS_ROOT = "C:\\DFC"
 
@@ -87,12 +87,12 @@ KEYRING = config.SecretKeyring("k1", bytes(range(32)))
 
 @pytest.fixture(autouse=True)
 def _deploy_config(monkeypatch: pytest.MonkeyPatch) -> None:
-    """只装部署侧的允许根：加密与路径校验都走真实实现，不 mock 它们。
+    """只装部署侧的受保护目录清单：加密与路径校验都走真实实现，不 mock 它们。
 
+    安装允许根白名单已按契约 :1331/:1336 移除，登记不再读 `DFC_NODE_INSTALL_ROOTS_*`；
     密钥环不经环境变量（那是已废除的旧口径），见 :data:`KEYRING`。
     """
-    monkeypatch.setenv("DFC_NODE_INSTALL_ROOTS_LINUX", json.dumps([LINUX_ROOT]))
-    monkeypatch.setenv("DFC_NODE_INSTALL_ROOTS_WINDOWS", json.dumps([WINDOWS_ROOT]))
+    monkeypatch.setenv("DFC_NODE_PROTECTED_PATHS", json.dumps({}))
 
 
 # --------------------------------------------------------------------------- #
@@ -455,22 +455,27 @@ def test_create_node_rejects_invalid_install_dir(install_dir: str) -> None:
 @pytest.mark.parametrize(
     ("os_name", "install_dir"),
     [
-        ("linux", "/srv/dfc/node"),  # 不在允许根内
-        ("linux", "/opt/dfcx/node"),  # 只是允许根的字符串前缀，按段比较不算在内
-        ("windows", "D:\\DFC\\node"),  # 另一个盘符
+        ("linux", "/srv/dfc/node"),
+        ("linux", "/opt/dfcx/node"),
+        ("windows", "D:/DFC/node"),
     ],
 )
-def test_create_node_rejects_install_dir_outside_allowed_roots(
+def test_create_node_accepts_user_chosen_install_dir(
     os_name: str, install_dir: str
 ) -> None:
-    """os 已知时登记即校验允许根（契约 :1217）；允许根为空则一律拒绝。"""
+    """契约 :1331/:1336：安装位置由用户自选，不以未列入安装根白名单为由拒绝。"""
     db = _Database()
-    with pytest.raises(ApiError) as caught:
-        _create(db, **_payload(name="node-i", ip="10.0.0.10", os=os_name, install_dir=install_dir))
 
-    assert caught.value.err == "node.install_dir_invalid"
-    assert caught.value.http_status == http_status_of("node.install_dir_invalid") == 400
-    assert db.conn.statements == []
+    created = _create(
+        db, **_payload(name="node-i", ip="10.0.0.10", os=os_name, install_dir=install_dir)
+    )
+
+    normalized = install_policy.normalize_install_dir(
+        install_dir, windows=os_name == "windows", source="安装目录"
+    )
+    params = _stored(db)
+    assert params[5] == normalized, "落库的 install_dir 应当是用户自选的规范化路径"
+    assert created["id"]
 
 
 @pytest.mark.parametrize("ssh_port", [0, -1, 65536, 70000, "22", 22.0, 22.5, True, False])

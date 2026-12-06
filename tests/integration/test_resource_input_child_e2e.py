@@ -36,6 +36,7 @@ import pytest
 from psycopg.conninfo import conninfo_to_dict
 
 import support
+from _row_schema_fixtures import INPUT_SCHEMA, SCHEMA_DOCUMENT
 
 from dfc.common import jsonx, timeutil
 from dfc.runtime.connectors.base import MAX_CHUNK_BYTES
@@ -118,12 +119,18 @@ def _spawn_python(script: str, *args: str) -> subprocess.CompletedProcess:
     env["PYTHONPATH"] = os.pathsep.join(
         [repo_root] + [part for part in (env.get("PYTHONPATH") or "").split(os.pathsep) if part]
     )
+    # 解码口径必须显式给 UTF-8：本仓库测试统一 `PYTHONIOENCODING=utf-8`，而 Windows
+    # 控制台默认 GBK——`text=True` 会拿 locale 解码，子进程一有非 GBK 字节，读取线程就抛
+    # `UnicodeDecodeError`，`run()` 返回的 `stdout/stderr` 变成 None，断言只剩
+    # `AssertionError: None`，真实原因全被吞掉（errors="replace" 保证诊断仍可读）。
     return subprocess.run(
         [sys.executable, "-c", script, *args],
         cwd=repo_root,
         env=env,
         capture_output=True,
         text=True,
+        encoding="utf-8",
+        errors="replace",
         timeout=180,
     )
 
@@ -233,6 +240,12 @@ async def _seed_frozen_resource(db: Database, execution_id: str, step_id: str) -
         "UPDATE dfc_resource SET current_version_id = %s WHERE id = %s",
         ("ver_child_later", "res_child_e2e"),
     )
+    # 冻结集的 `manifest_sha256` 是**由成员算出来的** 64 位摘要（生产口径见
+    # `resource_update` 里 `INSERT INTO dfc_execution_resource_set` 的
+    # `jsonx.canonical_digest(step["frozen_members"])`）。子进程打开清单时
+    # `resource_input._check_evidence` 会按 A18 fencing 复核它是摘要，写个假串
+    # （如 `"m-set_child_e2e"`）会被判「清单缺少冻结集的清单摘要」而整步失败。
+    members = [_member("ver_child_frozen", frozen)]
     await db.execute(
         "INSERT INTO dfc_execution_resource_set (id, execution_id, step_id, members,"
         " manifest_sha256, created_at) VALUES (%s, %s, %s, %s::jsonb, %s, %s)",
@@ -240,8 +253,8 @@ async def _seed_frozen_resource(db: Database, execution_id: str, step_id: str) -
             "set_child_e2e",
             execution_id,
             step_id,
-            json.dumps([_member("ver_child_frozen", frozen)]),
-            "m-set_child_e2e",
+            json.dumps(members),
+            jsonx.canonical_digest(members),
             timeutil.utcnow(),
         ),
     )
@@ -292,6 +305,10 @@ def _build_plan(execution_id: str, step_id: str, dsn: str) -> StepPlan:
             "schema": "public",
             "table": SRC_TABLE,
             "columns": ["id", "name", "amount"],
+            # §6.3.3：读路径的列序与类型只能来自计划里冻结的行 schema，connector 拿不到
+            # 就明确报「冻结行 schema 缺失或为空」。源表与 `_row_schema_fixtures` 的
+            # `rt_step_*` 同构（id integer / name text / amount numeric(12,2)），共用声明。
+            "row_schema": SCHEMA_DOCUMENT,
             "order_by": ["id"],
             "block_rows": BLOCK_ROWS,
             "block_bytes": MAX_CHUNK_BYTES,
@@ -311,6 +328,8 @@ def _build_plan(execution_id: str, step_id: str, dsn: str) -> StepPlan:
             "mode": "upsert",
             "match_keys": ["id"],
             "mapping": {"id": "id", "name": "name", "amount": "amount"},
+            # 接口契约「写回」A01：upsert 必须给 update_columns（不含匹配键）
+            "update_columns": ["name", "amount"],
         },
         idempotency={"step": step_id},
     )
@@ -323,7 +342,14 @@ def _build_plan(execution_id: str, step_id: str, dsn: str) -> StepPlan:
         trace_id=uuid.uuid4().hex,
         worker="rt-child-e2e",
         source=source,
-        transform=TransformPlan(execution_id=execution_id, step_id=step_id, operators=[]),
+        transform=TransformPlan(
+            execution_id=execution_id,
+            step_id=step_id,
+            operators=[],
+            # 附录 C.1：算子链必须先有入边类型声明；直通链的输出块行 schema 由它派生
+            # （空声明会让 `_output_row_schema` 造出零字段 RowSchema 而封块失败）
+            input_schema=INPUT_SCHEMA,
+        ),
         sink=sink,
         expect_inputs=True,
     )

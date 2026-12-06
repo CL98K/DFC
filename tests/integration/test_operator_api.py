@@ -613,7 +613,7 @@ def value(row, params):
             # `input_schema` 作为历史别名同样接受，见 D-172）。
             # 契约 §9.3.1 把两份声明都标成必填 `!`：新版本必须同时显式给出，
             # 缺一份就 400（不许「沿用基线」——架构 :4314-4316 要求新写三者必填）。
-            "input_spec": {"fields": [{"name": "amount", "type": "float"}, {"name": "currency", "type": "string"}]},
+            "input_spec": {"fields": [{"name": "amount", "type": "float"}, {"name": "currency", "type": "string(3)"}]},
             "output_spec": OP_OUTPUT_SCHEMA,
         }
         updated = await api.put(
@@ -653,7 +653,7 @@ def value(row, params):
         v2 = await api.get(f"/operators/{op}?version=v2", token=admin)
         assert v2.status == 200, v2.raw
         assert v2.data["input_spec"] == {
-            "fields": [{"name": "amount", "type": "float"}, {"name": "currency", "type": "string"}]
+            "fields": [{"name": "amount", "type": "float"}, {"name": "currency", "type": "string(3)"}]
         }, v2.data["input_spec"]
         assert v2.data["output_spec"] == OP_OUTPUT_SCHEMA, "未声明的字段沿用基线版本"
     finally:
@@ -1118,7 +1118,7 @@ async def _scenario_io_schema_sha256(api: support.Api, dsn: str) -> None:
         changed_input = {
             "fields": [
                 {"name": "amount", "type": "float"},
-                {"name": "currency", "type": "string"},
+                {"name": "currency", "type": "string(3)"},
             ]
         }
         moved = await api.put(
@@ -1191,10 +1191,10 @@ async def _scenario_schema_desc(api: support.Api, dsn: str) -> None:
     input_spec = {
         "fields": [
             {"name": "amount", "type": "float", "desc": " 金额（元） ", "nullable": True},
-            {"name": "currency", "type": "string", "desc": "x" * 250},
+            {"name": "currency", "type": "string(3)", "desc": "x" * 250},
             # 含义不是字符串时忽略，不报错（纯展示字段，不参与校验）
-            {"name": "memo", "type": "string", "desc": 123},
-            {"name": "blank", "type": "string", "desc": "   "},
+            {"name": "memo", "type": "string(64)", "desc": 123},
+            {"name": "blank", "type": "string(8)", "desc": "   "},
         ]
     }
     output_spec = {"fields": [{"name": "amount_yuan", "type": "float", "desc": "换算结果"}]}
@@ -1206,9 +1206,9 @@ async def _scenario_schema_desc(api: support.Api, dsn: str) -> None:
         assert detail.data["input_spec"] == {
             "fields": [
                 {"name": "amount", "type": "float", "nullable": True, "desc": "金额（元）"},
-                {"name": "currency", "type": "string", "desc": "x" * 200},
-                {"name": "memo", "type": "string"},
-                {"name": "blank", "type": "string"},
+                {"name": "currency", "type": "string(3)", "desc": "x" * 200},
+                {"name": "memo", "type": "string(64)"},
+                {"name": "blank", "type": "string(8)"},
             ]
         }, detail.data["input_spec"]
         assert detail.data["output_spec"] == output_spec, detail.data["output_spec"]
@@ -1217,9 +1217,9 @@ async def _scenario_schema_desc(api: support.Api, dsn: str) -> None:
         v2_input = {
             "fields": [
                 {"name": "amount", "type": "float", "desc": "金额（分）", "nullable": True},
-                {"name": "currency", "type": "string", "desc": "x" * 200},
-                {"name": "memo", "type": "string"},
-                {"name": "blank", "type": "string"},
+                {"name": "currency", "type": "string(3)", "desc": "x" * 200},
+                {"name": "memo", "type": "string(64)"},
+                {"name": "blank", "type": "string(8)"},
             ]
         }
         updated = await api.put(

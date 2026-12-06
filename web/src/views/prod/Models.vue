@@ -196,11 +196,6 @@
               <el-table-column label="负责人" width="96" show-overflow-tooltip>
                 <template #default="{ row }">{{ row.owner || '—' }}</template>
               </el-table-column>
-              <el-table-column label="创建时间" width="170">
-                <template #default="{ row }">
-                  <span class="mono small nowrap">{{ fullTime(row.created_at) }}</span>
-                </template>
-              </el-table-column>
               <el-table-column label="更新时间" width="170">
                 <template #default="{ row }">
                   <span class="mono small nowrap">{{ fullTime(row.updated_at) }}</span>

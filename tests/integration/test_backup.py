@@ -537,6 +537,7 @@ def test_real_pg_dump_and_restore_drill(api_db: str, tmp_path: Path) -> None:
             dsn=api_db,
             owner="test-backup",
             approved_by="tester",
+            write_evidence=False,  # 集成不把 drill-*.json 写进仓库证据目录
         )
 
     _run(api_db, _scenario)

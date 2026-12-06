@@ -325,7 +325,11 @@ async def request_publish(
     # 历史旧键图（resource_kind/resource_version/datasource_id/datasource_table 或平铺 op）
     # 在读取/保存/构建/试算/发布时都必须 400 定位（契约 :917）。受理是最后一道，
     # 保存门禁与发布预检都拒、只有这里放行时会把旧键图落进版本与快照。
-    legacy = await graph_semantics_problem(conn, nodes, edges)
+    # 「算子版本没选定 / 没发布 / 声明闭集不合」不在这里报 400：契约 :951 规定发布受理的
+    # 画布校验失败是 409 `model.not_publishable`，这几条由下面 `_frozen_candidates`
+    # （`publish.py:157-210`，文案说清 v 未发布或状态）与 `publication.gate._operator_pins`
+    # （契约 :997）以 409 报出，所以这里传 `operator_pin_status=False` 让它们拦。
+    legacy = await graph_semantics_problem(conn, nodes, edges, operator_pin_status=False)
     if legacy is not None:
         raise bad_param("nodes", legacy)
 

@@ -24,10 +24,13 @@ identity / backup_chain / broker / host_budget / sampler。本模块只回答
 * 阈值：复用 ``dfc/services/monitor/alerts.py`` 的 180s/3 次与
   ``dfc/services/monitor/facts.py`` 的 RPO/保留期常量，不另造一套。
 
-broker 在 schema 侧**没有**已登记的落库规则（``delta.sql`` §12.5 写者白名单里
-只有 host_budget），所以本模块对 broker 只能给出探测结论；monitor 把它放进
-采样快照而不是伪造一条别的规则的告警。这是已知覆盖缺口，见
-``docs/impl/文档与实现差异.md`` 第 42 条。
+broker 预算的三条规则（``broker_budget_exceeded`` / ``broker_budget_hard_exceeded`` /
+``broker_unobserved``）已在 ``PLATFORM_RULE_VERSION`` 3 登记，库内白名单与受限入口
+按同一版本/目标种类/condition/状态子集/severity 校验，target 固定
+``broker.primary``（见 ``docs/impl/文档与实现差异.md`` 第 42 条）。但 broker 仍**没有
+可信事实源**，所以 monitor 侧只把探测结论放进采样快照、不写库也不伪造一条别的规则
+的告警——「能力未部署或计量缺失为 unknown」照旧成立，探测结论经
+``broker_unobserved`` 才能落库。
 """
 
 from __future__ import annotations

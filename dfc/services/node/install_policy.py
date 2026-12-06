@@ -1,16 +1,17 @@
-"""远程节点安装归属策略：允许根、受保护目录与登记归属（《部署与运维》§3.1、契约 :1681）。
+"""远程节点安装归属策略：受保护目录与登记归属（《部署与运维》§3.1、契约 :1681）。
 
 安装归属策略是**部署期受控配置**，不是在线设置项：管理员改部署配置并重启该角色才生效，
 所有进程读同一份配置（契约 :1681「安装目录策略使用《部署与运维》§3.1 部署键，不加入在线
 EXACT25」）。本模块只做纯计算（经 :mod:`dfc.config` 读部署键 + 路径比较），不依赖数据库、
 HTTP 或日志，服务层（受理）与执行器（执行前重核）复用同一口径。
 
-四个部署键（《部署与运维》:102-103）：
+两个部署键（《部署与运维》:103）：
 
-- ``DFC_NODE_INSTALL_ROOTS_LINUX`` / ``DFC_NODE_INSTALL_ROOTS_WINDOWS``：JSON 绝对路径
-  数组，分别按目标节点的 OS 解释。**默认均为 ``[]``**：没配允许根就不允许 ``install``
-  （fail-closed）。这**不影响** ``stop`` / ``uninstall`` —— 它们只沿用首次安装登记的归属
-  记录，不看允许根（架构 :1458「stop/uninstall 只使用原记录」）。
+- 安装位置由用户登记决定（契约 :1331「安装位置由用户自选，不限定…安装根白名单」）：原先
+  的 ``DFC_NODE_INSTALL_ROOTS_LINUX`` / ``DFC_NODE_INSTALL_ROOTS_WINDOWS`` 已按契约
+  :1336「不以未列入安装根白名单为由拒绝」**移除**，旧部署里设置了也不再读取。
+  ``stop`` / ``uninstall`` 只沿用首次安装登记的归属记录（架构 :1458「stop/uninstall 只
+  使用原记录」）。
 - ``DFC_NODE_PROTECTED_PATHS``：JSON 对象，键是已登记的 ``node_id``，值是该节点的绝对
   路径数组（数据目录、NATS store、配置、恢复/备份材料落地目录）。该节点**缺项、清单为空
   或无法解析**一律拒绝安装（《部署与运维》:103「缺节点条目、空清单、不完整或无法确认均
@@ -28,7 +29,7 @@ HTTP 或日志，服务层（受理）与执行器（执行前重核）复用同
 
 判定口径（《部署与运维》:107）：
 
-- 安装目录必须是已登记的归属，且落在允许根内；
+- 安装目录必须是已登记的归属（位置由用户自选，契约 :1331），只要求不碰已知保护目录；
 - 与任何受保护目录**相同或互为祖先**都拒绝——安装会往目录里写文件，卸载要整目录删除，
   数据与恢复材料不能被牵连；
 - 祖先判断按**路径段**比较（``/opt/dfc`` 不是 ``/opt/dfcx`` 的祖先），不用字符串前缀；
@@ -49,9 +50,6 @@ from typing import Any
 
 from dfc import config
 
-#: 允许根的部署键（按目标节点 OS 分别解释，《部署与运维》:102）
-ROOTS_LINUX_ENV = config.NODE_INSTALL_ROOTS_LINUX_ENV
-ROOTS_WINDOWS_ENV = config.NODE_INSTALL_ROOTS_WINDOWS_ENV
 #: 受保护目录清单的部署键（JSON 对象，键为 node_id，《部署与运维》:103）
 PROTECTED_PATHS_ENV = config.NODE_PROTECTED_PATHS_ENV
 
@@ -61,7 +59,8 @@ REGISTERED_DIR_SOURCE = "dfc_node.install_dir"
 
 #: 策略摘要的口径版本：口径一变就要变，避免新旧摘要被当成同一份策略（契约 :1681）。
 #: 2 = 登记归属（安装目录）纳入摘要，与首版（不含安装目录）不互认。
-POLICY_VERSION = 2
+#: 3 = 移除安装允许根白名单（契约 :1331/:1336），摘要不再含 allowed_roots。
+POLICY_VERSION = 3
 
 #: Windows 盘符绝对路径（``C:\...`` / ``C:/...``）
 _WINDOWS_ABS_RE = re.compile(r"^[A-Za-z]:[\\/]")
@@ -178,43 +177,10 @@ def _load_json_env(name: str, raw: str | None) -> Any:
         return json.loads(raw)
     except ValueError as exc:
         raise InstallPolicyError(
-            f"控制面的安装目录策略配置无法解析（{name} 不是合法的 JSON）；没有可信的允许根与"
+            f"控制面的安装目录策略配置无法解析（{name} 不是合法的 JSON）；没有可信的"
             "受保护目录清单就无法确认安装位置安全，因此本次安装被拒绝，请让管理员按"
             "《部署与运维》修正这份部署配置并重启该角色后再试"
         ) from exc
-
-
-def _roots_key(windows: bool) -> str:
-    return ROOTS_WINDOWS_ENV if windows else ROOTS_LINUX_ENV
-
-
-def allowed_roots(windows: bool) -> tuple[str, ...]:
-    """管理员允许的安装根（比较键，已规范化）；**默认空元组 = 不允许安装**。
-
-    未配置或配成空数组都返回空元组（《部署与运维》:102「默认均 []」）；配置本身不可解析
-    或条目不是该 OS 的绝对路径时抛 :class:`InstallPolicyError`（fail-closed，不忽略坏条目）。
-    """
-    name = _roots_key(bool(windows))
-    data = _load_json_env(name, config.node_install_roots(bool(windows)))
-    if data is None:
-        return ()
-    if not isinstance(data, list):
-        raise InstallPolicyError(
-            f"控制面的允许根配置格式不对（{name} 必须是绝对路径的 JSON 数组）；无法确认哪些"
-            "目录允许安装，因此本次安装被拒绝，请让管理员按《部署与运维》修正后重启该角色"
-        )
-    roots: list[str] = []
-    for item in data:
-        if not isinstance(item, str):
-            raise InstallPolicyError(
-                f"控制面的允许根配置里有一条不是字符串（{name}）；请让管理员按《部署与运维》"
-                "改成本地绝对路径数组后重启该角色"
-            )
-        _require_absolute(item, windows=bool(windows), source=name)
-        key = _key(item, windows=bool(windows))
-        if key not in roots:
-            roots.append(key)
-    return tuple(roots)
 
 
 def registered_paths_from_node(node_row: Any) -> dict[str, Any] | None:
@@ -385,7 +351,8 @@ def policy_digest(
     """本次安装所用策略的稳定摘要（``sha256``，写进操作行参与「同号同内容」比较）。
 
     覆盖：口径版本、目标 OS、节点、登记的安装目录（未登记记空串；那种情况下安装本来就会
-    被拒绝）、该 OS 的允许根、该节点的受保护目录（含登记里的额外项）。列表排序后摘要，
+    被拒绝）、该节点的受保护目录（含登记里的额外项）。**不含安装允许根**（白名单已按契约
+    :1331/:1336 移除）。列表排序后摘要，
     所以同一条策略换个书写顺序摘要不变；策略或登记目录一变摘要就变——同 operation_id 的
     重复提交因此不能算同一个请求（契约 :1681「受理冻结 install_policy_sha256」）。
 
@@ -400,7 +367,6 @@ def policy_digest(
         "os": "windows" if windows else "linux",
         "node_id": str(node_id),
         "install_dir": _key(install_dir, windows=windows) if install_dir else "",
-        "allowed_roots": sorted(allowed_roots(windows)),
         "protected_paths": sorted(protected_paths(node_id, registered=registered)),
     }
     blob = json.dumps(payload, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
@@ -418,18 +384,15 @@ def check_install_dir(
     registered: dict[str, Any] | None = None,
     require_roots: bool = True,
 ) -> None:
-    """安装目录是否可用于该节点（《部署与运维》:102-107、架构 :1459）。
+    """安装目录是否可用于该节点（《部署与运维》:103-107、架构 :1459）。
 
     顺序：先确认目标节点有受保护目录清单（缺清单直接拒绝）→ 再判安装目录与受保护目录
-    相同或互为祖先 → 最后判允许根（空 = 拒绝）。
+    相同或互为祖先。**不判安装允许根**：安装位置由用户登记决定（契约 :1331），白名单已
+    按契约 :1336「不以未列入安装根白名单为由拒绝」移除。
 
-    受保护目录判定放在允许根之前是有意的：安装目录压住数据/恢复目录时，运维要知道的是
-    「会碰到数据」，而不是「不在允许根内」。两者都不满足时返回更贴近后果的那条说明。
-
-    ``require_roots=False`` 是**维护期**口径（契约 :1694 / :1697：「维护操作不带路径，也
-    不重新按当前允许根判定」）：允许根只在**登记期**和**执行前重核**判（契约 :1217），
-    管理员事后收紧或撤销允许根不该让已登记的节点无法安装/停机/卸载。受保护目录仍然判，
-    因为它保护的是数据本身，与「允许装在哪」是两回事（《部署与运维》:103/107）。
+    ``require_roots`` 只是调用签名兼容保留（`operations.py` 仍在传），不再影响判定；
+    受保护目录仍然判定，因为它保护的是数据本身，与「允许装在哪」是两回事
+    （《部署与运维》:103/107）。
 
     ``registered`` 是调用方从节点行取出的登记归属（见 :func:`registered_paths_from_node`），
     只用来补上该节点的**额外**保留位置；安装目录本身是否等于登记的归属，由受理与执行前
@@ -463,20 +426,5 @@ def check_install_dir(
                 " nats 子目录"
             )
 
-    # ② 允许根：默认空即拒绝（《部署与运维》:102）。
-    # 维护期（`require_roots=False`）到此为止：允许根只属于登记期与执行前重核（契约 :1217）。
-    if not require_roots:
-        return
-    roots = allowed_roots(bool(windows))
-    if not roots:
-        raise InstallPolicyError(
-            f"当前没有配置管理员允许的根目录，因此不能受理安装（收到 {path}）；请让管理员"
-            "按《部署与运维》配置允许的根目录并重启该角色后重试；停机与卸载不需要允许的根目录，"
-            "仍可照常受理"
-        )
-    if any(_is_ancestor_or_same(_parts(root), parts) for root in roots):
-        return
-    raise InstallPolicyError(
-        f"安装目录必须落在管理员允许的根目录内（当前允许：{'、'.join(roots)}），收到 {path}；"
-        "请让管理员按《部署与运维》确认允许的根目录后再登记"
-    )
+    # ② 不做允许根判定：安装位置由用户自选（契约 :1331/:1336），白名单已移除。
+    return

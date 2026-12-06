@@ -570,20 +570,28 @@ def test_alert_target_kinds_match_alerts_platform_contract() -> None:
         assert out["status"] in targets.STATUSES
 
 
-def test_alert_target_rules_are_registered_or_empty() -> None:
-    """broker 没有落库规则是已知缺口：目标表里明确为空，其余规则必须真存在。"""
+def test_alert_target_rules_are_registered() -> None:
+    """每类目标登记的 rule_id 必须真在 ``PLATFORM_RULES`` 里，且 target_kind 对得上。
 
-    from dfc.services.monitor.write import PLATFORM_RULES
+    broker 预算的三条规则在 ``PLATFORM_RULE_VERSION`` 3 登记（差异文档第 42 条），
+    登记值只有 ``broker.primary`` 一个目标；monitor 侧还没有事实源，所以只登记、
+    不接线评估。
+    """
+
+    from dfc.services.monitor import write as platform_write
     from dfc.services.system import alerts as alerts_service
 
     for kind, rules in alerts_service.PLATFORM_TARGET_PROBE_RULES.items():
-        if kind == "broker":
-            assert rules == ()
-            continue
         assert rules, kind
         for rule_id in rules:
-            rule = PLATFORM_RULES[rule_id]
+            rule = platform_write.PLATFORM_RULES[rule_id]
             assert rule["target_kind"] == kind, (kind, rule_id)
+    assert alerts_service.PLATFORM_TARGET_PROBE_RULES["broker"] == platform_write.BROKER_RULE_IDS
+    assert platform_write.BROKER_RULE_IDS == (
+        "broker_budget_exceeded",
+        "broker_budget_hard_exceeded",
+        "broker_unobserved",
+    )
 
 
 # ── 真连 PG（DFC_TEST_DB=dfc_test_t132 / DFC_PGPW=111111） ────────────────

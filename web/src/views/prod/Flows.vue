@@ -52,7 +52,7 @@
           </div>
           <div class="card-body flush">
             <div class="table-scroll">
-              <el-table class="dfc-list-table" v-loading="loading" :data="filtered" size="small" empty-text=" ">
+              <el-table class="dfc-list-table" v-loading="loading" :data="filtered" size="small">
                 <el-table-column label="流程" min-width="160">
                   <template #default="{ row }">
                     <router-link
@@ -88,7 +88,7 @@
                 <el-table-column label="更新时间" width="160">
                   <template #default="{ row }"><span class="mono small">{{ fullTime(row.updated_at) }}</span></template>
                 </el-table-column>
-                <el-table-column label="操作" width="88" align="right" fixed="right">
+                <el-table-column label="操作" width="96" align="right" fixed="right">
                   <template #default="{ row }">
                     <div class="row-actions">
                       <el-button type="primary" link size="small" @click="$router.push(`/flows/${encodeURIComponent(row.id)}`)">打开</el-button>

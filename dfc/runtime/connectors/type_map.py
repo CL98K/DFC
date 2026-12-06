@@ -446,8 +446,11 @@ def adapt_value(
             return value
         if not isinstance(value, dt.datetime):
             raise _fail(where, "datetime", f"{type(value).__name__} 不是时刻")
-        if value.tzinfo is None and assume_utc:
-            return value.replace(tzinfo=dt.timezone.utc)
+        if assume_utc:
+            # 瞬时语义一律落到 UTC：源侧 naive 视为 UTC，带时区的换成 UTC 再交行编解码。
+            if value.tzinfo is None:
+                return value.replace(tzinfo=dt.timezone.utc)
+            return value.astimezone(dt.timezone.utc)
         return value
     raise ConnError("encoding", f"未知的冻结类型 {frozen!r}")  # pragma: no cover - _frozen_kind 已挡
 

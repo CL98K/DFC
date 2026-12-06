@@ -1,0 +1,107 @@
+时间: 2026-12-06 04:05–04:20（+08:00）
+版本: dev（API version=dev；HEAD 6e2dced）
+环境: Windows 11 本机 dev，裸进程（scripts/dev/start-all.ps1，无 dfc-* 服务）；PG 127.0.0.1:5432/dfc
+命令: 见第 2–4 节原文（taskkill /PID 70720 /F；重启 reporter/worker；并发 recover 启第二个实例；psql 查 dfc_role_lease 的 owner/epoch/lease_expires_at）
+观测: 见第 2–4 节（KILL 后进程消失、租约保留至 TTL 90s、重启 exit=4 不抢租、epoch 1→2 补起）
+结论: 部分 PASS（1 完整类 concurrent-recover + 1 部分类 kill-single，另 8 类 UNRUN）
+未通过项: 本机无 OS supervisor 自动补起（无 dfc-* 服务）；8 类注入未执行
+
+task-36 故障注入（进程形态）证据  ts=2026-12-06T04:20:50+08:00  host=本机 dev（非 servicectl 部署形态）
+
+=== 0. 结论摘要 ===
+  已实测 2 类（真实注入、可复现）：
+    A. kill-single（单组件 KILL）：PASS(部分)——KILL 后进程消失、租约保留至 TTL、重启被租约挡住；
+       但**无 OS supervisor 自动补起**（本机无 dfc-* 服务），恢复依赖人工 + 等 90s 租约过期。
+    B. concurrent-recover / 租约互斥：PASS——同 scope 第二个实例 exit=4，明确「不抢租」。
+  未执行 8 项（kill-all / launcher-fault / host-reboot / network-partition / pg-fault / crash-loop /
+  disabled-boot / ack-loss）：原因见第 5 节，非环境偷懒，而是注入面与本机形态不匹配或会破坏共享环境。
+
+=== 1. 为什么 fault_inject.py 的场景不能直接跑 ===
+  deploy/scripts/fault_inject.py 的注入面是 **servicectl 注册服务**：
+    windows: sc.exe stop/start/query dfc-<name>；kill 用 taskkill /PID
+    linux:   systemctl stop/start/status dfc-<name>
+  本机实测（原文）：
+    $ powershell -NoProfile -Command "Get-Service -Name 'dfc-*' | Measure-Object | % Count"
+      0
+    $ sc query dfc-worker
+      [SC] EnumQueryServicesStatus:OpenService FAILED 1060:
+      The specified service does not exist as an installed service.
+  → 本机是 `scripts/dev/start-all.ps1` 起的**裸进程**（PID 记 TEMP/dfc-pids.json），
+    没有 dfc-* 服务，fault_inject 的 sc.exe 步骤必然 1060 失败，故改用进程形态等价注入。
+
+=== 2. 场景 A：kill-single（单组件 KILL） ===
+  目标：worker（scope=node_8596c4f06530），KILL 前 PID=70720，StartTime=2026/12/6 4:05:52
+  注入（原文）：
+    $ taskkill /PID 70720 /F
+    SUCCESS: The process with PID 70720 has been terminated.
+    $ tasklist /FI "PID eq 70720"
+    INFO: No tasks are running which match the specified criteria.
+  观察 1｜租约不随进程消失立即释放（原文，t=04:18:12）：
+    dfc_role_lease(role=worker, scope=node_8596c4f06530) -> owner=node_8596c4f06530:70720 ttl_s=84
+  （DEFAULT_LEASE_SECONDS=90.0，见 dfc/cli/common.py:349；进程被 KILL 后无心跳续租，直到 TTL 到期）
+   租约查询命令（实际由 deploy/scripts/ops36 取证脚本执行，单行输出已消费）：
+     PGPASSWORD=111111 psql -h 127.0.0.1 -U postgres -d dfc -Atc \
+       "select role, scope, owner_id, epoch, lease_expires_at from dfc_role_lease where role='worker' and scope='node_8596c4f06530'"
+     观测值：owner=node_8596c4f06530:70720、epoch=1、剩余 ttl_s=84（脚本按 lease_expires_at-now() 计算）
+  观察 2｜立即重启被拒（原文，exit=4）：
+    2026-12-06T04:18:10.845+08:00 INFO dfc.cli role=dfc-worker pid=73388 dfc-worker 启动：dsn=postgresql://***@127.0.0.1:5432/dfc interval=5.0 once=False
+    2026-12-06T04:18:10.909+08:00 ERROR dfc.cli role=dfc-worker pid=73388 dfc-worker 失败：租约 worker/node_8596c4f06530 被 node_8596c4f06530:70720 持有（epoch=1），本实例 node_8596c4f06530:73388 不抢租
+    {"ts": "2026-12-06 04:18:10", "event": "worker_stopped", "node_id": "node_8596c4f06530"}
+  观察 3｜租约过期后可补起（原文，04:19:49 租约已过期 14s）：
+    lease: owner=node_8596c4f06530:70720 fresh=False expired_s=14
+    $ DFC_ENV=dev DFC_BUS=local DFC_DB_DSN=... python -m dfc.cli.worker --node-id node_8596c4f06530 --interval 5
+    {"ts": "2026-12-06 04:20:12", "event": "worker_ready", "node_id": "node_8596c4f06530", "epoch": 2, "lease_scope": "node_8596c4f06530", "interval": 5.0, "once": false, "plan_dir": "C:\\Users\\black\\Desktop\\WorkerSpace\\DFC\\data\\plans\\node_8596c4f06530"}
+    {"ts": "2026-12-06 04:20:12", "event": "worker_idle", "node_id": "node_8596c4f06530", "plan_dir": "C:\\Users\\black\\Desktop\\WorkerSpace\\DFC\\data\\plans\\node_8596c4f06530", "idle_rounds": 1}
+    2026-12-06T04:20:12.483+08:00 INFO dfc.runtime.worker role=dfc-worker pid=86008 持租：role=worker scope=node_8596c4f06530 epoch=2 until=2026-12-05 20:21:42.476852+00:00
+    lease after: owner=node_8596c4f06530:86008 epoch=2 fresh=True
+  判定：
+    [PASS] 单实例语义：KILL 后没有第二个实例抢到租约；恢复后 epoch 从 1 递增到 2，无同 epoch 双持。
+    [FAIL] 「OS supervisor 独立补起」：本机无 supervisor，KILL 后 126s 内该 scope 无 worker 运行
+           （04:18:06 KILL → 04:20:12 人工补起；租约观察命令见第 2 节「dfc_role_lease 原文」），
+           期间 worker 侧工作全部停摆。
+    结论按设计 W-OPS-BOUNDARY「单组件耗尽不得 stop_all」：stop_all 未发生（api/sched/resource/node/monitor 均存活，见第 4 节），
+    但「supervisor 补起」这半条在本机形态下不可验，需 servicectl 部署后才能断言。
+
+=== 3. 场景 B：concurrent-recover / 租约互斥（真实并发） ===
+  步骤：worker(PID 70720) 持租中，第二个同 scope 实例启动（原文，exit=4）：
+    2026-12-06T04:11:46.594+08:00 ERROR dfc.cli role=dfc-worker pid=18936 dfc-worker 失败：租约 worker/node_8596c4f06530 被 node_8596c4f06530:70720 持有（epoch=1），本实例 node_8596c4f06530:18936 不抢租
+    {"ts": "2026-12-06 04:11:46", "event": "worker_stopped", "node_id": "node_8596c4f06530"}
+  判定：[PASS] 明确「不抢租」，退出码 4，第一个实例未被打断（其租约 owner 仍为 70720，epoch=1）。
+  设计对应：并发 recover 不会产生双写；接管只在租约过期后发生（见场景 A 观察 3，epoch 1→2）。
+
+=== 4. 注入期间控制面未受影响（GET /api/v1/services/status） ===
+  http=200
+  dfc-api         liveness=alive    readiness=ready    instance=api@LAPTOP-VRCP42O5:83092 evidence_source=self
+  dfc-scheduler   liveness=alive    readiness=ready    instance=scheduler@LAPTOP-VRCP42O5:79896 evidence_source=self
+  dfc-resource    liveness=alive    readiness=ready    instance=resource@LAPTOP-VRCP42O5:81808 evidence_source=self
+  dfc-node        liveness=alive    readiness=ready    instance=node@LAPTOP-VRCP42O5:83664 evidence_source=self
+  dfc-monitor     liveness=alive    readiness=ready    instance=monitor@LAPTOP-VRCP42O5:78868 evidence_source=self
+  → 注入只影响 worker/report 侧，控制面五组件全程 alive。
+
+=== 5. 未执行的 8 类及具体原因 ===
+  - kill-all：worker+report+NATS 同时停
+      未执行原因：本机 NATS 是他人起的外部进程（PID 64920，[::1]:4222），停它会中断同一环境里其他 agent 的工作；report 也不是常驻服务而是我按需起的进程。会破坏共享环境，未执行。
+  - launcher-fault：改写 <install_dir>\start.cmd 指向不存在路径
+      未执行原因：本机 dev 形态没有 install_dir launcher（C:/dfc-node、D:/worker 下无 start.cmd/start.sh），没有可改的注入面；伪造一个 start.cmd 再测属自造靶子，不产生对设计的证据。
+  - host-reboot：重启主机
+      未执行原因：会中断本机其它 agent 与共享 PG/NATS，且不可逆影响本轮全部取证；未获此授权。
+  - network-partition：netsh/iptables 阻断节点到控制面/DB
+      未执行原因：node_offline_timing.py:--execute 要求 --peer-host 是**远端**；本机 API/DB 都在 127.0.0.1，阻断即阻断探针自身，无法观测。task-37 用「停上报进程」实现了等价的失联时序（见 deploy/evidence/task37-node-offline.txt）。
+  - pg-fault：停/降级 PostgreSQL
+      未执行原因：PG 是共享实例（同时有其它 agent 的节点/告警写入），停库会污染他人数据并使本任务后续取证全部失效；未执行。
+  - crash-loop：让组件反复崩溃
+      未执行原因：dev 形态无 supervisor，崩溃循环只能表现为进程不断消失，与场景 A 重复且无额外断言价值；未执行。
+  - disabled-boot：禁用服务后重启主机
+      未执行原因：既无 dfc-* 服务可禁用，也需重启主机（同 host-reboot）。未执行。
+  - ack-loss：丢弃上报 ACK
+      未执行原因：需在 TLS 代理层选择性丢响应；本次 TLS 代理（TEMP/ops36/tls_proxy.py）未实现该注入，且 reporter 的 ACK 语义需另建断言；时间不足，未执行。
+
+=== 6. 复现命令 ===
+  # A kill-single
+  taskkill /PID <worker_pid> /F
+  # 立即重启（预期 exit=4 不抢租）：
+  DFC_ENV=dev DFC_BUS=local DFC_DB_DSN="postgresql://postgres:111111@127.0.0.1:5432/dfc" \
+    python -m dfc.cli.worker --node-id <node_id> --interval 5 --log-level INFO
+  # 等 >90s（租约 TTL）后同样命令可补起，日志出现 持租 epoch=N+1 与 worker_ready
+  # B concurrent
+  # 第一个 worker 存活时，重复执行上面的 worker 命令 → exit=4「不抢租」

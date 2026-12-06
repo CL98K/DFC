@@ -49,9 +49,9 @@ DOMAIN_ROUTES = (
 ROOTS_LINUX = ["/opt/dfc", "/srv/dfc", "/usr/local/dfc", "/data/dfc"]
 ROOTS_WINDOWS = ["C:\\\\DFC", "C:\\\\Program Files\\\\DFC"]
 
-#: 允许根内的一个合法目录
+#: 一个自选安装目录（白名单撤销后不再要求它落在某个允许根内）
 GOOD_DIR = "/opt/dfc/nats"
-#: 另一个允许根内的合法目录
+#: 另一个自选安装目录（同理，与 GOOD_DIR 互不为祖先）
 OTHER_DIR = "/srv/dfc/nats"
 
 REGISTER_USER = "ops-installdir"
@@ -62,9 +62,13 @@ REGISTER_PASSWORD = "Installdir-Pass!2026"
 # 部署键（受控配置）
 # --------------------------------------------------------------------------- #
 def _install_policy(monkeypatch) -> None:
-    """把安装目录策略部署键设成一套可用的值（每个用例单独生效、跑完自动还原）。
+    """把**旧实现**的安装允许根部署键设成一套值（每个用例单独生效、跑完自动还原）。
 
-    `DFC_NODE_PROTECTED_PATHS` 是「按已登记 node_id 索引的 JSON 对象」（部署与运维 :103），
+    契约 :1336 与部署与运维 §3.1「安装位置（旧配置说明）」已经撤销安装根白名单：
+    `DFC_NODE_INSTALL_ROOTS_LINUX/_WINDOWS` 只记录旧实现，控制面不再读取。这里仍然写它们，
+    正是为了让本文件的用例能证明「配了白名单也不影响用户自选位置」。
+
+    `DFC_NODE_PROTECTED_PATHS` 是「按已登记 node_id 索引的 JSON 对象」（部署与运维 §3.1），
     登记期还拿不到 node id，所以这里不预置；需要 install 受理成功的用例用 `_protect(node_id)`
     在该节点登记完成之后补上它的清单。
     """
@@ -269,39 +273,46 @@ def test_register_install_dir_rejects_relative_traversal_root_and_unc(api_db, mo
 
 
 # --------------------------------------------------------------------------- #
-# 3) 允许根：必须落在管理员配置的根里面
+# 3) 允许根白名单已撤销：自选绝对路径一律放行
 # --------------------------------------------------------------------------- #
-def test_register_install_dir_must_be_inside_allowlist(api_db, monkeypatch):
-    """接口契约 :1217：install_dir 必须落在允许根内（`/opt` 这种「覆盖根」也不行）。"""
+def test_register_install_dir_accepts_self_chosen_path(api_db, monkeypatch):
+    """契约 :1331/:1336 + 部署与运维 §3.1：不以安装根白名单拒绝合法自选位置。
+
+    旧用例断言「不在 `ROOTS_LINUX` 里的目录必须 400」；白名单撤销后 `/opt/dfcx/nats`、
+    `/opt`、`/tmp/dfc/nats` 这类自选位置登记即 201（登记期只判语法与已知保护目录冲突）。
+    """
 
     outside = ["/opt/dfcx/nats", "/home/black/dfc/nats", "/opt", "/tmp/dfc/nats"]
 
     async def scenario(api: support.Api, dsn: str) -> None:
         token = await api.ready_token()
+        # `_run` → `_install_policy` 已写入旧允许根键（ROOTS_LINUX / ROOTS_WINDOWS），
+        # 下面这些目录都不在其中——它们仍然 201，正是「白名单不参与判定」的证据。
 
+        created_ids: list[str] = []
         for index, raw in enumerate(outside):
-            resp = await _register(api, token, f"node-dir-out-{index}", f"10.11.2.{index + 1}", install_dir=raw)
-            assert resp.status == 400, (raw, resp.raw)
-            assert resp.err == "node.install_dir_invalid", (raw, resp.raw)
+            created = await _register_ok(
+                api, token, f"node-dir-out-{index}", f"10.11.2.{index + 1}", install_dir=raw
+            )
+            created_ids.append(created.data["id"])
+            assert created.data["name"] == f"node-dir-out-{index}"
+            assert created.data["os"] == "linux"
+            # 契约 :1335 / :1218：登记响应不返回任何凭据形态
+            body = json.dumps(created.data, ensure_ascii=False, default=str)
+            assert REGISTER_PASSWORD not in body and REGISTER_USER not in body, body
+            for forbidden in ("password", "passwd", "cipher", "credential", "username"):
+                assert forbidden not in body, (forbidden, body)
 
-        created = await _register_ok(api, token, "node-dir-good", "10.11.2.10", install_dir=GOOD_DIR)
-        assert created.data["name"] == "node-dir-good"
-        # 契约 :1218 / :1204：登记响应不返回任何凭据形态
-        raw = json.dumps(created.data, ensure_ascii=False, default=str)
-        assert REGISTER_PASSWORD not in raw and REGISTER_USER not in raw, raw
-        for forbidden in ("password", "passwd", "cipher", "credential", "username"):
-            assert forbidden not in raw, (forbidden, raw)
-
-        other = await _register_ok(api, token, "node-dir-good-2", "10.11.2.11", install_dir=OTHER_DIR)
-        assert other.status == 201
-
-        # 允许根内、另一台机器的目录也算合法（校验只针对本节点的目标机路径语法）
         rows = await _fetch_all(
             dsn,
-            "SELECT install_dir FROM dfc_node WHERE id = ANY(%s)",
-            ([created.data["id"], other.data["id"]],),
+            "SELECT name, install_dir FROM dfc_node WHERE id = ANY(%s)",
+            (created_ids,),
         )
-        assert {row["install_dir"] for row in rows} == {GOOD_DIR, OTHER_DIR}, rows
+        assert {row["install_dir"] for row in rows} == set(outside), rows
+
+        # 白名单里那两条组成的根也不是前置条件：别的自选位置照样放行
+        other = await _register_ok(api, token, "node-dir-good-2", "10.11.2.11", install_dir=OTHER_DIR)
+        assert other.status == 201
 
     _run(api_db, monkeypatch, scenario)
 
@@ -310,19 +321,20 @@ def test_register_install_dir_must_be_inside_allowlist(api_db, monkeypatch):
 # 4) 已知保护目录：不许把程序装进数据/恢复目录
 # --------------------------------------------------------------------------- #
 def test_install_rejects_protected_dir_conflicts(api_db, monkeypatch):
-    """接口契约 :1217 + 部署与运维 :103/107：安装目录与受保护目录相同或互为祖先都拒绝。
+    """契约 :1331/:1336 + 部署与运维 §3.1：安装目录与受保护目录相同或互为祖先都拒绝。
 
-    受保护目录清单是按**已登记** node_id 索引的部署配置（部署与运维 :103），所以这条冲突
-    只能在节点登记完成之后判定；登记期只判与节点无关的语法/绝对路径/允许根（文件头「设计
-    歧义」）。这里给节点登记数据目录 `/opt/dfc/data`，再用三种与它冲突的安装目录受理
-    install：落在里面、就是它本身、是它的祖先——全部 400 `node.operation_invalid`，且不落
-    维护流水；对照组（互不冲突）同一个节点下仍能受理。
+    受保护目录清单是按**已登记** node_id 索引的部署配置（部署与运维 §3.1），所以这条冲突
+    要在节点登记完成之后才判；登记期只用清单里**已经登记的其他条目**判「已知保护目录」
+    （见 test_node_install_policy.py::test_registration_rejects_known_protected_dir_conflicts）。
+
+    **顺序很重要**：先把三个节点全部登记完（此刻 `DFC_NODE_PROTECTED_PATHS` 还没有条目），
+    再逐个补上该节点的清单并受理 install——否则先登记的那台已经把
+    `/opt/dfc/data/nats` 写进部署清单，后一台登记 `/opt/dfc/data` 会与它互为祖先，
+    在登记期就 400，测不到受理期的判定。三种冲突形态（落在里面、就是它本身、是它的祖先）
+    全部 400 `node.operation_invalid`，且不落维护流水；对照组（互不冲突）仍能受理。
     """
 
     protected = PROTECTED_DIR
-    # 三种冲突形态都放在允许根 `/opt/dfc` 里面：登记期只该判允许根（契约 :1217），
-    # 冲突要到 install 受理期才判——若把 `/opt` 这种根外祖先放进来，登记期就该 400
-    # `node.install_dir_invalid`，反而测不到受理期的保护目录判定。
     cases = [
         (protected + "/nats", [protected], "落在受保护目录里"),
         (protected, [protected], "就是受保护目录本身"),
@@ -331,24 +343,29 @@ def test_install_rejects_protected_dir_conflicts(api_db, monkeypatch):
 
     async def scenario(api: support.Api, dsn: str) -> None:
         token = await api.ready_token()
+
+        # 阶段一：登记（此时部署清单为空，登记期不会因保护目录冲突拒绝）
+        nodes: list[tuple[str, dict[str, Any]]] = []
         for index, (raw, protected_paths, reason) in enumerate(cases):
             node = await _register_ok(
                 api, token, f"node-dir-prot-{index}", f"10.11.3.{index + 1}", install_dir=raw
             )
-            node_id = node.data["id"]
-            _protect(node_id, *protected_paths)
-            resp = await _operation(api, token, node_id, kind="install")
-            assert resp.status == 400, (reason, raw, resp.raw)
-            assert resp.err == "node.operation_invalid", (reason, raw, resp.raw)
-            rows = await _fetch_all(
-                dsn, "SELECT id FROM dfc_node_operation WHERE node_id = %s", (node_id,)
-            )
-            assert rows == [], (reason, rows)
-
-        # 对照：安装目录与该节点的受保护目录互不冲突 → 受理
+            nodes.append((node.data["id"], {"raw": raw, "paths": protected_paths, "reason": reason}))
         control = await _register_ok(
             api, token, "node-dir-prot-control", "10.11.3.9", install_dir=GOOD_DIR
         )
+
+        # 阶段二：补清单 → 受理 install
+        for node_id, case in nodes:
+            _protect(node_id, *case["paths"])
+            resp = await _operation(api, token, node_id, kind="install")
+            assert resp.status == 400, (case["reason"], case["raw"], resp.raw)
+            assert resp.err == "node.operation_invalid", (case["reason"], case["raw"], resp.raw)
+            rows = await _fetch_all(
+                dsn, "SELECT id FROM dfc_node_operation WHERE node_id = %s", (node_id,)
+            )
+            assert rows == [], (case["reason"], rows)
+
         control_id = control.data["id"]
         _protect(control_id, protected)
         accepted = await _operation(api, token, control_id, kind="install")

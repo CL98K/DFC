@@ -402,6 +402,7 @@ def test_overview_node_counts_skip_tombstoned(api_db: str) -> None:
     而概览的三条节点计数原先直接 `count(*) FROM dfc_node`，墓碑行一直冒充 `lost`。
     """
 
+    _seed(api_db)  # 2 在线 + 1 掉线的基础节点由 _SEED 造，本用例只追加两条墓碑行。
     with psycopg.connect(api_db) as conn:
         conn.execute(
             "INSERT INTO dfc_node(id, name, ip, status, registered_at, install_dir,"
@@ -410,14 +411,28 @@ def test_overview_node_counts_skip_tombstoned(api_db: str) -> None:
             " ('nd_tomb', 'node-tomb', '10.0.1.8', 'lost', '2026-11-10 09:00:00',"
             "  '/opt/dfc/nats', 'v1:k1:AAAAAAAAAAAAAAAA:BBBBBBBBBBBBBBBB',"
             "  'v1:k1:CCCCCCCCCCCCCCCC:DDDDDDDDDDDDDDDD', true,"
-            "  '2026-11-20 00:00:00+08', 'admin', 'op_test_delete')"
+            "  NULL, NULL, NULL)"
+        )
+        # 墓碑引用的删除操作必须先存在：fk_node_delete_operation 不允许悬空操作号。
+        conn.execute(
+            "INSERT INTO dfc_node_operation(id, node_id, kind, state, created_by,"
+            " revision, created_at, finished_at, expected_control_revision)"
+            " SELECT 'op_test_delete', 'nd_tomb', 'drain', 'succeeded',"
+            " u.id, 1, '2026-11-20 00:00:00+08', '2026-11-20 00:01:00+08', 1"
+            " FROM dfc_user u WHERE u.account = 'admin'"
+        )
+        conn.execute(
+            "UPDATE dfc_node SET deleted_at = '2026-11-20 00:00:00+08',"
+            " deleted_by = 'admin', delete_operation_id = 'op_test_delete'"
+            " WHERE id = 'nd_tomb'"
         )
         conn.execute(
             "INSERT INTO dfc_node(id, name, ip, status, registered_at,"
             " scheduling_disabled, legacy_retired_at, legacy_retired_by,"
-            " legacy_retirement_reason) VALUES"
-            " ('nd_retired', 'node-retired', '10.0.1.9', 'lost', '2026-11-10 09:00:00',"
-            "  true, '2026-11-21 00:00:00+08', 'admin', 'upgraded')"
+            " legacy_retirement_reason)"
+            " SELECT 'nd_retired', 'node-retired', '10.0.1.9', 'lost', '2026-11-10 09:00:00',"
+            " true, '2026-11-21 00:00:00+08', u.id, 'upgraded'"
+            " FROM dfc_user u WHERE u.account = 'admin'"
         )
         conn.commit()
 

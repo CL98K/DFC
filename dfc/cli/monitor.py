@@ -1183,8 +1183,9 @@ class Supervisor:
         }
         # §6.3 五类目标（identity/backup_chain/broker/host_budget/sampler）的真实
         # 探测快照：每轮平台事实评估后刷新，`report()` 与排障直接读。它只是派生
-        # 视图——落库/开段/恢复仍由上面的闸门决定，broker 没有登记规则，只在这里
-        # 以 unknown/evidence 暴露（`delta.sql` §12.5 的已知缺口）。
+        # 视图——落库/开段/恢复仍由上面的闸门决定。broker 已登记三条预算规则
+        # （write.py PLATFORM_RULE_VERSION=3、delta.sql §12.5），但本机无配额事实源，
+        # 因此只在这里以 unknown/evidence 暴露，不伪造配额。
         self._alert_target_probes: dict[str, Any] = {}
 
     # ── 内部工具 ──────────────────────────────────────────────────────────

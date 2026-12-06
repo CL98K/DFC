@@ -1,0 +1,48 @@
+# §3-42 broker 预算规则登记 · 本机 PG 真库验证
+# 2026-12-06 LEAD 亲验（DSN postgresql://postgres:111111@127.0.0.1:5432/dfc）
+
+## 1. 代码侧
+dfc/services/monitor/write.py
+  :29   PLATFORM_RULE_VERSION = 3        # PLATFORM_MONITORING_REVISION 仍为 2
+  :54-59 BROKER_RESOURCE_PRIMARY="primary"; BROKER_TARGET_ID="broker.primary"
+  :182-208
+    broker_budget_exceeded      level=warning  condition=fault             observed=budget_exceeded
+    broker_budget_hard_exceeded level=critical condition=fault             observed=budget_exceeded
+    broker_unobserved           level=warning  condition=observation_unknown observed=unknown
+  :230-235 BROKER_RULE_IDS 由 PLATFORM_RULES 派生（不维护第二份手写清单）
+  :360 broker_target(resource="primary") 只接受 primary，其余 ValueError
+
+dfc/store/schema/delta.sql
+  :296-321 §12.5 注释（rule_version 3、target 固定）
+  :632-648 函数白名单新增 3 个 ELSIF p_rule_id = ...
+  :700-712 broker 分支 v_target := 'broker.primary'（不接受调用方自报 target）
+
+dfc/services/system/alerts.py:284-306
+  PLATFORM_TARGET_PROBE_RULES["broker"] 由 () 改为三条登记规则
+
+tests/unit/test_alert_broker_rules.py 13 例（含解析 delta.sql 的 broker 分支与
+set(SQL 白名单) == set(PLATFORM_RULES)）
+alert 相关集合：197 passed, 1 skipped（成员自跑）
+
+## 2. 本机 PG 真库（只重放 public.dfc_platform_health_alert_write，源行 delta.sql:535-924）
+工具：TEMP/apply_platform_health_fn.py
+  APPLIED dfc_platform_health_alert_write
+
+### 2.1 缺 target 被拒（SQL :725 p_target_id IS DISTINCT FROM v_target）
+InvalidParameterValue: target_id is not the registered id for rule broker_budget_exceeded
+
+### 2.2 正确 target 被接受并落库
+SELECT id,rule_id,target_kind,target_id,condition_state,level,monitoring_revision
+FROM public.dfc_alert WHERE rule_id LIKE 'broker%';
+('alert0123456789ab','broker_budget_exceeded','broker','broker.primary','active','warning',2)
+
+### 2.3 伪造 target 被拒
+target_id = 'broker.free_text'
+InvalidParameterValue: target_id is not the registered id for rule broker_budget_exceeded
+
+### 2.4 清理
+DELETE FROM public.dfc_alert WHERE rule_id LIKE 'broker%';  -- 1 行
+
+## 3. 未闭合
+本机库内无 broker 配额表，broker 事实源不接线；按设计不伪造配额。
+既有库需重跑 delta.sql 才获得 §12.5 新分支（本机已按上述重放验证）。

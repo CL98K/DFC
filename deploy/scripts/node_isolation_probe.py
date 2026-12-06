@@ -107,12 +107,14 @@ def assess(payload: Any) -> Assessment:
     )
 
     node_role = _as_dict(roles.get("node"))
-    node_status = str(node_role.get("status") or "").strip().lower()
+    node_status = str(
+        node_role.get("state") or node_role.get("status") or ""
+    ).strip().lower()
     checks.append(
         Check(
             "node_role_active",
             node_status == "active",
-            f"roles.node.status={node_status or '<缺失>'!r}",
+            f"roles.node.state={node_status or '<缺失>'!r}",
         )
     )
 

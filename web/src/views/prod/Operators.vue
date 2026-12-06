@@ -324,7 +324,7 @@
               <el-table-column label="备注" min-width="120" show-overflow-tooltip>
                 <template #default="{ row }">{{ row.note || '—' }}</template>
               </el-table-column>
-              <el-table-column label="操作" width="132" fixed="right">
+              <el-table-column label="操作" width="132" fixed="right" align="right">
                 <template #default="{ row }">
                   <div class="row-actions">
                     <el-button type="primary"

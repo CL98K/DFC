@@ -558,3 +558,58 @@ def test_binary_kind_has_no_declaration() -> None:
         type_map.adapt_value(memoryview(b"ab"), "binary", where="v")
     assert info.value.kind == "encoding"
     assert "未知的冻结类型" in info.value.message
+
+
+# --------------------------------------------------------------------------- #
+# SQL 读路径：`_sql_adaptor` 的合同边界（C-CONNECTOR-TYPE-BOUNDARY）
+# --------------------------------------------------------------------------- #
+def _sql_schema(**types):
+    from dfc.common.rowschema import RowSchema
+
+    fields = [{"name": name, "type": kind} for name, kind in types.items()]
+    return RowSchema.from_platform_schema({"fields": fields})
+
+
+def test_sql_adaptor_rejects_pg_json_as_dict_with_text_hint():
+    from dfc.runtime.connectors.sql import _sql_adaptor
+
+    adapt = _sql_adaptor(_sql_schema(payload="string"), ())
+    with pytest.raises(ConnError) as caught:
+        adapt({"payload": {"a": 1}})
+    assert caught.value.kind == "encoding"
+    assert "::text" in str(caught.value)
+
+
+def test_sql_adaptor_rejects_uuid_and_interval_values():
+    import datetime as dt
+    import uuid
+
+    from dfc.runtime.connectors.sql import _sql_adaptor
+
+    adapt = _sql_adaptor(_sql_schema(id="string", wait="string"), ())
+    with pytest.raises(ConnError) as caught:
+        adapt({"id": uuid.uuid4(), "wait": ""})
+    assert caught.value.kind == "encoding"
+    assert "uuid" in str(caught.value)
+    with pytest.raises(ConnError) as caught:
+        adapt({"id": "", "wait": dt.timedelta(seconds=5)})
+    assert caught.value.kind == "encoding"
+
+
+def test_sql_adaptor_assume_utc_only_for_timestamp_columns():
+    import datetime as dt
+
+    from dfc.runtime.connectors.sql import MySQLConnector, _sql_adaptor
+
+    adapt = _sql_adaptor(_sql_schema(ts="datetime", wall="datetime"), ("ts",))
+    wall = dt.datetime(2026, 1, 2, 3, 4, 5, 123456)
+    row = adapt({"ts": wall, "wall": wall})
+    assert row["ts"].utcoffset() == dt.timedelta(0)
+    assert row["wall"].utcoffset() is None
+
+    conn = MySQLConnector.__new__(MySQLConnector)
+    description = [
+        ("id", 3, None, None, None, None, None),
+        ("ts", 7, None, None, None, None, None),
+    ]
+    assert conn._instant_fields(description) == frozenset({"ts"})

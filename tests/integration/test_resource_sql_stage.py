@@ -29,6 +29,7 @@ from typing import Any
 
 import pytest
 import support
+from psycopg.types.json import Jsonb
 
 from dfc.common.errors import ApiError
 from dfc.runtime.resources import codec
@@ -62,6 +63,19 @@ SECOND_ROWS = [
 ]
 
 SQL_MAIN = "SELECT code, name FROM src_a ORDER BY code"
+
+#: 资源字典的列定义（刷新定版要按它冻结行 schema，§6.3.3）。
+#: 字段名必须等于**来源列名**：connector 交出来的行是按结果集列名做键的，而
+#: `refresh.row_schema_of_contract` 直接拿 `field_id` 当载荷键（显示名不算身份）。
+DRAFT_SCHEMA = {
+    "fields": [
+        {"field_id": "code", "name": "code", "type": "int64", "nullable": False, "default": None},
+        {"field_id": "name", "name": "name", "type": "string", "nullable": False, "default": None},
+    ],
+    "codec_version": 1,
+}
+#: `src_a.code` 是主键，字典的唯一键就取它。
+DRAFT_UNIQUE_KEY = ["code"]
 
 
 def _conninfo(db_name: str) -> dict[str, Any]:
@@ -165,6 +179,14 @@ async def _seed_resource(
         " workspace_id, category_id)"
         " VALUES (%s, %s, NULL, 'query', 1, %s, NULL, %s, NULL, NULL, NULL, %s, now(), 'ws_test', 'cat_test')",
         (resource_id, name, ds_id, sql, created_by),
+    )
+    # 建资源时接口面会同时落一行字典契约（`dictionary.create_resource` 的 INSERT），
+    # 刷新定版按它派生冻结行 schema；不 seed 就会以「缺 schema」失败。
+    await _execute(
+        dsn,
+        "INSERT INTO dfc_resource_draft (resource_id, schema_json, unique_key_json,"
+        " draft_revision, updated_by, updated_at) VALUES (%s, %s, %s, 1, %s, now())",
+        (resource_id, Jsonb(DRAFT_SCHEMA), Jsonb(DRAFT_UNIQUE_KEY), created_by),
     )
     return resource_id
 

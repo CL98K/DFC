@@ -231,6 +231,8 @@ def test_reporter_imports_only_standard_library() -> None:
         "ctypes",
         "datetime",
         "dfc",
+        # ENOSPC/EDQUOT 按 errno 判定；标准库，不破坏「reporter 只依赖标准库」。
+        "errno",
         "hashlib",
         # 断连（http.client.RemoteDisconnected）不是 URLError，必须单独捕获；
         # http 同样是标准库，不破坏「reporter 只依赖标准库」的约束。

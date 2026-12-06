@@ -1,25 +1,31 @@
-"""节点安装目录策略：部署键的 fail-closed 语义，作用点是**登记**而不是维护操作。
+"""节点安装目录策略：位置由用户自选，登记期只做语法与**已知**保护目录判定。
 
 依据：
 
-- 接口契约 :1217 —— `POST /nodes` 必须带 `install_dir`；os 已知时**登记即校验**
-  路径语法/绝对路径/允许根/已知保护目录冲突；os 未知则保留登记值、延迟校验、不得据此 install。
+- 接口契约 :1331 —— `POST /nodes` 必须带 `install_dir`；os 已知时按对应 OS 校验路径语法、
+  绝对本地路径及**已知保护目录冲突**；安装位置由用户自选，**不限定盘符、目录名、本地挂载点
+  或安装根白名单**；os 未知则延迟校验；拒绝根、UNC/设备命名空间、穿越与受保护目录重叠，
+  无法确认即 fail closed。
+- 接口契约 :1336 —— 拒绝码 `400 node.install_dir_invalid` 明确「不以未列入安装根白名单
+  为由拒绝」，因此 `DFC_NODE_INSTALL_ROOTS_LINUX/_WINDOWS` 已从登记准入移除。
+- 部署与运维 §3.1「安装位置（旧配置说明）」—— 两个允许根键只记录旧实现，不能作为安装前置
+  条件，不因未配置或空白名单拒绝安装。
 - 接口契约 :1694 —— `POST /nodes/{id}/operations` 的请求体**不接受** `install_dir`、
-  `username`、`password` 或其它连接覆盖字段；因此旧的「install 受理期冻结策略摘要
+  `username`、`password` 或其它连接覆盖字段；旧的「install 受理期冻结策略摘要
   `install_policy_sha256` + 策略一变就 409」这套机制（D-139）已作废。
-- 接口契约 :1221 —— 登记期字段非法一律 400 `node.install_dir_invalid` /
-  `node.install_dir_required`，不是 500。
 - 接口契约 :1697 / 部署与运维 :55-63 —— 首次安装保存非秘密安装归属记录，后续 stop/uninstall
   只沿这条记录走；维护操作不再重新拿调用方或当前策略去判定安装目录。
 
-**设计歧义（待 Lead/实现方定）**：契约 :1217 要求「os 已知时**登记期**校验……已知保护目录
-冲突」，但《部署与运维》:103 把 `DFC_NODE_PROTECTED_PATHS` 定义成「JSON 对象，键为**已登记**
-node_id」——登记那一刻 node_id 由服务端生成、配置里不可能已有该条目。本文件的处理：登记期
-只断言与节点无关的部分（允许根缺失/坏配置 ⇒ 400 且不落行），受保护目录清单的 fail-closed
-性质放到**能定位到该节点之后**（install 受理期，见 `test_install_blocked_when_protected_list_broken`）。
+**登记期的保护目录口径**：`DFC_NODE_PROTECTED_PATHS` 按**已登记** node_id 索引（部署与运维
+§3.1），登记那一刻新 node_id 由服务端生成、清单里不可能已有该条目。因此登记期用清单里
+**所有已登记条目**的并集判「相同或互为祖先」（实现见 `dfc/services/node/node.py`
+的 `_install_dir_value` / `_known_protected_entries`），该节点自己的清单与远端路径真实性
+留在 install 受理/执行期由 `install_policy.check_install_dir()` 复核（fail closed，见
+`test_install_blocked_when_protected_list_broken`）。
 
 允许根与受保护目录都是部署侧受控配置（`DFC_NODE_INSTALL_ROOTS_LINUX` /
-`DFC_NODE_INSTALL_ROOTS_WINDOWS` / `DFC_NODE_PROTECTED_PATHS`，部署与运维 :102-103）。
+`DFC_NODE_INSTALL_ROOTS_WINDOWS` / `DFC_NODE_PROTECTED_PATHS`，部署与运维 :102-103），
+其中前两者已不参与判定。
 """
 
 from __future__ import annotations
@@ -127,10 +133,14 @@ def _set_roots(
     windows: Any = None,
     protected: Any = "{}",
 ) -> None:
-    """配置允许根/受保护清单。
+    """配置部署键。
 
-    `linux` / `windows` 为 `None` 表示**不配**这一项（= 该目标 OS 默认空，拒绝）；
-    传字符串则原样写进环境（用来造「坏配置」）；传 list 则序列化成 JSON 数组。
+    `linux` / `windows` 写的是**旧实现**的允许根键（`DFC_NODE_INSTALL_ROOTS_*`）；控制面
+    已按契约 :1336 / 部署与运维 §3.1 不再读取它们，这里仍写是为了证明「不配、配坏、配在
+    别处都不影响登记」。`None` 表示不配这一项；字符串原样写进环境（用来造坏配置）；
+    list 序列化成 JSON 数组。
+
+    `protected` 是 `DFC_NODE_PROTECTED_PATHS`（JSON 对象，键=已登记 node_id）。
     """
     for name, value in ((ROOTS_LINUX_ENV, linux), (ROOTS_WINDOWS_ENV, windows)):
         if value is None:
@@ -184,34 +194,45 @@ def _assert_rejected(resp, *, name: str) -> None:
 
 
 # --------------------------------------------------------------------------- #
-# 1) 允许根默认空 ⇒ 登记被拒；显式配好才放行
+# 1) 安装位置由用户自选：不配任何允许根也放行（白名单已撤销）
 # --------------------------------------------------------------------------- #
-def test_registration_requires_configured_allowlist(api_db, monkeypatch):
-    """接口契约 :1217 + 架构 :1458：允许根默认空，登记期即 fail closed。"""
+def test_registration_accepts_self_chosen_path(api_db, monkeypatch):
+    """接口契约 :1331/:1336 + 部署与运维 §3.1：不以安装根白名单拒绝合法自选位置。
+
+    旧用例断言「不配允许根 ⇒ 400」；`DFC_NODE_INSTALL_ROOTS_LINUX/_WINDOWS` 已按契约
+    :1336「不以未列入安装根白名单为由拒绝」从登记准入移除，故按新口径改为 201。
+    """
 
     async def scenario(api: support.Api, dsn: str) -> None:
         token = await api.ready_token()
 
-        _set_roots(monkeypatch)  # 两个 OS 都不配允许根
-        rejected = await _register(api, token, "node-pol-noroot", "10.12.0.1")
-        _assert_rejected(rejected, name="no-roots")
+        _set_roots(monkeypatch)  # 两个 OS 都不配允许根，受保护清单为空
+        chosen = ["/opt/dfcx/nats", "/home/black/dfc/nats", "/srv/dfc/nats"]
+        for index, raw in enumerate(chosen):
+            resp = await _register(
+                api, token, f"node-pol-free-{index}", f"10.12.0.{index + 1}", install_dir=raw
+            )
+            assert resp.status == 201, (raw, resp.raw)
+            # 登记响应不返回任何凭据形态（契约 :1335）
+            body = json.dumps(resp.data, ensure_ascii=False, default=str)
+            assert REGISTER_PASSWORD not in body and REGISTER_USER not in body, body
 
-        rows = await _fetch_all(dsn, "SELECT id FROM dfc_node WHERE name = 'node-pol-noroot'")
-        assert rows == [], rows
-
-        # 配好允许根后，同一个 install_dir 就放行
-        _set_roots(monkeypatch, linux=["/opt/dfc"])
-        accepted = await _register(api, token, "node-pol-noroot", "10.12.0.1")
-        assert accepted.status == 201, accepted.raw
+        rows = await _fetch_all(
+            dsn, "SELECT install_dir FROM dfc_node WHERE name LIKE %s", ("node-pol-free-%",)
+        )
+        assert {row["install_dir"] for row in rows} == set(chosen), rows
 
     _run(api_db, monkeypatch, scenario)
 
 
 # --------------------------------------------------------------------------- #
-# 2) 允许根配置本身坏了 ⇒ 拒绝（不是 500）
+# 2) 允许根配置缺失或坏掉都不阻断登记（旧「坏配置 fail closed」口径作废）
 # --------------------------------------------------------------------------- #
-def test_unparseable_allowlist_fails_closed(api_db, monkeypatch):
-    """接口契约 :1217 / :1221：策略不可解析时登记必须 400，不能 500，也不能放行。"""
+def test_broken_allowlist_config_does_not_block_registration(api_db, monkeypatch):
+    """契约 :1336 / 部署与运维 §3.1：不因未配置或空白名单拒绝安装，也不因配置不可解析而 500。
+
+    旧用例断言坏配置必须 400 且不落行；白名单撤销后这些部署键既不读也不校验，登记照常 201。
+    """
 
     bad_configs: list[tuple[str, Any]] = [
         ("not-json", "not-json"),
@@ -219,40 +240,44 @@ def test_unparseable_allowlist_fails_closed(api_db, monkeypatch):
         ("object-not-array", '{"linux": "/opt/dfc"}'),
         ("non-string-item", '["/opt/dfc", 5]'),
         ("nested-array", '[["/opt/dfc"]]'),
+        ("list-of-str", ["/opt/dfc"]),
     ]
 
     async def scenario(api: support.Api, dsn: str) -> None:
         token = await api.ready_token()
+        _set_roots(monkeypatch)
         for index, (label, raw) in enumerate(bad_configs):
-            _set_roots(monkeypatch, linux=raw)
+            _set_roots(monkeypatch, linux=raw, windows=raw)
             resp = await _register(api, token, f"node-pol-badroot-{index}", f"10.12.1.{index + 1}")
-            _assert_rejected(resp, name=label)
+            assert resp.status == 201, (label, resp.raw)
 
         rows = await _fetch_all(
             dsn, "SELECT id FROM dfc_node WHERE name LIKE %s", ("node-pol-badroot-%",)
         )
-        assert rows == [], rows
+        assert len(rows) == len(bad_configs), rows
+
+        # 旧键配的是别处的根（/opt/dfc），自选位置照样放行
+        _set_roots(monkeypatch, linux=["/opt/dfc"], windows=["C:\\DFC"])
+        accepted = await _register(
+            api, token, "node-pol-badroot-other", "10.12.1.99", install_dir="/srv/dfc/elsewhere"
+        )
+        assert accepted.status == 201, accepted.raw
 
     _run(api_db, monkeypatch, scenario)
 
 
 # --------------------------------------------------------------------------- #
-# 3) 允许根按目标 OS 分开
+# 3) 登记期按目标 OS 校验路径语法（与允许根无关）
 # --------------------------------------------------------------------------- #
-def test_allowlist_is_per_target_os(api_db, monkeypatch):
-    """接口契约 :1217 / :1219：允许根按目标 os 取；别的 OS 的根不给我用。"""
+def test_install_dir_syntax_is_checked_per_target_os(api_db, monkeypatch):
+    """契约 :1331：os 已知时按对应 OS 校验语法与绝对性；os 未知则延迟校验。"""
 
     async def scenario(api: support.Api, dsn: str) -> None:
         token = await api.ready_token()
+        _set_roots(monkeypatch)  # 无允许根、无保护目录条目
 
-        _set_roots(monkeypatch, linux=None, windows=["C:\\\\DFC"])
-        # linux 目标：没有 linux 允许根 ⇒ 拒
-        _assert_rejected(
-            await _register(api, token, "node-pol-os-linux", "10.12.2.1", os_name="linux", arch="amd64"),
-            name="linux-without-linux-roots",
-        )
-        # windows 目标：windows 根命中 ⇒ 放行
-        accepted = await _register(
+        # windows 目标：盘符绝对路径放行（旧用例要靠 windows 允许根才放行）
+        windows_ok = await _register(
             api,
             token,
             "node-pol-os-windows",
@@ -261,13 +286,116 @@ def test_allowlist_is_per_target_os(api_db, monkeypatch):
             arch="amd64",
             install_dir=GOOD_DIR_WINDOWS,
         )
-        assert accepted.status == 201, accepted.raw
+        assert windows_ok.status == 201, windows_ok.raw
 
-        # os 未知：保留登记值延迟校验，不据此 install；登记本身不做路径判定
-        _set_roots(monkeypatch, linux=None, windows=None)
-        deferred = await _register(api, token, "node-pol-os-unknown", "10.12.2.3", os_name=None, arch=None)
+        # windows 目标：设备命名空间 / UNC 网络共享 / 盘根 一律拒（契约 :1331）
+        for index, raw in enumerate(("\\\\?\\C:\\DFC\\nats", "\\\\server\\share\\dfc", "C:\\")):
+            _assert_rejected(
+                await _register(
+                    api,
+                    token,
+                    f"node-pol-os-win-bad-{index}",
+                    f"10.12.2.{10 + index}",
+                    os_name="windows",
+                    arch="amd64",
+                    install_dir=raw,
+                ),
+                name=f"windows-{raw}",
+            )
+
+        # linux 目标：自选位置放行；相对 / 穿越 / UNC / 根 拒
+        linux_ok = await _register(
+            api, token, "node-pol-os-linux", "10.12.2.1", install_dir="/srv/dfc/only-here"
+        )
+        assert linux_ok.status == 201, linux_ok.raw
+        for index, raw in enumerate(("srv/dfc", "/srv/dfc/../etc", "//server/share/dfc", "/")):
+            _assert_rejected(
+                await _register(
+                    api,
+                    token,
+                    f"node-pol-os-linux-bad-{index}",
+                    f"10.12.3.{index + 1}",
+                    install_dir=raw,
+                ),
+                name=f"linux-{raw}",
+            )
+
+        # os 未知：保留登记值延迟校验，登记本身不据此 install
+        deferred = await _register(
+            api,
+            token,
+            "node-pol-os-unknown",
+            "10.12.2.3",
+            os_name=None,
+            arch=None,
+            install_dir="/srv/dfc/nats",
+        )
         assert deferred.status == 201, deferred.raw
         assert deferred.data["os"] is None and deferred.data["arch"] is None
+
+        # 登记值保留用户写的绝对路径（落库以规范化形式保存，见上方 free/ok 用例的 SELECT）
+        rows = await _fetch_all(
+            dsn, "SELECT install_dir FROM dfc_node WHERE name = 'node-pol-os-unknown'"
+        )
+        assert [row["install_dir"] for row in rows] == ["/srv/dfc/nats"], rows
+
+    _run(api_db, monkeypatch, scenario)
+
+
+# --------------------------------------------------------------------------- #
+# 3b) 登记期拒「与已登记保护目录相同或互为祖先」
+# --------------------------------------------------------------------------- #
+def test_registration_rejects_known_protected_dir_conflicts(api_db, monkeypatch):
+    """契约 :1331/:1336 + 部署与运维 §3.1：已知保护目录冲突在登记期即 400，且不落行。
+
+    清单按已登记 node_id 索引，登记期用清单内**所有条目**的并集判定；按段比较，不用前缀
+    字符串（`/opt/dfcx` 不是 `/opt/dfc` 的后代）。
+    """
+
+    async def scenario(api: support.Api, dsn: str) -> None:
+        token = await api.ready_token()
+        _set_roots(monkeypatch, protected={"registered-node": [PROTECTED_DIR]})
+
+        conflicts = [
+            PROTECTED_DIR,  # 相同
+            f"{PROTECTED_DIR}/nats",  # 后代
+            "/opt/dfc",  # 祖先
+            f"{PROTECTED_DIR}/a/b",  # 多层后代
+        ]
+        for index, raw in enumerate(conflicts):
+            _assert_rejected(
+                await _register(
+                    api,
+                    token,
+                    f"node-pol-protect-{index}",
+                    f"10.12.4.{index + 1}",
+                    install_dir=raw,
+                ),
+                name=raw,
+            )
+
+        # 兄弟目录放行
+        sibling = await _register(
+            api, token, "node-pol-protect-sibling", "10.12.4.20", install_dir=GOOD_DIR
+        )
+        assert sibling.status == 201, sibling.raw
+
+        # 前缀相近但不是同一棵子树：/opt/dfcx/nats 不在 /opt/dfc 之下，放行
+        _set_roots(monkeypatch, protected={"registered-node": ["/opt/dfc"]})
+        near = await _register(
+            api, token, "node-pol-protect-near", "10.12.4.21", install_dir="/opt/dfcx/nats"
+        )
+        assert near.status == 201, near.raw
+
+        rows = await _fetch_all(
+            dsn,
+            "SELECT name FROM dfc_node WHERE name LIKE %s ORDER BY name",
+            ("node-pol-protect-%",),
+        )
+        assert [row["name"] for row in rows] == [
+            "node-pol-protect-near",
+            "node-pol-protect-sibling",
+        ], rows
 
     _run(api_db, monkeypatch, scenario)
 
@@ -276,10 +404,11 @@ def test_allowlist_is_per_target_os(api_db, monkeypatch):
 # 4) 受保护目录清单坏了 ⇒ 拒绝安装（不是 500）
 # --------------------------------------------------------------------------- #
 def test_install_blocked_when_protected_list_broken(api_db, monkeypatch):
-    """部署与运维 :103 + 接口契约 :1217：受保护清单不可确认时 install 必须 fail closed。
+    """部署与运维 §3.1 + 接口契约 :1331：受保护清单不可确认时 install 必须 fail closed。
 
-    清单按 node_id 索引（部署与运维 :103），因此只能在节点存在之后判定；登记期不据它拒绝
-    （见模块 docstring 的设计歧义）。
+    清单按 node_id 索引（部署与运维 §3.1），登记期只能拿跨节点并集做「已知保护目录」判定
+    （见 `test_registration_rejects_known_protected_dir_conflicts`）；该节点自己的清单是否
+    可解析、是否覆盖数据目录，只能在节点存在之后判定，故放在 install 受理期复核。
     """
 
     async def scenario(api: support.Api, dsn: str) -> None:

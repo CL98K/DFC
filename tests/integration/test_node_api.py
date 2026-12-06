@@ -137,19 +137,18 @@ def _mount_routes(monkeypatch) -> None:
 
 
 def _install_policy(monkeypatch) -> None:
-    """装上安装目录策略（《部署与运维》§3.1 的三个部署键）。
+    """安装目录策略已按契约 :1331/:1336 收敛为「用户自选位置」。
 
-    设计把安装目录校验前移到登记期（契约 :1217：「os 已知时登记即校验路径语法/绝对
-    路径/允许根/已知保护目录冲突」），所以这里只需要给出一组允许根，登记用例由此
-    走真实校验路径。D-139 之后允许根不硬编码在代码里：未配置就等于「没有任何允许
-    的根」，登记一律被拒。
+    安装允许根白名单（`DFC_NODE_INSTALL_ROOTS_*`）随《接口契约》撤销而移除（见
+    `dfc/config.py` 与 `dfc/services/node/node.py:732 _install_dir_value`）：登记期只做
+    语法校验（绝对路径、无 `.`/`..`、非根、非 UNC/设备命名空间）与「部署清单里已登记的
+    保护目录」冲突校验，**不再要求落在某个根内**。因此这里不再需要给允许根。
 
     受保护目录清单（`DFC_NODE_PROTECTED_PATHS`，JSON 对象、键为已登记 node_id，
     《部署与运维》:103）不在这里配：它是按节点登记的，登记时 node id 由服务端生成，
     所以需要 `install` 受理成功的用例用 `_protect(node_id)` 在拿到 id 之后补登。
     """
-    monkeypatch.setenv("DFC_NODE_INSTALL_ROOTS_LINUX", json.dumps(["/opt/dfc"]))
-    monkeypatch.setenv("DFC_NODE_INSTALL_ROOTS_WINDOWS", json.dumps(["C:\\DFC"]))
+    return None
 
 
 #: 当前用例的 monkeypatch（`_protect` 用它写环境变量，测试结束自动还原）
@@ -630,10 +629,12 @@ async def _scenario_register(api: support.Api, dsn: str) -> None:
         )
         assert resp.status == 400 and resp.err == "node.ssh_port_invalid", (bad_port, resp.raw)
 
-    # 契约 :1217 + 部署与运维 :55-63：os 已知时登记即校验安装目录（绝对路径、允许根内、
-    # 不覆盖/不落在受保护目录里）；校验失败 400 node.install_dir_invalid
+    # 契约 :1217 + 部署与运维 :55-63：os 已知时登记即校验安装目录语法（绝对路径、
+    # 非根、无 `.`/`..`、非 UNC/设备命名空间）；校验失败 400 node.install_dir_invalid。
+    # 契约 :1331/:1336 撤销「安装允许根白名单」后，`/opt`、`/tmp/...` 这类自选位置
+    # 都是合法登记值，只按**语法**判非法。
     for index, bad_dir in enumerate(
-        ("nats", "/", "/opt", "/opt/dfcx/nats", "/tmp/dfc/nats", "/opt/dfc/../etc/dfc")
+        ("nats", "./dfc/nats", "/", "/opt/dfc/../etc/dfc", "//server/share/dfc", "\\\\?\\C:\\DFC")
     ):
         resp = await api.post(
             "/nodes",

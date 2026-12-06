@@ -1,0 +1,40 @@
+# 台账 67：monitor 独立租约续期
+日期：2026-12-06
+
+## 1. 结论
+**实现已补齐（worker/调度/resource 三处），monitor 侧未改**。
+- 新增独立续期任务 LeaseKeeper，周期 = TTL/3（90s→30s），与业务回合解耦；
+- 续期按原 owner/epoch 校验，失租/续期失败即 emit lease_lost 并 require_held 抛 LeaseLostError 停止受理新工作；
+- monitor 角色的续租路径未在本次写域内改动（dfc/cli/monitor.py 未接线），台账保持'部分闭合'。
+
+## 2. 代码定位
+- dfc/cli/common.py: LEASE_RENEW_DIVISOR=3.0 / lease_renew_interval() / class LeaseLostError(LeaseHeldError) / class LeaseKeeper(renew_once/_loop/start/stop/require_held/lost/renewals/failures/last_success_at)
+- 接线：dfc/cli/scheduler.py、dfc/cli/resource.py、dfc/cli/node_agent.py（各建 keeper，循环顶部 require_held()，删掉循环内联续租，finally 先 stop()，lost 时释放租约前抛 LeaseLostError）
+- 合同依据：docs/design/部署与运维.md:255（周期≤TTL/3、校验 owner/epoch、失租停受理、禁止 monitor 代续/删 lease/缩 TTL）
+
+## 3. 单测
+命令：DFC_PGPW=111111 PYTHONPATH=. python -m pytest tests/unit/test_cli_launch_lease.py tests/unit/test_cli_lease_keeper.py -q
+............                                                             [100%]
+============================== warnings summary ===============================
+..\..\..\AppData\Local\Programs\Python\Python313\Lib\site-packages\_pytest\cacheprovider.py:469
+  C:\Users\black\AppData\Local\Programs\Python\Python313\Lib\site-packages\_pytest\cacheprovider.py:469: PytestCacheWarning: could not create cache path C:\Users\black\Desktop\WorkerSpace\DFC\.pytest_cache\v\cache\nodeids: [WinError 5] 拒绝访问。: 'C:\\Users\\black\\Desktop\\WorkerSpace\\DFC\\.pytest_cache\\v\\cache'
+    config.cache.set("cache/nodeids", sorted(self.cached_nodeids))
+
+-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html
+
+结果：12 个测试点全绿（输出 12 个 "."，exit=0；项目 pytest 配置不打印汇总行）
+
+## 4. 真库取证（LeaseKeeper 直连 postgresql://...@127.0.0.1:5432/dfc）
+脚本：TEMP/leasekeeper-demo.py（输出同目录 leasekeeper-demo.out / 本目录 task67-leasekeeper-demo.out）
+TTL=90s、业务回合阻塞 70s：lease_until 每 30s 前移（t+0s 20:13:03.602 / t+35s 20:13:33.616 renewals=1 / t+70s 20:14:03.632 renewals=2 lost=False）
+未过期时他人 acquire 被拒：租约 scheduler/leasekeeper-demo 被其它实例持有，本实例转为待命
+停续→探期→demo:2 接管 epoch=2→旧实例 renew_once False lost=True reason=taken_over，require_held 抛 LeaseLostError（isinstance LeaseHeldError=True EXIT_LEASE=4）
+结构化事件：{"event": "lease_lost", "role": "scheduler", "scope": "leasekeeper-demo-takeover", "owner_instance_id": "demo:1", "epoch": 1, "reason": "taken_over", "renewals": 1, "failures": 0}
+
+## 5. 缺陷现场（改造前实现）
+dfc_role_lease 曾出现 resource|schedule epoch=78 lease_until 2026-12-06 04:09:14 held=f（续租随业务 300s 周期漂出 90s TTL）；改造后续租由 30s 独立任务承担。
+
+## 6. 未闭环项
+- monitor 进程自身续租未接线（dfc/cli/monitor.py 不在本次已改范围），若按部署合同以 monitor 作为角色监管者仍需补；
+- PG 延迟/断连场景：单测用注入异常覆盖了 renew_once 失败路径，但未在真库上做 pg_terminate/网络断开实测；
+- 进程级验证缺：dev 的 scheduler/resource 由另一登录令牌启动（我既看不到也停不掉 PID 79896/83092），无法用新代码重启这些角色做端到端取证，故按代码+单测+真库库表取证。

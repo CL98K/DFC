@@ -439,6 +439,163 @@ async def release_role_lease(
     )
 
 
+#: 续期周期 = TTL / 3（`部署与运维.md:255`：周期不大于当前 TTL 的三分之一）
+LEASE_RENEW_DIVISOR = 3.0
+
+
+def lease_renew_interval(
+    ttl_seconds: float = DEFAULT_LEASE_SECONDS, *, override: float | None = None
+) -> float:
+    """独立续期任务的有界周期（秒）：默认 `TTL / 3`，允许更短但不允许更长。"""
+    limit = float(ttl_seconds) / LEASE_RENEW_DIVISOR
+    if override is None:
+        return max(0.05, limit)
+    return max(0.05, min(float(override), limit))
+
+
+class LeaseLostError(LeaseHeldError):
+    """续期失败或已被接管：调用方必须**停止受理新工作**（§6.3、部署与运维 §7.2）。
+
+    继承 `LeaseHeldError` 是为了复用既有的退出码 4 映射（`launch(extra_handlers=...)`），
+    不需要各进程再登记一个新处理器；语义上「不再持有主权」与「抢不到」对 systemd
+    是同一类故障面。
+    """
+
+    def __init__(self, role: str, scope: str, *, reason: str = "renew_failed") -> None:
+        super().__init__(role, scope)
+        self.reason = reason
+        self.args = (
+            f"租约 {role}/{scope} 已不可续（{reason}），本实例停止受理新工作",
+        )
+
+
+class LeaseKeeper:
+    """角色租约的**独立有界续期任务**（台账 67、`部署与运维.md:255`）。
+
+    为什么必须是独立任务：续租若挂在业务循环尾部，就会随业务周期一起漂出 TTL。
+    实测口径：resource 的 `--interval` 默认 300 秒、node 扫描 30 秒、scheduler 的每小时
+    保留期清理都会把「回合尾续租」拖到 90 秒 TTL 之外——这正是台账 67 记录的
+    「worker/monitor 存活不能替代 monitor 独立续租、60 秒只是缓解」的同一类问题。
+    这里按固定周期（默认 TTL/3）在独立 asyncio 任务里续租，业务阻塞多久都不影响。
+
+    失败语义（fail closed）：续租返回 False（已被接管）或抛异常（PG 延迟/断连，结果
+    unknown）都立即置 `lost`、停止续租、记一条 `lease_lost` 事件；调用方在每个新业务
+    单元前调 `require_held()`, `lost` 后不再受理新工作。**不删行、不代他人续租、不假装
+    释放**：旧在途工作仍按 fencing 与事务保护，UNKNOWN 由既有对账处理。
+    """
+
+    def __init__(
+        self,
+        db: Database,
+        *,
+        role: str,
+        scope: str,
+        owner_instance_id: str,
+        epoch: int,
+        ttl_seconds: float = DEFAULT_LEASE_SECONDS,
+        interval: float | None = None,
+    ) -> None:
+        self.db = db
+        self.role = role
+        self.scope = scope
+        self.owner_instance_id = owner_instance_id
+        self.epoch = int(epoch)
+        self.ttl_seconds = float(ttl_seconds)
+        self.interval = lease_renew_interval(self.ttl_seconds, override=interval)
+        self.renewals = 0
+        self.failures = 0
+        self.last_success_at: datetime | None = None
+        self._lost_reason: str | None = None
+        self._task: asyncio.Task[None] | None = None
+
+    # ---- 状态 ----------------------------------------------------------
+    @property
+    def lost(self) -> bool:
+        """True 表示已不可续（被接管或续期失败），不得再受理新工作。"""
+        return self._lost_reason is not None
+
+    @property
+    def lost_reason(self) -> str | None:
+        return self._lost_reason
+
+    def _mark_lost(self, reason: str) -> None:
+        if self._lost_reason is None:
+            self._lost_reason = reason
+            emit(
+                "lease_lost",
+                role=self.role,
+                scope=self.scope,
+                owner_instance_id=self.owner_instance_id,
+                epoch=self.epoch,
+                reason=reason,
+                renewals=self.renewals,
+                failures=self.failures,
+            )
+
+    def require_held(self) -> None:
+        """新的业务单元开工前的自检；已失租则抛 `LeaseLostError`（映射退出码 4）。"""
+        if self.lost:
+            raise LeaseLostError(self.role, self.scope, reason=self._lost_reason or "renew_failed")
+
+    # ---- 续期 ----------------------------------------------------------
+    async def renew_once(self) -> bool:
+        """续一次；返回是否仍持有。失败/异常都把 keeper 置为已失租（不重试）。"""
+        try:
+            ok = await renew_role_lease(
+                self.db,
+                role=self.role,
+                scope=self.scope,
+                owner_instance_id=self.owner_instance_id,
+                epoch=self.epoch,
+                ttl_seconds=self.ttl_seconds,
+            )
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:  # noqa: BLE001 - 结果 unknown 一律按失租处理
+            self.failures += 1
+            self._mark_lost(f"renew_error:{type(exc).__name__}")
+            return False
+        if not ok:
+            self._mark_lost("taken_over")
+            return False
+        self.renewals += 1
+        self.last_success_at = timeutil.utcnow()
+        return True
+
+    async def _loop(self) -> None:
+        # 周期固定为 TTL/3：与业务节奏无关，这是「独立有界」的实质。
+        while not self.lost:
+            await asyncio.sleep(self.interval)
+            if self.lost:
+                return
+            if not await self.renew_once():
+                return
+
+    async def start(self) -> None:
+        """启动续期任务（幂等；`lost` 或已启动时不动）。"""
+        if self.lost or (self._task is not None and not self._task.done()):
+            return
+        self._task = asyncio.create_task(self._loop(), name=f"lease-{self.role}")
+
+    async def stop(self) -> None:
+        """停续期任务（只停任务，不释放租约：释放由调用方按原 owner/epoch 做）。"""
+        task, self._task = self._task, None
+        if task is None:
+            return
+        task.cancel()
+        try:
+            await task
+        except asyncio.CancelledError:
+            pass
+
+    async def __aenter__(self) -> "LeaseKeeper":
+        await self.start()
+        return self
+
+    async def __aexit__(self, *exc: Any) -> None:
+        await self.stop()
+
+
 def _mask_dsn(dsn: str) -> str:
     """日志里不出现口令（§3.4.1：凭据不进日志）。"""
     if "@" not in dsn:

@@ -183,7 +183,7 @@ async def _scenario_type_closed_set(api: support.Api, dsn: str) -> None:
             "fields": [
                 {"name": "amount", "type": "DECIMAL(18,2)"},
                 {"name": "currency", "type": "string(3)"},
-                {"name": "tags", "type": "list<string>"},
+                {"name": "tags", "type": "list<string(64)>"},
                 {"name": "meta", "type": "object<a:int, b:float>"},
             ]
         },
@@ -194,7 +194,7 @@ async def _scenario_type_closed_set(api: support.Api, dsn: str) -> None:
     assert types == {
         "amount": "decimal(18,2)",
         "currency": "string(3)",
-        "tags": "list<string>",
+        "tags": "list<string(64)>",
         "meta": "object<a:int,b:float>",
     }, types
     # 省略 control 不回填：声明里不该冒出 `control: input`
@@ -247,7 +247,7 @@ async def _scenario_type_closed_set(api: support.Api, dsn: str) -> None:
 
     # 出参不接受控件与选项
     for extra in ({"control": "select", "options": [{"label": "甲", "value": "a"}]}, {"control": "input"}):
-        field = {"name": "total", "type": "string"}
+        field = {"name": "total", "type": "string(16)"}
         field.update(extra)
         body = _op_body(
             "spec_out_control",
@@ -352,22 +352,22 @@ async def _scenario_controls(api: support.Api, dsn: str) -> None:
     cases: list[tuple[str, dict[str, Any], tuple[str, ...]]] = [
         (
             "没选项",
-            {"name": "c", "type": "string", "control": "select"},
+            {"name": "c", "type": "string(16)", "control": "select"},
             ("c", "选项必须是数组"),
         ),
         (
             "空选项",
-            {"name": "c", "type": "string", "control": "select", "options": []},
+            {"name": "c", "type": "string(16)", "control": "select", "options": []},
             ("c", "至少要有 1 个选项"),
         ),
         (
             "控件值不认识",
-            {"name": "c", "type": "string", "control": "dropdown"},
+            {"name": "c", "type": "string(16)", "control": "dropdown"},
             ("c", "input / select / iselect"),
         ),
         (
             "input 带选项",
-            {"name": "c", "type": "string", "options": [{"label": "甲", "value": "a"}]},
+            {"name": "c", "type": "string(16)", "options": [{"label": "甲", "value": "a"}]},
             ("c", "不接受选项"),
         ),
         (
@@ -377,17 +377,17 @@ async def _scenario_controls(api: support.Api, dsn: str) -> None:
         ),
         (
             "label 太长",
-            {"name": "c", "type": "string", "control": "select", "options": [{"label": "长" * 129, "value": "a"}]},
+            {"name": "c", "type": "string(16)", "control": "select", "options": [{"label": "长" * 129, "value": "a"}]},
             ("c", "选项名太长"),
         ),
         (
             "缺 label",
-            {"name": "c", "type": "string", "control": "select", "options": [{"value": "a"}]},
+            {"name": "c", "type": "string(16)", "control": "select", "options": [{"value": "a"}]},
             ("c", "缺少 label"),
         ),
         (
             "缺 value",
-            {"name": "c", "type": "string", "control": "select", "options": [{"label": "甲"}]},
+            {"name": "c", "type": "string(16)", "control": "select", "options": [{"label": "甲"}]},
             ("c", "缺少 value"),
         ),
         (
@@ -419,7 +419,7 @@ async def _scenario_controls(api: support.Api, dsn: str) -> None:
             "单项超过 8KiB",
             {
                 "name": "c",
-                "type": "string",
+                "type": "string(20000)",
                 "control": "select",
                 "options": [{"label": "大", "value": "x" * (9 * 1024)}],
             },
@@ -447,16 +447,16 @@ SELECT_INPUT = {
             "control": "select",
             "options": [{"label": "人民币", "value": "CNY"}, {"label": "美元", "value": "USD"}],
         },
-        {"name": "note", "type": "string"},
+        {"name": "note", "type": "string(16)"},
     ]
 }
 # 连边语义只要求 input 控件的入参能在上游输出里找到（select/iselect 只吃固定值，
 # 见 model.py 连边段），所以上游不出现 currency 也能保存。
 #: 画布节点的字段声明（契约 :915 起 business_name 必填）
 FLOW_FIELDS = [
-    {"name": "order_id", "business_name": "订单号", "type": "string"},
+    {"name": "order_id", "business_name": "订单号", "type": "string(16)"},
     {"name": "amount", "business_name": "金额", "type": "float"},
-    {"name": "note", "business_name": "备注", "type": "string"},
+    {"name": "note", "business_name": "备注", "type": "string(16)"},
 ]
 
 

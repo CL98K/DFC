@@ -25,7 +25,7 @@
       <div class="page-heading">
         <div class="page-title">业务空间</div>
         <p class="page-desc">
-          业务空间是资产的归属与授权边界：空间里先建业务分类，资产再落到某个分类。成员在空间内按模块被授予具体动作。
+          资产归属与授权边界：先建业务分类，资产再落到分类，成员在空间内按模块授权。
         </p>
       </div>
       <div class="page-actions">
@@ -141,11 +141,6 @@
         row-key="id"
         size="small"
         @row-click="openDetail"
-        :empty-text="
-          direction
-            ? `「${directionLabel(direction)}」方向下还没有你可见的业务空间。切换方向或选「全部方向」，也可以让超级管理员创建。`
-            : '还没有你可见的业务空间。让超级管理员先创建一个，再回来管理分类与成员。'
-        "
       >
         <!-- 名称与方向同组；空间列固定宽度，剩余宽度交给「最近修改」一列吸收，
              这样名称后面不会拉开一大段空白，类型也紧跟着空间 -->
@@ -170,8 +165,9 @@
             </span>
           </template>
         </el-table-column>
-        <!-- 成员/分类/版本同一套数值口径：右对齐、tabular-nums、统一右间距、不换行；
-             宽度按「4 位数字 + 千分位」给足，避免被名称列挤到换行 -->
+        <!-- 成员/分类/版本同一套数值口径：tabular-nums、统一右间距、不换行；
+             宽度按「4 位数字 + 千分位」给足，避免被名称列挤到换行。
+             对齐沿用全局口径（.dfc-list-table 单元格一律左对齐），不再单独写 align。 -->
         <el-table-column label="成员" width="92" class-name="num-col">
           <template #default="{ row }">
             <span class="mono nowrap" :title="`${row.member_count == null ? '—' : fmtInt(row.member_count)} 个成员`">
@@ -201,18 +197,34 @@
         </el-table-column>
         <!-- 操作列固定右侧，只留三个入口，全部 @click.stop，不打断整行点击展开：
              编辑 / 删除（删墓碑，不可撤销）/ 归档或解除归档（状态变更，可再启用） -->
-        <el-table-column label="操作" width="132" fixed="right" class-name="op-col" align="right">
+        <el-table-column label="操作" width="160" fixed="right" class-name="op-col" align="right">
           <template #default="{ row }">
-            <div v-if="canManage" class="row-actions op-texts">
-              <el-button link type="primary" size="small" class="op-link" @click.stop="openEdit(row)">编辑</el-button>
-              <el-button link type="danger" size="small" class="op-link" @click.stop="purge(row)">删除</el-button>
-              <el-button link type="primary" size="small" class="op-link" @click.stop="toggleArchive(row)">
+            <div v-if="canManage" class="row-actions">
+              <el-button link type="primary" size="small" @click.stop="openEdit(row)">编辑</el-button>
+              <el-button link type="danger" size="small" @click.stop="purge(row)">删除</el-button>
+              <el-button link type="primary" size="small" @click.stop="toggleArchive(row)">
                 {{ row.status === 'active' ? '归档' : '解除归档' }}
               </el-button>
             </div>
             <span v-else class="dim tiny">—</span>
           </template>
         </el-table-column>
+        <template #empty>
+          <div class="empty-box table-empty">
+            <div class="empty-icon">▦</div>
+            <div class="empty-title">
+              {{ direction ? `「${directionLabel(direction)}」方向下还没有你可见的业务空间` : '还没有你可见的业务空间' }}
+            </div>
+            <div class="empty-desc">
+              {{ direction
+                ? '切换方向或选「全部方向」，也可以让超级管理员创建。'
+                : '让超级管理员先创建一个，再回来管理分类与成员。' }}
+            </div>
+            <div v-if="canManage" class="empty-actions">
+              <el-button size="small" type="primary" @click="openCreate">新建空间</el-button>
+            </div>
+          </div>
+        </template>
       </el-table>
 
       <footer class="table-foot">
@@ -567,10 +579,12 @@
                 <el-tag size="small" :type="refTagType(row.state)" effect="plain">{{ refStateText(row.state) }}</el-tag>
               </template>
             </el-table-column>
-            <el-table-column label="操作" width="100" fixed="right">
+            <el-table-column label="操作" width="100" fixed="right" align="right">
               <template #default="{ row }">
-                <el-button v-if="row.state === 'active'" link type="danger" size="small" @click="revokeRef(row)">撤销</el-button>
-                <span v-else class="muted small">不可撤销</span>
+                <div class="row-actions">
+                  <el-button v-if="row.state === 'active'" link type="danger" size="small" @click="revokeRef(row)">撤销</el-button>
+                  <span v-else class="muted small">不可撤销</span>
+                </div>
               </template>
             </el-table-column>
           </el-table>
@@ -1853,19 +1867,7 @@ onMounted(reloadAll)
 }
 
 /* 操作列：三个中文文字按钮（编辑 / 删除 / 归档），靠右对齐、不换行 */
-.op-texts {
-  display: inline-flex;
-  align-items: center;
-  justify-content: flex-end;
-  gap: 8px;
-  white-space: nowrap;
-}
-
-.op-texts .op-link {
-  padding: 0;
-  height: 24px;
-  font-size: 12.5px;
-}
+/* 布局与配色统一由全局 .row-actions 提供（list-table.css），此处不再另写一套 */
 
 /* 成员/分类/版本三列成组：统一右间距，避免数字贴在一起 */
 :deep(.num-col) .cell {

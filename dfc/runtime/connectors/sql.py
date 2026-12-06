@@ -25,7 +25,11 @@
 from __future__ import annotations
 
 import contextlib
+import datetime as dt
+import decimal
 import time
+import uuid
+from collections.abc import Mapping as _Mapping
 from typing import Any, Iterable, Iterator, Sequence
 
 from dfc.runtime.connectors.base import (
@@ -46,6 +50,7 @@ from dfc.runtime.connectors.base import (
     payload_bytes,
     redact,
 )
+from dfc.runtime.connectors.type_map import adapt_value, field_kinds
 
 #: 驱动异常 → ConnError.kind。按类名/文本匹配，缺驱动的环境不会因 import 而崩。
 _OVERLOAD_HINTS = ("TooManyConnections", "Too many connections", "Lock wait timeout", "deadlock")
@@ -53,7 +58,6 @@ _NOT_FOUND_HINTS = (
     "UndefinedTable",
     "UndefinedColumn",
     "ProgrammingError",
-    'relation "',
     "doesn't exist",
     "Unknown column",
     "Unknown table",
@@ -144,12 +148,32 @@ class SqlConnector(BaseConnector):
         """流式读期间的作用域：MySQL 的 SSCursor 直接可用，不需要事务。"""
         return contextlib.nullcontext()
 
+    def _instant_fields(self, description: Sequence[Any]) -> frozenset[str]:
+        """哪些列的值需要按「瞬时」解释（默认没有）。
+
+        PG 的 `timestamptz` 由驱动直接给带时区的 `datetime`，不需要额外补；
+        MySQL 的 `TIMESTAMP` 给 naive 值、语义却是 UTC 瞬时，故在子类里覆盖。
+        """
+        return frozenset()
+
     def _query(self, conn: Any, sql: str, params: list[Any]) -> tuple[list[Any], list[str]]:
+        rows, names, _description = self._query_full(conn, sql, params)
+        return rows, names
+
+    def _query_full(
+        self, conn: Any, sql: str, params: list[Any]
+    ) -> tuple[list[Any], list[str], Sequence[Any]]:
+        """带 `description` 的查询（读取路径要按列类型区分 wall/instant）。
+
+        `description` 只在读路径用：类型适配需要知道「这一列是不是 MySQL TIMESTAMP」，
+        而 `_query` 的其它调用方（探测/采样/元数据）不关心类型，故拆出 `_query_full`。
+        """
         with self._cursor(conn) as cur:
             cur.execute(sql, params) if params else cur.execute(sql)
             rows = cur.fetchall()
-            names = [item[0] for item in (cur.description or [])]
-        return rows, names
+            description = list(cur.description or [])
+            names = [item[0] for item in description]
+        return rows, names, description
 
     def _cursor(self, conn: Any = None):
         target = conn if conn is not None else self._ensure_conn()
@@ -361,6 +385,7 @@ class SqlConnector(BaseConnector):
             yield self._eof(spec, started)
             return
         cursor_key = list(spec.start_after) if spec.start_after else None
+        adapt_one = None
         projection = ", ".join(self._quote(column) for column in spec.columns) if spec.columns else "*"
         ordinal = 0
         started = time.monotonic()
@@ -374,12 +399,14 @@ class SqlConnector(BaseConnector):
             sql += " ORDER BY " + ", ".join(self._quote(field) for field in order)
             sql += self._limit_clause(block_rows)
             try:
-                rows, names = self._query(conn, sql, params)
+                rows, names, description = self._query_full(conn, sql, params)
             except Exception as exc:  # noqa: BLE001
                 raise _classify(exc, action="读取") from exc
             if not rows:
                 break
-            records = [dict(zip(names, row)) for row in rows]
+            if adapt_one is None:
+                adapt_one = _sql_adaptor(spec.row_schema, self._instant_fields(description))
+            records = [adapt_one(dict(zip(names, row))) for row in rows]
 
             # 一页就是候选块：按**实际序列化字节**判上限（设计 §:31/:33）。逐行估长会
             # 低估整块开销（容器头 + 每行独立 pickling 时缺的共享前缀），可能让整块越过
@@ -426,6 +453,7 @@ class SqlConnector(BaseConnector):
                     except Exception as exc:  # noqa: BLE001
                         raise _classify(exc, action="读取") from exc
                     names: list[str] = []
+                    adapt_one = None
                     pending: list[dict[str, Any]] = []
                     pending_bytes = 0
                     while True:
@@ -436,9 +464,11 @@ class SqlConnector(BaseConnector):
                         if not batch:
                             break
                         if not names:
-                            names = [item[0] for item in (stream.description or [])]
+                            description = list(stream.description or [])
+                            names = [item[0] for item in description]
+                            adapt_one = _sql_adaptor(spec.row_schema, self._instant_fields(description))
                         for row in batch:
-                            record = dict(zip(names, row))
+                            record = adapt_one(dict(zip(names, row)))
                             pending.append(record)
                             # 逐行估算**只**用来提前触发一次封口检查（设计 §:33），真实字节
                             # 与是否退回尾部行由 `_seal_pending` 里的 `fit_block` 决定。
@@ -607,6 +637,49 @@ class SqlConnector(BaseConnector):
         return f" LIMIT {int(count)}"
 
 
+#: SQL 驱动会给到的、平台没有映射的原生类型：uuid / interval（timedelta）。
+#: 设计 C.4 要求「未支持映射拒选/失败」，所以这里不借用 `_as_text` 对 UUID 的宽松处理，
+#: 而是明确失败：需要时请显式 `::text` 读取或在目标侧改声明。
+_UNMAPPED_SQL_TYPES = (uuid.UUID, dt.timedelta)
+
+
+def _sql_adaptor(schema: Any, instant_fields: Iterable[str]) -> Any:
+    """按冻结行 schema + 逐列时间语义，返回「一行 → 冻结值」的适配器。
+
+    与 `type_map.row_adaptor` 的差别只有两处，正是 SQL 的合同边界：
+    - `uuid`/`timedelta`（interval）不静默字符串化，直接 `ConnError("encoding")`；
+    - `Mapping`/`list`/`tuple`（PG `json/jsonb` 原生值）若声明不是 list/object，
+      明确要求 `::text` 读取，避免把「驱动对象的 repr/重序列化」当成文本。
+    """
+    kinds = field_kinds(schema)
+    instant = frozenset(str(item) for item in instant_fields)
+
+    def adapt(row: _Mapping[str, Any]) -> dict[str, Any]:
+        item: dict[str, Any] = {}
+        for name, value in row.items():
+            key = str(name)
+            kind = kinds.get(key)
+            if kind is None:
+                item[key] = value
+                continue
+            if isinstance(value, _UNMAPPED_SQL_TYPES):
+                raise ConnError(
+                    "encoding",
+                    f"列 {key} 的值是 {type(value).__name__}：uuid/interval 没有映射，"
+                    "请显式转换（如 `::text`）后再读，或改声明",
+                )
+            if isinstance(value, (_Mapping, list, tuple)) and kind not in ("list", "object"):
+                raise ConnError(
+                    "encoding",
+                    f"列 {key} 的值是 json/jsonb 原生对象（{type(value).__name__}），"
+                    f"声明为 {kind} 的列要求文本；请在查询里显式 `::text` 读取",
+                )
+            item[key] = adapt_value(value, kind, where=f"sql.{key}", assume_utc=key in instant)
+        return item
+
+    return adapt
+
+
 def _row_values(row: Sequence[Any]) -> list[Any]:
     """一行 → JSON 安全的数组（与 `dfc.common.codec` 同一套编码）。"""
     from dfc.common.codec import encode_value
@@ -705,6 +778,14 @@ def _chunk_hint(meta: TableMeta) -> str:
 # PostgreSQL
 # --------------------------------------------------------------------------- #
 class PostgresConnector(SqlConnector):
+    def _instant_fields(self, description: Sequence[Any]) -> frozenset[str]:
+        """PG 的 `timestamptz`（OID 1184）是 UTC 瞬时，交给适配层归一到 UTC；`timestamp` 是墙钟。"""
+        names: set[str] = set()
+        for item in description:
+            if len(item) >= 2 and int(item[1] or 0) == 1184:
+                names.add(str(item[0]))
+        return frozenset(names)
+
     db_type = "postgresql"
 
     def _open(self) -> Any:
@@ -728,7 +809,6 @@ class PostgresConnector(SqlConnector):
 
     def _stream_scope(self, conn: Any) -> Any:
         """PG 命名游标（`DECLARE ... CURSOR`）必须在事务块内创建，而连接是 autocommit。
-
         `conn.transaction()` 在 autocommit 连接上会显式 `BEGIN`、退出时 `COMMIT`；
         这段只发一条只读 SELECT，提交只读事务没有副作用，但能让 `DECLARE CURSOR` 合法。
         不这么做会得到「DECLARE CURSOR can only be used in transaction blocks」，
@@ -885,6 +965,19 @@ class MySQLConnector(SqlConnector):
             f"INSERT INTO {self._qualified(spec.schema, spec.table)} ({quoted}) VALUES {tuples} "
             f"ON DUPLICATE KEY UPDATE {body}"
         )
+
+    def _instant_fields(self, description: Sequence[Any]) -> frozenset[str]:
+        """MySQL 中 `TIMESTAMP` 是 UTC 瞬时、`DATETIME` 是墙钟：只给 TIMESTAMP 补 UTC。
+
+        `pymysql` 的 `description` 形如 `(name, type_code, ...)`，TIMESTAMP 的字段类型码
+        是 7（`MySQLdb.constants.FIELD_TYPE.TIMESTAMP`）。用数字而不是 import 常量，
+        是为了在没有 `MySQLdb` 的环境也能导入本模块（驱动缺失只在连接时才报错）。
+        """
+        names = set()
+        for item in description:
+            if len(item) >= 2 and int(item[1] or 0) == 7:
+                names.add(str(item[0]))
+        return frozenset(names)
 
     def _assert_unambiguous_unique_keys(self, spec: WriteSpec) -> None:
         """MySQL 的 ON DUPLICATE KEY 对多个唯一约束有歧义，必须拒绝（§3.7.1）。"""

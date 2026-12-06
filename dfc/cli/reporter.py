@@ -31,6 +31,8 @@ HTTP 请求；`dfc-node`（`dfc/cli/node_agent.py`）是控制面的「接收与
 from __future__ import annotations
 
 import argparse
+import ctypes
+import errno
 import hashlib
 import http.client
 import ssl
@@ -565,6 +567,9 @@ def collect_snapshot(
     （report/worker/nats/step，见 `COMPONENT_BY_ROLE`），`name` 只是可读标签，服务端不落库。
     """
     with _SNAPSHOT_LOCK:
+        if os.name == "nt" and Path(proc_root) == Path("/proc"):
+            # Windows 没有 /proc：走同一套「只认受管组件」口径的进程 API 枚举
+            return _collect_snapshot_windows(max_processes)
         return _collect_snapshot(Path(proc_root), max_processes)
 
 
@@ -649,6 +654,274 @@ def _collect_snapshot(
         log.warning("受管进程 %s 条超过上限 %s，整份快照丢弃（记 unknown）", len(rows), max_processes)
         return None, "unknown", "too_many_processes"
     return rows, "good", None
+
+
+def _collect_snapshot_windows(
+    max_processes: int,
+) -> tuple[list[dict[str, Any]] | None, str, str | None]:
+    """Windows 节点快照：同一份「只认受管组件」契约，枚举换成进程 API。
+
+    Windows 没有 `/proc`，但节点侧同样要回答「本机有哪些 dfc-report/dfc-worker/nats/
+    worker 拉起的 step」。这里用 `ctypes` 调 kernel32/psapi 取 pid/ppid/创建时间/
+    CPU/工作集，命令行再用 PowerShell 的 `Win32_Process` 补齐——两者都是操作系统自带，
+    `reporter` 仍只依赖标准库（`tests/unit/test_reporter_capacity.py` 钉住）。
+
+    命令行拿不到时**不猜**：只要看到任何 `python*.exe`（可能是节点包里的
+    `py/dfc_worker.py`），就整份记 unknown，不让「漏报 worker」伪装成 healthy。
+    """
+    if os.name != "nt":  # pragma: no cover - 由 collect_snapshot 分流
+        return None, "unknown", "not_windows"
+    try:
+        table = _win_process_table()
+    except Exception as exc:  # noqa: BLE001 - 进程 API 不可用就是 unknown
+        return None, "unknown", f"process_api_unavailable:{exc.__class__.__name__}"
+    if table is None:
+        return None, "unknown", "process_api_unavailable"
+
+    cmdlines = _win_process_cmdlines()
+    python_seen = any(_is_python(str(item.get("name") or "")) for item in table)
+    if cmdlines is None and python_seen:
+        return None, "unknown", "process_cmdline_unavailable"
+
+    now = time.time()
+    own_pid = os.getpid()
+    infos = {item["pid"]: item for item in table}
+
+    def _argv(info: dict[str, Any]) -> list[str]:
+        return list((cmdlines or {}).get(info["pid"]) or [])
+
+    def _role(info: dict[str, Any], *, is_self: bool) -> str | None:
+        name = _executable_name(str(info.get("name") or ""))
+        if is_self:
+            return "dfc-report"
+        if name in MANAGED_EXECUTABLES:
+            return name
+        joined = " ".join(_argv(info))
+        if name.startswith("nats-server") or name == "nats":
+            return "nats-server" if "dfc" in joined.lower() else None
+        if _is_python(name):
+            for marker in MANAGED_PYTHON_MARKERS:
+                if marker in joined:
+                    return "dfc-worker" if "worker" in marker else "dfc-report"
+        return None
+
+    selected: dict[int, str] = {}
+    for pid, info in infos.items():
+        role = _role(info, is_self=pid == own_pid)
+        if role is not None:
+            selected[pid] = role
+
+    worker_pids = {pid for pid, role in selected.items() if role == "dfc-worker"}
+    for pid, info in infos.items():
+        if pid in selected or info.get("ppid") not in worker_pids:
+            continue
+        name = _executable_name(str(info.get("name") or ""))
+        joined = " ".join(_argv(info))
+        if name.startswith("nats-server") or name == "nats":
+            selected[pid] = "nats-server"
+        elif name.startswith("dfc-step") or any(
+            marker in joined for marker in STEP_MARKERS
+        ):
+            selected[pid] = "step"
+        elif _is_python(name) and any(marker in joined for marker in MP_SPAWN_MARKERS):
+            selected[pid] = "step"
+
+    rows: list[dict[str, Any]] = []
+    for pid, role in selected.items():
+        info = infos[pid]
+        started = float(info.get("started") or 0.0)
+        if started <= 0.0:  # 拿不到创建时间就不编 uptime
+            continue
+        alive_s = max(now - started, 0.0)
+        # FILETIME 精度 100ns，创建瞬间可能读到 0 秒；除数至少 1 秒
+        cpu_base_s = max(alive_s, 1.0)
+        row: dict[str, Any] = {
+            "pid": pid,
+            "component": COMPONENT_BY_ROLE[role],
+            "name": role,
+            "cpu_pct": min(
+                int(round(100.0 * float(info.get("cpu_seconds") or 0.0) / cpu_base_s)),
+                100 * max(_win_cpu_count(), 1),
+            ),
+            "mem_mb": int(round(int(info.get("rss") or 0) / (1024 * 1024))),
+            "uptime_s": int(alive_s),
+        }
+        if role == "step":
+            argv = _argv(info)
+            step_id = _arg_value(argv, STEP_ID_ARGUMENTS) or _step_id_from_comm(
+                str(info.get("name") or "")
+            )
+            execution_id = _arg_value(argv, EXECUTION_ID_ARGUMENTS)
+            if step_id:
+                row["step_id"] = step_id
+            if execution_id:
+                row["execution_id"] = execution_id
+        rows.append(row)
+
+    rows.sort(key=lambda item: item["pid"])
+    if len(rows) > max_processes:
+        log.warning(
+            "受管进程 %s 条超过上限 %s，整份快照丢弃（记 unknown）",
+            len(rows),
+            max_processes,
+        )
+        return None, "unknown", "too_many_processes"
+    return rows, "good", None
+
+
+class _PROCESSENTRY32W(ctypes.Structure):  # 只在 Windows 分支构造
+    _fields_ = [
+        ("dwSize", ctypes.c_ulong),
+        ("cntUsage", ctypes.c_ulong),
+        ("th32ProcessID", ctypes.c_ulong),
+        ("th32DefaultHeapID", ctypes.c_void_p),
+        ("th32ModuleID", ctypes.c_ulong),
+        ("cntThreads", ctypes.c_ulong),
+        ("th32ParentProcessID", ctypes.c_ulong),
+        ("pcPriClassBase", ctypes.c_long),
+        ("dwFlags", ctypes.c_ulong),
+        ("szExeFile", ctypes.c_wchar * 260),
+    ]
+
+
+class _FILETIME(ctypes.Structure):
+    _fields_ = [("dwLowDateTime", ctypes.c_ulong), ("dwHighDateTime", ctypes.c_ulong)]
+
+
+class _PROCESS_MEMORY_COUNTERS(ctypes.Structure):
+    _fields_ = [
+        ("cb", ctypes.c_ulong),
+        ("PageFaultCount", ctypes.c_ulong),
+        ("PeakWorkingSetSize", ctypes.c_size_t),
+        ("WorkingSetSize", ctypes.c_size_t),
+        ("QuotaPeakPagedPoolUsage", ctypes.c_size_t),
+        ("QuotaPagedPoolUsage", ctypes.c_size_t),
+        ("QuotaPeakNonPagedPoolUsage", ctypes.c_size_t),
+        ("QuotaNonPagedPoolUsage", ctypes.c_size_t),
+        ("PagefileUsage", ctypes.c_size_t),
+        ("PeakPagefileUsage", ctypes.c_size_t),
+    ]
+
+
+def _filetime_to_epoch(value: "_FILETIME") -> float:
+    ticks = (int(value.dwHighDateTime) << 32) | int(value.dwLowDateTime)
+    # FILETIME 是 1601-01-01 起的 100ns 计数
+    return ticks / 10_000_000.0 - 11644473600.0
+
+
+def _win_process_table() -> list[dict[str, Any]] | None:  # pragma: no cover - Windows
+    """`CreateToolhelp32Snapshot` 枚举 + 每进程 CPU/内存；失败返回 None。"""
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    psapi = ctypes.WinDLL("psapi", use_last_error=True)
+    TH32CS_SNAPPROCESS = 0x00000002
+    INVALID_HANDLE_VALUE = ctypes.c_void_p(-1).value
+    PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
+    PROCESS_VM_READ = 0x0010
+
+    snapshot = kernel32.CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0)
+    if snapshot == INVALID_HANDLE_VALUE or snapshot is None:
+        return None
+    entries: list[dict[str, Any]] = []
+    try:
+        entry = _PROCESSENTRY32W()
+        entry.dwSize = ctypes.sizeof(_PROCESSENTRY32W)
+        ok = kernel32.Process32FirstW(snapshot, ctypes.byref(entry))
+        while ok:
+            pid = int(entry.th32ProcessID)
+            item: dict[str, Any] = {
+                "pid": pid,
+                "ppid": int(entry.th32ParentProcessID),
+                "name": str(entry.szExeFile),
+                "cpu_seconds": 0.0,
+                "rss": 0,
+                "started": 0.0,
+            }
+            handle = kernel32.OpenProcess(
+                PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_VM_READ, False, pid
+            )
+            if handle:
+                try:
+                    creation = _FILETIME()
+                    exit_time = _FILETIME()
+                    kernel = _FILETIME()
+                    user = _FILETIME()
+                    if kernel32.GetProcessTimes(
+                        handle,
+                        ctypes.byref(creation),
+                        ctypes.byref(exit_time),
+                        ctypes.byref(kernel),
+                        ctypes.byref(user),
+                    ):
+                        item["started"] = _filetime_to_epoch(creation)
+                        kt = (int(kernel.dwHighDateTime) << 32) | int(kernel.dwLowDateTime)
+                        ut = (int(user.dwHighDateTime) << 32) | int(user.dwLowDateTime)
+                        item["cpu_seconds"] = (kt + ut) / 10_000_000.0
+                    counters = _PROCESS_MEMORY_COUNTERS()
+                    counters.cb = ctypes.sizeof(_PROCESS_MEMORY_COUNTERS)
+                    if psapi.GetProcessMemoryInfo(
+                        handle, ctypes.byref(counters), counters.cb
+                    ):
+                        item["rss"] = int(counters.WorkingSetSize)
+                finally:
+                    kernel32.CloseHandle(handle)
+            entries.append(item)
+            ok = kernel32.Process32NextW(snapshot, ctypes.byref(entry))
+    finally:
+        kernel32.CloseHandle(snapshot)
+    return entries
+
+
+def _win_process_cmdlines() -> dict[int, list[str]] | None:  # pragma: no cover - Windows
+    """命令行映射 `{pid: argv}`；PowerShell 不可用/超时返回 None（调用方记 unknown）。"""
+    import subprocess  # noqa: PLC0415 - 仅 Windows 分支用（顶层导入约束见测试）
+
+    script = (
+        "$OutputEncoding=[Console]::OutputEncoding=[Text.Encoding]::UTF8;"
+        "Get-CimInstance Win32_Process | Select-Object ProcessId,CommandLine "
+        "| ConvertTo-Json -Compress -Depth 2"
+    )
+    try:
+        completed = subprocess.run(
+            ["powershell.exe", "-NoProfile", "-NonInteractive", "-Command", script],
+            capture_output=True,
+            timeout=15,
+            check=False,
+        )
+    except Exception:  # noqa: BLE001 - 取不到就是取不到，不猜
+        return None
+    if completed.returncode != 0 or not completed.stdout:
+        return None
+    try:
+        payload = json.loads(completed.stdout.decode("utf-8", "replace"))
+    except Exception:  # noqa: BLE001
+        return None
+    if isinstance(payload, dict):
+        payload = [payload]
+    if not isinstance(payload, list):
+        return None
+    mapping: dict[int, list[str]] = {}
+    for row in payload:
+        if not isinstance(row, dict):
+            continue
+        pid = row.get("ProcessId")
+        line = row.get("CommandLine")
+        if isinstance(pid, int) and isinstance(line, str) and line.strip():
+            mapping[pid] = _split_windows_cmdline(line)
+    return mapping
+
+
+def _split_windows_cmdline(line: str) -> list[str]:  # pragma: no cover - Windows
+    """按 Windows 规则切命令行（保留引号内的空格）。"""
+    import shlex  # noqa: PLC0415 - 仅 Windows 分支用
+
+    try:
+        return shlex.split(line, posix=False)
+    except ValueError:
+        return [line]
+
+
+def _win_cpu_count() -> int:  # pragma: no cover - Windows
+    return int(os.cpu_count() or 1)
 
 
 def _collect_for_report() -> tuple[list[dict[str, Any]] | None, str, str | None]:
@@ -821,7 +1094,54 @@ def build_report(
     return report
 
 
-def _post(url: str, token: str, payload: dict[str, Any], timeout: float) -> tuple[int, Any]:
+_REPORT_TLS_CONTEXT: Any = None
+_REPORT_TLS_REASON = ""
+
+
+def report_tls_context(url: str) -> Any:
+    """报告通道的 TLS 上下文；不存在时返回 `None`（仅本机回环的开发/测试）。
+
+    设计口径（`docs/design/部署与运维.md` §3.1 / §4 行「report 经 TLS 主动采集/上报」）：
+    报告由独立的 `dfc-report` 进程上送，必须验证服务端证书信任链与服务端名称；不要求
+    客户端证书（不引入 mTLS）。CA 用 `DFC_REPORT_CA_FILE` 指定（与运行日志上送同一
+    文件键），未配置时用系统信任。失败一律抛 `LogConfigError`，不降级明文。
+    """
+    global _REPORT_TLS_CONTEXT, _REPORT_TLS_REASON
+    scheme = urllib.parse.urlsplit(url).scheme.lower()
+    host = (urllib.parse.urlsplit(url).hostname or "").lower()
+    if scheme == "http" and host not in ("127.0.0.1", "localhost", "::1"):
+        raise LogConfigError("报告通道必须使用 https；明文只允许本机回环的开发/测试")
+    if scheme != "https":
+        return None
+    if _REPORT_TLS_CONTEXT is not None:
+        return _REPORT_TLS_CONTEXT
+    context = ssl.create_default_context(ssl.Purpose.SERVER_AUTH)
+    # 与日志上送同理：显式写死，不提供任何关闭校验的开关
+    context.check_hostname = True
+    context.verify_mode = ssl.CERT_REQUIRED
+    ca_file = (os.environ.get(LOG_CA_ENV) or "").strip()
+    if ca_file:
+        path = Path(ca_file)
+        if not path.is_file():
+            raise LogConfigError("DFC_REPORT_CA_FILE 指向的 CA 文件不存在或不是普通文件")
+        try:
+            context.load_verify_locations(cafile=str(path))
+        except (OSError, ssl.SSLError) as err:
+            raise LogConfigError(
+                f"DFC_REPORT_CA_FILE 无法加载（{type(err).__name__}）"
+            ) from err
+    _REPORT_TLS_CONTEXT = context
+    _REPORT_TLS_REASON = "ca" if ca_file else "system"
+    return context
+
+
+def _post(
+    url: str,
+    token: str,
+    payload: dict[str, Any],
+    timeout: float,
+    context: Any = None,
+) -> tuple[int, Any]:
     body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
     request = urllib.request.Request(
         url,
@@ -833,8 +1153,13 @@ def _post(url: str, token: str, payload: dict[str, Any], timeout: float) -> tupl
             "Accept": "application/json",
         },
     )
+    if context is None:
+        try:
+            context = report_tls_context(url)
+        except LogConfigError as err:
+            return 0, {"code": "tls_unavailable", "message": str(err)}
     try:
-        with urllib.request.urlopen(request, timeout=timeout) as response:
+        with urllib.request.urlopen(request, timeout=timeout, context=context) as response:
             raw = response.read().decode("utf-8", "replace")
             return response.status, _loads(raw)
     except urllib.error.HTTPError as err:  # 4xx/5xx：把服务端的说明原样带出来
@@ -1449,17 +1774,50 @@ class LogUploader:
                 state["acked_tail_sha256"] = None
         self.state_dir.mkdir(parents=True, exist_ok=True)
         target = self._state_path(source)
-        tmp = target.with_name(target.name + ".tmp")
         blob = json.dumps(
             {key: state[key] for key in LOG_STATE_FIELDS},
             ensure_ascii=False,
             sort_keys=True,
         ).encode("utf-8")
-        with open(tmp, "wb") as handle:
-            handle.write(blob)
-            handle.flush()
-            os.fsync(handle.fileno())
-        os.replace(tmp, target)
+        try:
+            self._write_state(target, blob)
+        except OSError as exc:
+            if exc.errno not in (errno.ENOSPC, getattr(errno, "EDQUOT", errno.ENOSPC)):
+                raise
+            # 磁盘满：不能把水位落盘，也不能继续按未落盘的水位推进——先停本源上送，
+            # 水位保持在上次成功落盘的位置。本地日志一行不改写；磁盘恢复（或人工清理、
+            # 删除状态文件重试）后从该位置重读，重投同序同内容由服务端幂等接受。
+            # 这里不声明 gap：没有丢弃任何编号或本地日志，伪造 gap 等于谎报数据缺口。
+            if not state.get("stopped"):
+                state["stopped"] = {
+                    "code": "reporter.state_disk_full",
+                    "message": "状态文件所在磁盘已满，本源已停止上送且未推进水位；释放空间后重启采集",
+                    "at": _now_iso(),
+                }
+            _throttled(
+                logging.ERROR,
+                f"state-disk-full:{source}",
+                "源 %s 的状态文件写入失败（磁盘满），已停止该源上送并保持水位在 %s；不伪造 gap，恢复后从已确认位置重读",
+                source,
+                int(state.get("acked_offset") or 0),
+            )
+
+    @staticmethod
+    def _write_state(target: Path, blob: bytes) -> None:
+        """临时文件 + fsync + 原子替换；失败时清掉临时文件并把 OSError 交给调用方降级。"""
+        tmp = target.with_name(target.name + ".tmp")
+        try:
+            with open(tmp, "wb") as handle:
+                handle.write(blob)
+                handle.flush()
+                os.fsync(handle.fileno())
+            os.replace(tmp, target)
+        except OSError:
+            try:
+                tmp.unlink()
+            except OSError:
+                pass
+            raise
 
     @staticmethod
     def _tail_fingerprint(path: Path, offset: int) -> str | None:

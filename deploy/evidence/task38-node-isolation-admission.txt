@@ -1,0 +1,131 @@
+时间: 2026-12-06 03:50–04:10 首取；06:18–06:20 复跑（+08:00）
+版本: dev（HEAD 6e2dced + 工作树：node_isolation_probe.py 改读 roles.node.state、证据修订）
+环境: Windows 本机 dev；API http://127.0.0.1:8899；PG 127.0.0.1:5432/dfc（schema 已重建，manifest ed23b4b568226a3c…）
+命令: python deploy/scripts/node_isolation_probe.py --api-base http://127.0.0.1:8899 --json（DFC_TOKEN=管理员 token）；查六表 dfc_stage_admission/dfc_stage_node_reservation/dfc_execution/dfc_exec_step/dfc_flow/dfc_model_version
+观测: 复跑 readiness 200 ready=True（schema=ok），probe exit=1；roles.node.state='<缺失>'（node_c40a6b19785f 仍 pending，未起 node agent）、worker_isolation.state='unknown'；六表全 0。首取时 503 blocked_reasons=['schema']、roles.node 指向已删 node_152e1c7ed0a5
+结论: FAIL（如实记录，未把 unknown 洗成 PASS；复跑已排除 schema 漂移干扰）
+未通过项: 隔离证明缺失（无 OS 服务监管）；调度准入对照组缺失
+
+task-38 NODE 隔离/监管与调度准入证据  ts=2026-12-06T04:10:26+08:00  api=http://127.0.0.1:8899
+
+=== 0. 结论 ===
+FAIL（未达设计 W-COMPONENT-STATUS-READ 的隔离证明口径）：
+  dependencies.worker_isolation.state='unknown'，deploy/scripts/node_isolation_probe.py 判定 FAIL（exit=1）。
+  未把 unknown 洗成 PASS：readiness/roles 都只证明控制面在线，不证明 worker 被 OS/服务隔离监管。
+  调度准入路径同样未验（dfc_stage_admission=0，库内无 flow/执行可派工，见第 4 节）。
+  附带发现：取证时 GET /api/v1/readiness 已返回 503 ready=False blocked_reasons=['schema']（环境漂移，非本任务造成）。
+
+=== 1. 判据（node_isolation_probe.py --print-criteria 原文） ===
+  判据（node_isolation_probe v1.0）
+    1. GET /api/v1/readiness 可达（200 或 503 都算可达，503 仍可读 data）
+    2. payload.ready is True
+    3. payload.roles.node.state == "active"
+    4. payload.dependencies.worker_isolation 是对象且含 state
+    5. state.lower() ∈ {ok, isolated, verified}；unknown/error/failed/not_isolated/其它 = FAIL
+    6. state == "ok" 时 detail 必须非空（说明隔离依据）
+  说明
+    * roles 只有 api/sched/resource/node，worker 与 node 同主机，不列 worker 是设计如此；
+    * 控制面不观测 worker 进程，readiness 200 / roles.active 都不能当隔离证明；
+    * worker_isolation=unknown 的失败必须由 NODE 侧 OS/服务证据补齐（服务停用、进程不存在、
+      端口不可达），本脚本不会把 unknown 洗成 PASS。
+
+=== 2. 实测：GET /api/v1/readiness（带管理员 token） ===
+  http=503  ready=False  blocked_reasons=["schema"]  sampled_at=2026-12-06 04:10:27
+  roles=[{"role": "api", "instance_id": "api@LAPTOP-VRCP42O5:83092", "state": "active", "last_heartbeat_at": null}, {"role": "sched", "instance_id": "scheduler@LAPTOP-VRCP42O5:79896", "state": "active", "last_heartbeat_at": null}, {"role": "resource", "instance_id": "scheduler@LAPTOP-VRCP42O5:79896", "state": "expired", "last_heartbeat_at": null}, {"role": "node", "instance_id": "node_152e1c7ed0a5", "state": "active", "last_heartbeat_at": null}]
+  checks=[{"name": "postgresql", "ok": true, "state": "ok"}, {"name": "schema", "ok": false, "state": "pending"}, {"name": "bus_backend", "ok": true, "state": "unknown"}, {"name": "keyring", "ok": true, "state": "ok"}]
+  dependencies.worker_isolation={"state": "unknown", "detail": "worker 运行在 NODE 主机、由节点 OS/servicectl 监管，控制面不观测其进程"}
+  dependencies.tls={"state": "unknown", "detail": "本构建未配置 TLS 监听/mTLS 终结"}
+
+=== 3. 实测：探针判定（deploy/scripts/node_isolation_probe.py --api-base http://127.0.0.1:8899 --json） ===
+  exit=1
+  {
+    "ok": false,
+    "message": "FAIL：worker_isolation=unknown。控制面不观测 worker 进程，必须补 NODE 侧 OS/服务证据；本项当前不满足调度隔离准入。",
+    "checks": [
+      {
+        "name": "ready",
+        "ok": false,
+        "detail": "ready=False"
+      },
+      {
+        "name": "node_role_active",
+        "ok": false,
+        "detail": "roles.node.state='<缺失>'"
+      },
+      {
+        "name": "worker_isolation_present",
+        "ok": true,
+        "detail": "dependencies.worker_isolation 存在且含 state"
+      },
+      {
+        "name": "worker_isolation_known",
+        "ok": false,
+        "detail": "state='unknown'：控制面未观测到 worker 隔离。readiness 200 / roles.active 都不是隔离证明；需 NODE 侧 OS/服务证据（worker 服务停用、进程不存在、端口不可达），不能把 unknown 当通过。"
+      },
+      {
+        "name": "worker_isolation_detail",
+        "ok": true,
+        "detail": "detail='worker 运行在 NODE 主机、由节点 OS/servicectl 监管，控制面不观测其进程'"
+      }
+    ]
+  }
+
+=== 4. 调度准入现状（为什么准入拒绝路径也没法跑） ===
+  dfc_stage_admission = 0
+  dfc_stage_node_reservation = 0
+  dfc_execution = 0
+  dfc_exec_step = 0
+  dfc_flow = 0
+  dfc_model_version = 0
+  准入代码：dfc/runtime/worker/stage_policy.py + dfc_stage_admission 表；执行创建唯一入口
+  POST /api/v1/flows/{id}/run（dfc/web/handlers/flow.py:164 -> release_service.request_run），
+  需要已发布 flow；库内 flow=0、model_version=0，仓库内无编排生成器（data/plans/* 全空）。
+  造 flow/直接写业务表属于伪造证据，未做。
+
+=== 5. 监管与隔离的真实观测（dfc_role_lease，只读） ===
+  node       scope=main                                     owner=node_152e1c7ed0a5                             epoch=1 fresh=True
+  resource   scope=schedule                                 owner=scheduler@LAPTOP-VRCP42O5:79896               epoch=78 fresh=False
+  scheduler  scope=leasekeeper-demo                         owner=demo:1                                        epoch=1 fresh=True
+  scheduler  scope=main                                     owner=scheduler@LAPTOP-VRCP42O5:79896               epoch=9 fresh=True
+  worker     scope=node_152e1c7ed0a5                        owner=node_152e1c7ed0a5:83524                       epoch=1 fresh=False
+  worker     scope=node_8596c4f06530                        owner=node_8596c4f06530:70720                       epoch=1 fresh=True
+  worker     scope=worker@LAPTOP-VRCP42O5:16544             owner=worker@LAPTOP-VRCP42O5:16544:16544            epoch=1 fresh=False
+  worker     scope=worker@LAPTOP-VRCP42O5:54540             owner=worker@LAPTOP-VRCP42O5:54540:54540            epoch=1 fresh=True
+  worker     scope=worker@LAPTOP-VRCP42O5:68964             owner=worker@LAPTOP-VRCP42O5:68964:68964            epoch=1 fresh=False
+  worker     scope=worker@LAPTOP-VRCP42O5:73860             owner=worker@LAPTOP-VRCP42O5:73860:73860            epoch=1 fresh=False
+  worker     scope=worker@LAPTOP-VRCP42O5:75720             owner=worker@LAPTOP-VRCP42O5:75720:75720            epoch=1 fresh=False
+  worker     scope=worker@LAPTOP-VRCP42O5:79732             owner=worker@LAPTOP-VRCP42O5:79732:79732            epoch=1 fresh=False
+  worker     scope=worker@LAPTOP-VRCP42O5:80244             owner=worker@LAPTOP-VRCP42O5:80244:80244            epoch=1 fresh=False
+  worker     scope=worker@LAPTOP-VRCP42O5:81604             owner=worker@LAPTOP-VRCP42O5:81604:81604            epoch=1 fresh=True
+  worker     scope=worker@LAPTOP-VRCP42O5:82564             owner=worker@LAPTOP-VRCP42O5:82564:82564            epoch=1 fresh=False
+  worker     scope=worker@LAPTOP-VRCP42O5:84584             owner=worker@LAPTOP-VRCP42O5:84584:84584            epoch=1 fresh=False
+
+=== 6. 缺什么（具体） ===
+  1) NODE 侧 OS/服务证据缺失：worker 未注册为 Windows 服务/servicectl 单元，控制面只能报 unknown；
+     设计 W-COMPONENT-STATUS-READ 要求 state∈{ok,isolated,verified}，该字段由 NODE 侧 identity 上报，
+     现状固定 unknown（dfc/services/node/identity.py 里写死 detail '控制面不观测其进程'）。
+  2) 准入拒绝路径需一条可派工执行做对照（先 PASS 再注入拒绝），当前无 flow/执行，无法构造对照组。
+  3) 附加风险：本次取样时 readiness 503 / schema pending，隔离判定应先于 schema 修复复跑一次。
+
+=== 7. 复跑（schema 重建后，06:18–06:20） ===
+  http=200  ready=True  blocked_reasons=[]  sampled_at=2026-12-06 06:19:xx
+  roles: api/sched/resource active；node 无条目（node_c40a6b19785f status=pending，未启动 node_agent）
+  probe exit=1：
+    ready=True
+    node_role_active=False  roles.node.state='<缺失>'
+    worker_isolation_present=True
+    worker_isolation_known=False  state='unknown'
+    worker_isolation_detail=True  detail='worker 运行在 NODE 主机、由节点 OS/servicectl 监管，控制面不观测其进程'
+  六表计数（psql，06:20）：dfc_stage_admission=0 / dfc_stage_node_reservation=0 / dfc_execution=0 /
+    dfc_exec_step=0 / dfc_flow=0 / dfc_model_version=0
+  说明：
+    1) 首取行 roles.node 指向已删除节点 node_152e1c7ed0a5，是 schema 重建前的漂移；复跑后该行消失，
+       结论不变（node 角色不再 active，worker_isolation 仍 unknown）。
+    2) probe 的字段 bug（读 status）已修：`deploy/scripts/node_isolation_probe.py:110` 改读 state（回退 status），
+       明细标签同步为 roles.node.state=，因此复跑输出不再误报「schema 未刷新」。
+    3) 复跑命令与 token 获取：
+       TOKEN=$(curl -s -X POST http://127.0.0.1:8899/api/v1/auth/login -H 'Content-Type: application/json' \
+         -d '{"account":"admin","password":"<dev 超管口令>"}' | python -c "import sys,json;print(json.load(sys.stdin)['data']['token'])")
+       PYTHONIOENCODING=utf-8 DFC_TOKEN="$TOKEN" python deploy/scripts/node_isolation_probe.py \
+         --api-base http://127.0.0.1:8899 --json
+    4) 仍未通过：OS/服务隔离证据（worker 未注册 Windows 服务/servicectl 单元）与调度准入对照组，需 NODE 侧安装与服务化后才能转 PASS。

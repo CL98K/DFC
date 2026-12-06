@@ -3,9 +3,9 @@
 判据：
 
 - `docs/design/部署与运维.md` §3.1（:101-104）把 `DFC_NATS_URL`、
-  `DFC_NODE_INSTALL_ROOTS_LINUX` / `DFC_NODE_INSTALL_ROOTS_WINDOWS`、
-  `DFC_NODE_PROTECTED_PATHS` 与 `DFC_RESOURCE_IMPORT_*` 列为部署键；
-  安装允许根「默认均 `[]`」，暂存目录「必填、无默认」。
+  `DFC_NODE_PROTECTED_PATHS` 与 `DFC_RESOURCE_IMPORT_*` 列为部署键；暂存目录「必填、无默认」。
+- 安装允许根白名单（`DFC_NODE_INSTALL_ROOTS_*`）已按契约 :1331/:1336 移除：安装位置由
+  用户登记决定，「不以未列入安装根白名单为由拒绝」，所以这里断言键与读取出口都不再存在。
 - `docs/design/数织云DFC架构设计.md:1920`：`DFC_NATS_URL` 是逗号分隔的种子地址，
   **文档没有规定默认值**，所以这里断言「未配置 = 空元组」而不是某个本机默认值。
 - `DFC_DB_POOL_MAX` 的池预算口径是 `min(16, 2×CPU)`（部署与运维 §3.1），显式设置时
@@ -102,23 +102,8 @@ def test_getters_read_env_on_every_call(load_config, monkeypatch: pytest.MonkeyP
 
 
 # --------------------------------------------------------------------------- #
-# 安装允许根 / 受保护目录：按 OS 分流，原样返回文本
+# 受保护目录：原样返回文本（允许根键已移除，不再按键分流）
 # --------------------------------------------------------------------------- #
-def test_node_install_roots_split_by_os(load_config):
-    mod = load_config(
-        DFC_NODE_INSTALL_ROOTS_LINUX='["/opt/dfc"]',
-        DFC_NODE_INSTALL_ROOTS_WINDOWS='["C:\\\\DFC"]',
-    )
-    assert mod.node_install_roots(False) == '["/opt/dfc"]'
-    assert mod.node_install_roots(True) == '["C:\\\\DFC"]'
-
-
-def test_node_install_roots_unset_is_none(load_config):
-    mod = load_config(DFC_NODE_INSTALL_ROOTS_LINUX=None, DFC_NODE_INSTALL_ROOTS_WINDOWS=None)
-    assert mod.node_install_roots(False) is None
-    assert mod.node_install_roots(True) is None
-
-
 def test_node_protected_paths_passthrough(load_config):
     mod = load_config(DFC_NODE_PROTECTED_PATHS='{"n1": ["/etc"]}')
     assert mod.node_protected_paths() == '{"n1": ["/etc"]}'
@@ -171,17 +156,23 @@ def test_tabular_budget_defaults_when_unset(monkeypatch: pytest.MonkeyPatch):
     assert budget.scratch_dir == ""
 
 
-def test_unset_roots_still_refuses_install(monkeypatch: pytest.MonkeyPatch):
-    monkeypatch.delenv(install_policy.ROOTS_LINUX_ENV, raising=False)
-    # 未配置允许根 = 空元组（不允许 install），但不是异常
-    assert install_policy.allowed_roots(False) == ()
+def test_install_roots_keys_are_gone():
+    """安装允许根白名单已移除：键、读取出口、领域函数都不再存在（契约 :1331/:1336）。"""
+    assert not hasattr(config, "NODE_INSTALL_ROOTS_LINUX_ENV")
+    assert not hasattr(config, "NODE_INSTALL_ROOTS_WINDOWS_ENV")
+    assert not hasattr(config, "node_install_roots")
+    assert not hasattr(install_policy, "ROOTS_LINUX_ENV")
+    assert not hasattr(install_policy, "ROOTS_WINDOWS_ENV")
+    assert not hasattr(install_policy, "allowed_roots")
 
 
 @pytest.mark.parametrize("value", ["{", '{"a": 1}', "not json"])
-def test_install_policy_still_fails_closed_on_bad_json(monkeypatch: pytest.MonkeyPatch, value: str):
-    monkeypatch.setenv(install_policy.ROOTS_LINUX_ENV, value)
+def test_install_policy_still_fails_closed_on_bad_json(
+    monkeypatch: pytest.MonkeyPatch, value: str
+) -> None:
+    monkeypatch.setenv(install_policy.PROTECTED_PATHS_ENV, value)
     with pytest.raises(install_policy.InstallPolicyError):
-        install_policy.allowed_roots(False)
+        install_policy.protected_paths("node-1")
 
 
 def test_protected_paths_missing_node_fails_closed(monkeypatch: pytest.MonkeyPatch):

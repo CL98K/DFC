@@ -52,13 +52,13 @@ OS 用户名 / 口令**不进操作行、不进回执、不进审计、不进日
 受理请求**不接受** `install_dir` / `username` / `password` 或任何连接覆盖字段 —— 出现即
 400 `node.operation_invalid`（`handler-conventions.md` §5），`stop` / `uninstall` /
 `drain` / `resume` 同样不接受路径。`install` 一律取 `dfc_node.install_dir`：规范化
-（去分隔符、Windows 盘符大写）后必须是目标机器的绝对路径、落在管理员允许的根内，且
-不得是根目录 / 数据目录 / NATS store / 恢复目录，也不接受 `.` / `..` 穿越、UNC 共享与
-符号链接逃逸。允许根与受保护目录**不是代码常量**：由部署配置
-`DFC_NODE_INSTALL_ROOTS_LINUX` / `DFC_NODE_INSTALL_ROOTS_WINDOWS` /
-`DFC_NODE_PROTECTED_PATHS` 给出（《部署与运维》:102-107，判定见 `install_policy` 模块），
-**默认空清单 = 拒绝 `install`**（fail-closed），且只影响 `install` —— `stop` / `uninstall`
-只沿用归属记录，不看允许根。规范化结果与本次要装的**制品版本 / 官方摘要**
+（去分隔符、Windows 盘符大写）后必须是目标机器的绝对路径，且不得是根目录 / 数据目录 /
+NATS store / 恢复目录，也不接受 `.` / `..` 穿越、UNC 共享与符号链接逃逸。按接口
+:1331/:1336 撤销「安装允许根白名单」：管理员可自选任意绝对目录；受保护目录**不是代码
+常量**，由部署配置 `DFC_NODE_PROTECTED_PATHS`（JSON 对象，键为已登记 node_id）给出
+（《部署与运维》:102-107，判定见 `install_policy` 模块），**缺清单 = 拒绝 `install`**
+（fail-closed），且只影响 `install` —— `stop` / `uninstall` 只沿用归属记录，不重判安装
+目录。规范化结果与本次要装的**制品版本 / 官方摘要**
 （取自 `bootstrap.PLATFORM_ARTIFACTS` + `deploy/nats/SHA256SUMS` 的真实制品，不编造）
 在同一事务里冻结进操作行，并参与「同号同内容」比较；`install` 受理成功时同事务写
 `dfc_node_installation`（首次建行，之后只刷新制品版本），已登记且目录/实例不一致时 409
@@ -234,10 +234,9 @@ DELAYED_SECONDS = 60
 # --------------------------------------------------------------------------- #
 # install 的安装目录口径（架构 §7.3.1 第 1~3 条、契约 §9.13.1）
 # --------------------------------------------------------------------------- #
-#: 允许根与受保护目录清单**由部署配置给出**，不再是代码常量（D-139 的落地口径）：
-#: `DFC_NODE_INSTALL_ROOTS_LINUX` / `DFC_NODE_INSTALL_ROOTS_WINDOWS`（JSON 绝对路径数组，
-#: 默认 `[]` = 不允许 install）与 `DFC_NODE_PROTECTED_PATHS`（JSON 对象，键为已登记
-#: 的 node_id，值为该节点的数据 / NATS store / 配置 / 恢复目录）。依据《部署与运维》:102-107、
+#: 受保护目录清单**由部署配置给出**，不再是代码常量（接口 :1331/:1336 已撤销允许根）：
+#: `DFC_NODE_PROTECTED_PATHS`（JSON 对象，键为已登记的 node_id，值为该节点的数据 /
+#: NATS store / 配置 / 恢复目录，缺清单即拒绝 install）。依据《部署与运维》:102-107、
 #: 契约 :1664/:1681；判定与摘要见 `dfc.services.node.install_policy`。
 
 #: 安装目录长度上限（Windows MAX_PATH 留出余量；只挡明显异常的长串）
@@ -296,7 +295,7 @@ _OP_COLUMNS = (
     # 0043：install 受理时冻结的非秘密安装参数（读侧参与「同号同内容」比较，
     # 所以必须是 _OP_COLUMNS 的一部分；见模块 docstring「安装目录与制品在受理时冻结」）
     " install_dir, artifact_version, artifact_sha256,"
-    # 0044：受理时使用的安装目录策略摘要（允许根 + 该节点受保护目录的规范化 sha256）；
+    # 0044：受理时使用的安装目录策略摘要（策略版本 + 该节点受保护目录的规范化 sha256）；
     # 读侧同样要它参与「同号同内容」比较，所以也在这里，理由同 0043
     " install_policy_sha256"
     # 0053 已删 `claimed_by` / `claimed_instance_id` / `claimed_boot_id` / `claimed_at` /
@@ -817,15 +816,15 @@ def _assert_install_dir_allowed(
     registered: dict[str, Any] | None = None,
     require_roots: bool = True,
 ) -> None:
-    """允许根 / 受保护目录判定（架构 :1459、契约 :1664/:1681、《部署与运维》:102-107）。
+    """受保护目录判定（架构 :1459、契约 :1664/:1681、《部署与运维》:102-107）。
 
-    真正的口径在 `install_policy.check_install_dir`：默认空允许根即拒绝、受保护目录按
-    `node_id` 取（缺清单即拒绝）、与受保护目录相同或互为祖先都拒绝（按路径段比较）。
+    真正的口径在 `install_policy.check_install_dir`：接口 :1331/:1336 已撤销安装允许根
+    白名单，`install_dir` 可由管理员自选；仍要求绝对路径 + 受保护目录按 `node_id` 取
+    （缺清单即拒绝）、与受保护目录相同或互为祖先都拒绝（按路径段比较）。
     这里只把策略错误翻译成本模块的统一 400。
 
-    `require_roots=False` 用在**维护期**（契约 :1694 / :1697）：允许根只在登记期与执行前
-    重核判（契约 :1217），受理维护操作时不因为管理员事后撤掉允许根而拒绝；受保护目录仍然
-    判，它保护的是数据本身。
+    `require_roots` 只为签名兼容保留，取 true/false 都不改变判定（策略模块同注释）；
+    维护期受理契约 :1694 / :1697 的差异已不再是「允许根收紧」，受保护目录任何阶段都判。
     """
     try:
         install_policy.check_install_dir(
@@ -850,7 +849,7 @@ def _reject_symlink_escape(
 
     控制面与目标常常不是同一台机器，**最终判定在执行器**：它在节点锁下用目标机上的真实
     路径重核，不一致就阻塞（架构 :1462）。这里只处理「控制面本机恰好能解析该路径」
-    的情形（单机部署 / 同机安装），避免用符号链接把允许根指到别处。
+    的情形（单机部署 / 同机安装），避免用符号链接把受保护目录指到别处。
     """
     windows = bool(_WINDOWS_ABS_RE.match(normalized))
     # 目标路径风格与本机不一致时无法解析，交给执行器在目标机上判定。
@@ -866,7 +865,7 @@ def _reject_symlink_escape(
     real_normalized = real.rstrip("\\/") or real
     if _dir_key(real_normalized, windows=windows) == _dir_key(normalized, windows=windows):
         return
-    # 解析结果变了：重新核一遍策略（允许根 / 受保护目录，按该节点口径）。
+    # 解析结果变了：重新核一遍策略（受保护目录，按该节点口径）。
     _assert_install_dir_allowed(
         real_normalized,
         windows=windows,
@@ -891,17 +890,16 @@ def normalize_install_dir(
     - 拒绝根目录（`/`、`C:\\`）、空路径、`.` / `..` 穿越、UNC 共享、控制字符；
     - 去掉重复与尾部分隔符；Windows 盘符统一大写、统一用 `\\` 分隔。
 
-    允许根与受保护目录这条口径**分两个时点**（契约 :1217、《部署与运维》:61
-    「install 只用登记归属」）：
+    受保护目录这条口径**分两个时点**（契约 :1217、《部署与运维》:61「install 只用登记
+    归属」）：
 
-    - 登记期（`maintenance=False`，`create_node` 走 `install_policy`）：必须落在管理员
-      允许的根目录内（部署键，默认空 = 拒绝），与该节点的受保护目录既不相同也不互为
-      祖先，本机能解析时也不得经符号链接 / 重解析点逃逸；
+    - 登记期（`maintenance=False`，`create_node` 走 `install_policy`）：目录可由管理员
+      自选（接口 :1331/:1336 已撤销允许根白名单），但必须与该节点的受保护目录既不相同
+      也不互为祖先，本机能解析时也不得经符号链接 / 重解析点逃逸；
     - 维护期（`maintenance=True`，本模块受理 install / stop / uninstall）：只看上面那些
-      **与策略无关**的路径形态问题，**不按当前允许根重判** —— 管理员事后收紧或撤销允许
-      根，不能让已经登记过的节点连停都停不了、卸载都卸载不了。归属是否被偷换由
-      `_assert_install_dir_registrable` 比对安装登记表，最终由执行器在目标机上按真实路径
-      重核（架构 :1462）。
+      **与策略无关**的路径形态问题与受保护目录冲突，不因管理员事后调整受保护清单而拒绝
+      已经登记过的节点停机/卸载。归属是否被偷换由 `_assert_install_dir_registrable`
+      比对安装登记表，最终由执行器在目标机上按真实路径重核（架构 :1462）。
 
     不合法一律 400 `node.operation_invalid`（请求字段问题，不是并发冲突）。
     """
@@ -942,8 +940,7 @@ def normalize_install_dir(
     else:
         normalized = "/" + "/".join(segments)
     # 受保护目录任何阶段都判（压住数据/恢复目录就要拦住，与「允许装在哪」无关）。
-    # 允许根只在登记期与执行前重核判（契约 :1217）；维护期受理时不再按当前允许根重判
-    # （契约 :1694 / :1697），管理员事后收紧或撤销允许根不该让已登记节点无法维护。
+    # 允许根白名单已按接口 :1331/:1336 撤销，`require_roots` 仅为兼容保留、不再改变判定。
     require_roots = not maintenance
     _assert_install_dir_allowed(
         normalized,
@@ -1045,7 +1042,7 @@ async def _assert_recoverable(conn: Any, node_id: str) -> None:
     「无安装不得以 recover 代替 install」：`dfc_node_installation` 里没有行、或行里
     没有安装目录，就不能受理 —— 找不到「包内固定拉起入口」可跑，也不能顺手装一次。
     归属是否被换成别人的目录由既有 `_assert_install_dir_registrable` 负责（install 时
-    已比对过）；这里只核「有归可查」，不重新判允许根（维护期口径，见 `_install_dir_of`）。
+    已比对过）；这里只核「有归可查」，不重判受保护目录（维护期口径，见 `_install_dir_of`）。
     节点被删除/修改意图占用、控制修订不符等冲突仍由既有互斥与 `assert_control_baseline`
     负责，本函数不重复判定。
     """
@@ -1068,9 +1065,10 @@ def _install_dir_of(node_row: dict[str, Any], kind: str, *, node_id: str) -> str
     """本次操作要用的安装目录：`install` 取**节点登记**的归属，其它 kind 没有目录。
 
     来自 `dfc_node.install_dir`（迁移 0056，节点登记时固定；契约 :1688），请求体
-    既不能给也不能改。规范化用**维护期**口径（`maintenance=True`）：只核路径形态，
-    不拿当前允许根重判 —— 允许根在登记期（`install_policy`）已经判过，事后被收紧或
-    撤销不该让已登记的节点无法维护（契约 :1694 / :1697、《部署与运维》:61）。归属
+    既不能给也不能改。规范化用**维护期**口径（`maintenance=True`）：只核路径形态与
+    受保护目录冲突，不因事后调整清单重判 —— 登记期（`install_policy`）已经判过
+    受保护目录，事后调整不该让已登记的节点无法维护（契约 :1694 / :1697、
+    《部署与运维》:61）。归属
     有没有被换掉由 `_assert_install_dir_registrable` 比对安装登记表，落库与冻结的都是
     规范化后的形式（幂等比较、执行前重核都用同一份口径）。
     """
@@ -2223,7 +2221,7 @@ async def create_operation(
     install_dir = _install_dir_of(node_row, kind, node_id=node_id)
 
     # 本次受理所用安装目录策略的摘要（契约 :1681「受理冻结 install_policy_sha256」）：
-    # 允许根 + 该节点受保护目录的规范化 sha256。`normalize_install_dir` 刚刚证明这份策略
+    # 策略版本 + 该节点受保护目录的规范化 sha256。`normalize_install_dir` 刚刚证明这份策略
     # 可用，这里把同一份口径摘成稳定摘要，好在「同号同内容」比较里看见策略变化。
     policy_sha256: str | None = None
     if kind == "install" and install_dir:
@@ -2255,7 +2253,7 @@ async def create_operation(
         if same and kind == "install":
             # 安装目录同样是「内容」：同一操作号换目录是另一次意图，不能当重放返回旧记录。
             same = _text(existing.get("install_dir")) == _text(install_dir)
-            # 安装目录策略也是「内容」（契约 :1664 / :1681）：允许根或该节点的受保护
+            # 安装目录策略也是「内容」（契约 :1664 / :1681）：策略版本或该节点的受保护
             # 清单变了，同一个操作号重复提交就不再是同一个请求。行上没有摘要
             # （0044 之前的历史行）无法证明相同，同样按「另一次意图」处理。
             same = same and _text(existing.get("install_policy_sha256")) == (policy_sha256 or "")

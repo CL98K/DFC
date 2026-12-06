@@ -1,0 +1,25 @@
+# POST /api/v1/nodes/discover 真机证据 @ 2026-12-06T04:41:48+0800 (api pid on :8899)
+## login (admin) -> HTTP 200
+login data keys: ['expires_at', 'token', 'user']
+token len=46
+## no-token {} -> HTTP 401: {"code": 401, "message": "未登录或会话已过期，请重新登录", "data": null, "err": "auth.required", "trace_id": "5f67103eaf6a8b44bb9acb7acb2adcd4"}
+## default-namespace {} -> HTTP 200 in 0.03s
+   {"code": 0, "cidr": "127.0.0.1/32", "scanned": 1, "reachable_count": 1, "items_count": 1, "truncated": false, "cached": false, "deadline_exceeded": false, "generated_at": "2026-12-05T20:41:48.833069Z", "item_keys": ["ip", "latency_ms", "port", "reachable", "timed_out"]}
+   first item: {"ip": "127.0.0.1", "port": 22, "reachable": true, "latency_ms": 1.195, "timed_out": false}
+## explicit loopback -> HTTP 200 in 0.08s
+   {"code": 0, "cidr": "127.0.0.1/32", "scanned": 1, "reachable_count": 1, "items_count": 1, "truncated": false, "cached": true, "deadline_exceeded": false, "generated_at": "2026-12-05T20:41:48.833069Z", "item_keys": ["ip", "latency_ms", "port", "reachable", "timed_out"]}
+   first item: {"ip": "127.0.0.1", "port": 22, "reachable": true, "latency_ms": 1.195, "timed_out": false}
+## explicit ::1 -> HTTP 200 in 0.37s
+   {"code": 0, "cidr": "::1/128", "scanned": 1, "reachable_count": 0, "items_count": 1, "truncated": false, "cached": false, "deadline_exceeded": false, "generated_at": "2026-12-05T20:41:49.287627Z", "item_keys": ["ip", "latency_ms", "port", "reachable", "timed_out"]}
+   first item: {"ip": "::1", "port": 22, "reachable": false, "latency_ms": null, "timed_out": true}
+## public net -> HTTP 503 in 0.01s
+   {"code": 503, "message": "网段 8.8.8.0/24 未在部署清单登记授权（DFC_NODE_DISCOVER_CIDRS），不建立任何连接", "err": "common.not_ready"}
+## huge net -> HTTP 400 in 0.0s
+   {"code": 400, "message": "提交的内容有一项不符合要求，请按提示填写：该网段有 16777214 个候选地址，超过单轮上限 1024；请缩小网段（本接口不做截断扫描）", "err": "common.bad_param"}
+## unknown field -> HTTP 400 in 0.01s
+   {"code": 400, "message": "提交的内容有一项不符合要求，请按提示填写：不支持的字段：foo", "err": "common.bad_param"}
+## empty cidr -> HTTP 400 in 0.01s
+   {"code": 400, "message": "提交的内容有一项不符合要求，请按提示填写：cidr 不能是空串；省略该字段表示 127.0.0.1/32", "err": "common.bad_param"}
+## bad cidr -> HTTP 400 in 0.0s
+   {"code": 400, "message": "提交的内容有一项不符合要求，请按提示填写：cidr 不是合法网段：'not-a-cidr'", "err": "common.bad_param"}
+## repeat default -> HTTP 200 cached=True

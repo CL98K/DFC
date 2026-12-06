@@ -573,6 +573,9 @@ async def _serve(
     next_retention_at = time.monotonic()
     # epoch 在抢租约成功前还不存在：finally 里必须能判断「从没抢到」
     epoch: int | None = None
+    # 独立续期任务（台账 67、部署与运维 :255）：保留期清理是小时级重活，续租挂在
+    # tick 尾巴上会被它整轮拖过 90 秒 TTL，必须与业务节奏解耦。
+    keeper: common.LeaseKeeper | None = None
     try:
         epoch = await common.acquire_role_lease(
             db, role=LEASE_ROLE, scope=LEASE_SCOPE, owner_instance_id=owner
@@ -597,7 +600,25 @@ async def _serve(
         )
         if not args.once:
             reporter.start()
+            keeper = common.LeaseKeeper(
+                db,
+                role=LEASE_ROLE,
+                scope=LEASE_SCOPE,
+                owner_instance_id=owner,
+                epoch=epoch,
+            )
+            await keeper.start()
+            common.emit(
+                "scheduler_lease_keeper_started",
+                owner_instance_id=owner,
+                epoch=epoch,
+                interval=keeper.interval,
+                ttl=keeper.ttl_seconds,
+            )
         while not shutdown.requested:
+            if keeper is not None:
+                # 每个新的业务单元开工前自检：失租后不再受理新工作（fail closed）
+                keeper.require_held()
             summary = await _tick(
                 db,
                 owner=owner,
@@ -619,25 +640,23 @@ async def _serve(
                 await _run_retention(db, owner=owner)
                 # 每轮结束后重读一次 `gc_interval_sec`：改设置只影响下一轮的间隔
                 next_retention_at = time.monotonic() + await _next_retention_interval(db)
-            renewed = await common.renew_role_lease(
-                db, role=LEASE_ROLE, scope=LEASE_SCOPE, owner_instance_id=owner, epoch=epoch
-            )
-            if not renewed:
-                # 被接管：旧代际的任何写入都会被围栏挡掉，重新抢一次（§6.3）
-                epoch = await common.acquire_role_lease(
-                    db, role=LEASE_ROLE, scope=LEASE_SCOPE, owner_instance_id=owner
-                )
-                common.emit("scheduler_lease_reacquired", owner_instance_id=owner, epoch=epoch)
             await common.sleep_or_stop(shutdown, float(args.interval))
     finally:
+        if keeper is not None:
+            await keeper.stop()
         if not args.once:
             await reporter.stop()
-        if epoch is not None:
+        if epoch is not None and (keeper is None or not keeper.lost):
             await common.release_role_lease(
                 db, role=LEASE_ROLE, scope=LEASE_SCOPE, owner_instance_id=owner, epoch=epoch
             )
         await db.close()
         common.emit("scheduler_stopped", owner_instance_id=owner)
+        if keeper is not None and keeper.lost:
+            # 失租：退出码 4（复用既有 LeaseHeld 映射），不假装成功、不删行
+            raise common.LeaseLostError(
+                LEASE_ROLE, LEASE_SCOPE, reason=keeper.lost_reason or "renew_failed"
+            )
 
 
 def main(argv: Sequence[str] | None = None) -> int:

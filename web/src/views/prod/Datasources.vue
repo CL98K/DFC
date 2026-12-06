@@ -190,11 +190,6 @@
                   <span class="mono small nowrap">{{ row.last_probe || '—' }}</span>
                 </template>
               </el-table-column>
-              <el-table-column label="创建时间" width="170" class-name="col-secondary" header-class-name="col-secondary">
-                <template #default="{ row }">
-                  <span class="mono small nowrap">{{ fullTime(row.created_at) }}</span>
-                </template>
-              </el-table-column>
               <el-table-column v-if="hasRemark" label="备注" min-width="130" show-overflow-tooltip>
                 <template #default="{ row }">{{ row.remark || '—' }}</template>
               </el-table-column>
@@ -326,9 +321,11 @@
             <el-table-column prop="primary_key" label="主键" width="110">
               <template #default="{ row }"><span class="mono small">{{ row.primary_key || '—' }}</span></template>
             </el-table-column>
-            <el-table-column label="操作" width="84">
+            <el-table-column label="操作" width="84" align="right">
               <template #default="{ row }">
-                <el-button link size="small" type="primary" @click="openPreview(row)">预览</el-button>
+                <div class="row-actions">
+                  <el-button link size="small" type="primary" @click="openPreview(row)">预览</el-button>
+                </div>
               </template>
             </el-table-column>
             <template #empty>

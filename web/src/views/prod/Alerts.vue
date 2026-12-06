@@ -215,7 +215,6 @@
         class="dfc-list-table alert-table"
         :data="visibleRows"
         row-key="id"
-        :empty-text="emptyText"
         @row-click="openDetail"
       >
         <el-table-column label="时间" width="170">
@@ -275,6 +274,18 @@
             </div>
           </template>
         </el-table-column>
+        <template #empty>
+          <div class="empty-box table-empty">
+            <div class="empty-icon"><el-icon><Bell /></el-icon></div>
+            <div class="empty-title">{{ emptyText }}</div>
+            <div class="empty-desc">
+              {{ hasFilter ? '换个条件再看，或重置筛选。' : '告警条件触发后会出现在这里。' }}
+            </div>
+            <div v-if="hasFilter" class="empty-actions">
+              <el-button size="small" @click="resetFilters">重置筛选</el-button>
+            </div>
+          </div>
+        </template>
       </el-table>
 
       <footer class="table-foot">

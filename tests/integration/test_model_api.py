@@ -250,7 +250,9 @@ def _publish_nodes_ok(prefix: str = "p") -> list[dict[str, Any]]:
             "h": 60,
             # 输入节点只声明入口结构与测试样例，不配数据源/表名/SQL（架构 :508）
             "spec": {
-                "fields": [{"name": "order_id", "type": "string"}],
+                "fields": [
+                    {"name": "order_id", "business_name": "订单号", "type": "string(64)"},
+                ],
                 "samples": [{"order_id": "o-1"}],
             },
         },
@@ -274,7 +276,7 @@ def _publish_nodes_ok(prefix: str = "p") -> list[dict[str, Any]]:
             "y": 80,
             "w": 120,
             "h": 60,
-            "spec": {"fields": [{"name": "order_id", "type": "string"}]},
+            "spec": {"fields": [{"name": "order_id", "business_name": "订单号", "type": "string(64)"}]},
         },
         {
             "id": f"{prefix}_end",

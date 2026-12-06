@@ -455,7 +455,6 @@ async def list_models(
             "publication_operation_id": row["publication_operation_id"],
             "status": _status_out(row),
             "owner": row["owner"],
-            "created_at": _dt_text(row["created_at"]),
             "updated_at": _dt_text(row["updated_at"]),
             "desc": row["descr"],
             "workspace_id": row["workspace_id"],
@@ -2275,11 +2274,16 @@ def _operator_ref_problems(
     label_of: Callable[[Any], str],
     *,
     require_configured: bool = False,
+    pin_status: bool = True,
 ) -> list[str]:
     """算子引用形状：`{op, version}` 两项都要，版本必须是具体整数（契约 :918）。
 
     版本是否已发布、算子是否存在由下面的 `_OPERATOR_VERSION_SQL` 查询继续把关；
     这里只把「缺版本 / 版本写成非数」这类形状问题说清楚，避免客户只看到「没选定版本」。
+
+    ``pin_status=False`` 是发布受理的口径：那里「没给版本」按契约 :951 是 409
+    `model.not_publishable`（由 `publish._frozen_candidates` 的「还没有选定算子版本」报出），
+    不在这一步报 400；保存门禁与发布预检仍用默认 True。
     """
     problems: list[str] = []
     for node in nodes:
@@ -2307,9 +2311,10 @@ def _operator_ref_problems(
             problems.append(f"算子节点「{label}」的算子引用缺少算子标识")
             continue
         if "version" not in ref:
-            problems.append(
-                f"算子节点「{label}」的算子引用缺少版本，必须指定一个已发布的版本"
-            )
+            if pin_status:
+                problems.append(
+                    f"算子节点「{label}」的算子引用缺少版本，必须指定一个已发布的版本"
+                )
             continue
         if _version_number(ref.get("version")) is None:
             problems.append(f"算子节点「{label}」的算子版本必须是正整数")
@@ -2384,8 +2389,16 @@ async def _graph_semantics_problems(
     edges: Sequence[dict[str, Any]],
     *,
     for_save: bool = False,
+    operator_pin_status: bool = True,
 ) -> list[str]:
-    """返回按发现顺序排列的中文问题列表；空列表表示语义通过。"""
+    """返回按发现顺序排列的中文问题列表；空列表表示语义通过。
+
+    ``operator_pin_status=False`` 只给**发布受理**用：那时「算子版本没选定/没发布/闭集不合」
+    不该变成 400 —— 契约 :951 规定 `POST /models/{id}/publish` 的画布校验失败是
+    `409 model.not_publishable`，而这几条在发布侧由 `publish._frozen_candidates`（钉版本
+    复核，:157-210）与 `publication.gate._operator_pins`（契约 :997）以 409 报出。保存门禁
+    与发布预检仍走默认 True（400 `common.bad_param` / checks 列表）。
+    """
     one, _all = _reader(source)
     problems: list[str] = []
 
@@ -2455,7 +2468,10 @@ async def _graph_semantics_problems(
     problems.extend(_resource_spec_problems(list(by_id.values()), label_of))
     problems.extend(
         _operator_ref_problems(
-            list(by_id.values()), label_of, require_configured=for_save
+            list(by_id.values()),
+            label_of,
+            require_configured=for_save,
+            pin_status=operator_pin_status,
         )
     )
 
@@ -2472,26 +2488,32 @@ async def _graph_semantics_problems(
         if pinned is None:
             # 契约 §9.3：节点必须绑定**具体**算子版本；「取最新已发布」不是不可变绑定，
             # 发布后 runner 拿到的代码可能和画布上看到的不是同一份，这里直接拒绝。
-            problems.append(
-                f"节点「{label_of(node_id)}」还没有选定算子版本，请先选一个已发布的版本"
-            )
+            if operator_pin_status:
+                problems.append(
+                    f"节点「{label_of(node_id)}」还没有选定算子版本，请先选一个已发布的版本"
+                )
             continue
         row = await one(_OPERATOR_VERSION_SQL, (op, pinned))
         if row is None:
-            problems.append(
-                f"节点「{label_of(node_id)}」引用的算子 {op} 没有第 {pinned} 版，请重新选一个版本"
-            )
+            if operator_pin_status:
+                problems.append(
+                    f"节点「{label_of(node_id)}」引用的算子 {op} 没有第 {pinned} 版，"
+                    "请重新选一个版本"
+                )
             continue
         if row["status"] != "published":
-            problems.append(
-                f"节点「{label_of(node_id)}」引用的算子 {op} 第 {pinned} 版还没有发布，"
-                "请只用已发布的版本"
-            )
+            if operator_pin_status:
+                problems.append(
+                    f"节点「{label_of(node_id)}」引用的算子 {op} 第 {pinned} 版还没有发布，"
+                    "请只用已发布的版本"
+                )
             continue
         resolved[node_id] = row
         # 平台内置算子（含 64 个 DCG 函数）的 schema 是播种合同，允许 any/json；
         # C.4 闭集只约束客户算子（与 operator._closed_set_problems 的说明同源）。
         if str(row.get("workspace_id") or "") == operator_service.BUILTIN_WORKSPACE_ID:
+            continue
+        if not operator_pin_status:
             continue
         if (op, pinned) not in seen_declared:
             seen_declared.add((op, pinned))
@@ -2763,10 +2785,20 @@ async def _graph_semantics_problems(
 
 
 async def graph_semantics_problem(
-    source: Any, nodes: Sequence[dict[str, Any]], edges: Sequence[dict[str, Any]]
+    source: Any,
+    nodes: Sequence[dict[str, Any]],
+    edges: Sequence[dict[str, Any]],
+    *,
+    operator_pin_status: bool = True,
 ) -> str | None:
-    """发布门禁用：语义问题拼成一句中文，没有则 None。"""
-    problems = await _graph_semantics_problems(source, nodes, edges)
+    """发布门禁用：语义问题拼成一句中文，没有则 None。
+
+    ``operator_pin_status=False`` 只给发布受理用（把钉版本相关的问题留给那之后的 409
+    复核），见 :func:`_graph_semantics_problems`。
+    """
+    problems = await _graph_semantics_problems(
+        source, nodes, edges, operator_pin_status=operator_pin_status
+    )
     return "；".join(problems[:3]) if problems else None
 
 

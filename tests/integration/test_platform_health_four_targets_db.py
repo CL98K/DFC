@@ -152,7 +152,7 @@ def test_target_shape_is_validated_before_sql(api_db: str) -> None:
 
 
 def test_rule_version_and_monitoring_revision_bumped(api_db: str) -> None:
-    """新规则必须带 (2, 2) 版本，老实例用 (1, 1) 写不进新目标。"""
+    """新规则必须带 (3, 2) 版本，老实例用 (1, 1) 写不进新目标。"""
 
     platform_write.write_platform_health(
         api_db,
@@ -161,7 +161,7 @@ def test_rule_version_and_monitoring_revision_bumped(api_db: str) -> None:
         target_id="backup_chain.primary",
     )
     row = _rows(api_db, "backup_chain_invalid")[0]
-    assert row["rule_version"] == platform_write.PLATFORM_RULE_VERSION == 2
+    assert row["rule_version"] == platform_write.PLATFORM_RULE_VERSION == 3
 
     with pytest.raises(ValueError):
         platform_write.write_platform_health(

@@ -1,0 +1,25 @@
+[live] payload=557.2 MiB bytes=584220996 rows=145000 build_s=7.0 materialize_s=18.9 artifact=563.0 MiB index_bytes=2320000 peak_materialize=9.34 MiB peak_verify=1.01 MiB verify_s=0.9 free_C=17.7 GiB method=real-file-on-workspace-disk
+[inject] fsync/copy ENOSPC err=common.internal_error message=资源版本只读物化失败：磁盘空间不足 leftovers=0
+[inject] fsync ENOSPC err=common.internal_error message=资源版本只读物化失败：磁盘空间不足 leftovers=0
+[inject] copy EIO err=common.internal_error message=资源版本只读物化失败：设备读写出错 leftovers=0
+[inject] mmap ENOMEM err=common.internal_error message=资源版本只读物化失败：映射只读物化文件失败（所需内存或页面缓冲不足） existing_artifact_intact=1
+[inject] mapped-slice EIO err=common.internal_error message=资源版本只读物化读取失败：产物映射已失效（基础文件被截断或卸载） released_mapping_classified=1 recoverable=1
+[inject] truncated-artifact err=common.internal_error message=资源版本只读物化文件校验未通过（请重新发布该资源）
+[inject] fsync/copy ENOSPC err=common.internal_error message=资源版本只读物化失败：磁盘空间不足 leftovers=0
+[inject] fsync ENOSPC err=common.internal_error message=资源版本只读物化失败：磁盘空间不足 leftovers=0
+[inject] copy EIO err=common.internal_error message=资源版本只读物化失败：设备读写出错 leftovers=0
+[inject] mmap ENOMEM err=common.internal_error message=资源版本只读物化失败：映射只读物化文件失败（所需内存或页面缓冲不足） existing_artifact_intact=1
+[inject] mapped-slice EIO err=common.internal_error message=资源版本只读物化读取失败：产物映射已失效（基础文件被截断或卸载） released_mapping_classified=1 recoverable=1
+[inject] truncated-artifact err=common.internal_error message=资源版本只读物化文件校验未通过（请重新发布该资源）
+[inject] fsync/copy ENOSPC err=common.internal_error message=资源版本只读物化失败：磁盘空间不足 leftovers=0
+[inject] fsync ENOSPC err=common.internal_error message=资源版本只读物化失败：磁盘空间不足 leftovers=0
+[inject] copy EIO err=common.internal_error message=资源版本只读物化失败：设备读写出错 leftovers=0
+[inject] mmap ENOMEM err=common.internal_error message=资源版本只读物化失败：映射只读物化文件失败（所需内存或页面缓冲不足） existing_artifact_intact=1
+[inject] mapped-slice EIO err=common.internal_error message=资源版本只读物化读取失败：产物映射已失效（基础文件被截断或卸载） released_mapping_classified=1 recoverable=1
+[inject] truncated-artifact err=common.internal_error message=资源版本只读物化文件校验未通过（请重新发布该资源）
+[inject] fsync/copy ENOSPC err=common.internal_error message=资源版本只读物化失败：磁盘空间不足 leftovers=0
+[inject] fsync ENOSPC err=common.internal_error message=资源版本只读物化失败：磁盘空间不足 leftovers=0
+[inject] copy EIO err=common.internal_error message=资源版本只读物化失败：设备读写出错 leftovers=0
+[inject] mmap ENOMEM err=common.internal_error message=资源版本只读物化失败：映射只读物化文件失败（所需内存或页面缓冲不足） existing_artifact_intact=1
+[inject] mapped-slice EIO err=common.internal_error message=资源版本只读物化读取失败：产物映射已失效（基础文件被截断或卸载） released_mapping_classified=1 recoverable=1
+[inject] truncated-artifact err=common.internal_error message=资源版本只读物化文件校验未通过（请重新发布该资源）

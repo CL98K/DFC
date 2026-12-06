@@ -110,6 +110,8 @@ _ARTIFACT_MISSING = "资源版本只读物化文件不存在（请重新生成�
 _WRITE_FAILED = "资源版本只读物化失败：{reason}"
 #: 本机能力不足（解析窗口/内存/磁盘）——**不是**内容损坏，不得建议重发同一版本（§3.2.3）
 _CAPACITY = "资源版本只读物化失败：{reason}"
+#: 读取期环境故障（映射失败、映射中途失效、EIO）——同样不是内容损坏，也不建议重发
+_IO_FAULT = "资源版本只读物化读取失败：{reason}"
 
 
 def _fail(message: str) -> NoReturn:
@@ -371,7 +373,18 @@ def _io_reason(exc: OSError) -> str:
         return "文件系统只读"
     if exc.errno in (errno.EACCES, errno.EPERM):
         return "没有写入权限"
+    if exc.errno == errno.EIO:
+        return "设备读写出错"
     return "文件写入失败"
+
+
+def _read_reason(exc: OSError) -> str:
+    """读侧原因（不带路径、不带 errno 数字）：映射读故障不等于写故障。"""
+    if exc.errno == errno.EIO:
+        return "设备读取出错"
+    if exc.errno in (errno.ENOMEM, errno.ENOSPC):
+        return "所需内存或页面缓冲不足"
+    return "映射读取出错"
 
 
 def _unlink_quiet(path: str) -> bool:
@@ -571,7 +584,12 @@ class MaterializedVersion:
             row_count = int(meta.get("row_count") or 0)
             if row_count < 0 or row_count * _INDEX_RECORD.size != index_len:
                 _fail(_ARTIFACT_BAD)
-            mm = mmap.mmap(handle.fileno(), 0, access=mmap.ACCESS_READ)
+            try:
+                mm = mmap.mmap(handle.fileno(), 0, access=mmap.ACCESS_READ)
+            except MemoryError:
+                _fail(_CAPACITY.format(reason="映射只读物化文件所需内存不足"))
+            except OSError as exc:
+                _fail(_CAPACITY.format(reason=f"映射只读物化文件失败（{_read_reason(exc)}）"))
             if verify:
                 # 分块哈希：映射区整段切片会临时复制出与 payload 同阶的 bytes，把峰值
                 # 重新拉回「整份读入」的量级（§3.2.1 要求峰值只随当前批共增长）。
@@ -683,6 +701,14 @@ class MaterializedVersion:
         if self._closed:
             raise ValueError("物化句柄已关闭")
 
+    def _read_region(self, offset: int, length: int) -> bytes:
+        """从只读映射取一段字节。
+
+        唯一的"读映射"接缝：分类测试在这里注入 ENOSPC/EIO/映射失效，避免另造一条
+        不经过真实读路径的假分支。
+        """
+        return self._mm[offset : offset + length]
+
     def read_row(self, index: int) -> dict[str, Any]:
         """读第 `index` 行（0 起，支持负数）；只解这一段字节，不扫全表。"""
         self._ensure_open()
@@ -691,11 +717,20 @@ class MaterializedVersion:
             position += self.row_count
         if not 0 <= position < self.row_count:
             raise IndexError(f"行号超出范围：0..{self.row_count - 1}，请求 {index}")
-        offset, length = _INDEX_RECORD.unpack_from(
-            self._mm, self._index_offset + position * _INDEX_RECORD.size
-        )
-        start = self._rows_offset + int(offset)
-        blob = self._mm[start:start + int(length)]
+        try:
+            offset, length = _INDEX_RECORD.unpack(
+                self._read_region(
+                    self._index_offset + position * _INDEX_RECORD.size, _INDEX_RECORD.size
+                )
+            )
+            start = self._rows_offset + int(offset)
+            blob = self._read_region(start, int(length))
+        except OSError as exc:
+            # 映射在中途失效（基础文件被截断/换盘、页读 EIO）：可诊断，但仍是环境故障，
+            # 不能报成内容损坏（§3.2.3）
+            _fail(_IO_FAULT.format(reason=f"产物映射读取失败（{_read_reason(exc)}）"))
+        except (ValueError, struct.error):
+            _fail(_IO_FAULT.format(reason="产物映射已失效（基础文件被截断或卸载）"))
         if len(blob) != int(length):
             _fail(_ARTIFACT_BAD)
         try:

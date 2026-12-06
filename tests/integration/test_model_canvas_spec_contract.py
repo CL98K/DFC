@@ -377,7 +377,7 @@ async def _scenario_field_decl(api: support.Api, dsn: str) -> None:
         {
             "name": "at",
             "type": "datetime",
-            "default": {"present": True, "value": "2024-01-01 00:00:00"},
+            "default": {"present": True, "value": "2024-01-01T00:00:00.000000"},
         },
         {"name": "ok", "type": "bool", "key": True, "index": True, "business_name": "是否有效"},
     ]

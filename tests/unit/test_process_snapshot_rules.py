@@ -12,6 +12,8 @@
 
 from __future__ import annotations
 
+import os
+import time
 from datetime import datetime, timedelta, timezone
 
 import pytest
@@ -256,3 +258,185 @@ def test_collect_snapshot_recognizes_node_source_launchers(monkeypatch, tmp_path
     assert (quality, reason) == ("good", None)
     assert rows is not None
     assert {row["pid"]: row["component"] for row in rows} == {41: "worker", 42: "report"}
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Windows 进程 API 路径")
+def test_windows_collect_snapshot_lists_managed_processes() -> None:
+    """§3-66：Windows 节点没有 /proc 时也必须给出 good 快照，而不是 unknown。"""
+
+    rows, quality, reason = reporter.collect_snapshot()
+    assert (quality, reason) == ("good", None)
+    assert rows is not None
+    own = os.getpid()
+    mine = [row for row in rows if row["pid"] == own]
+    assert len(mine) == 1, rows
+    assert mine[0]["component"] == "report"
+    assert set(row["component"] for row in rows) <= {"report", "worker", "nats", "step"}
+    assert len(rows) <= reporter.MAX_SNAPSHOT_PROCESSES
+# --------------------------------------------------------------------------- #
+# 4. Windows 采集端：角色归属只由「可执行名 + 命令行」决定（§3-66 子场景）
+# --------------------------------------------------------------------------- #
+def _win_row(
+    pid: int,
+    name: str,
+    *,
+    ppid: int = 1,
+    cpu_seconds: float = 0.0,
+    rss: int = 0,
+    age_s: float = 300.0,
+    now: float | None = None,
+) -> dict[str, object]:
+    """一条 `_win_process_table()` 形状的表项（字段见 reporter._win_process_table）。"""
+    base = now if now is not None else time.time()
+    return {
+        "pid": pid,
+        "ppid": ppid,
+        "name": name,
+        "cpu_seconds": cpu_seconds,
+        "rss": rss,
+        "started": base - age_s,
+    }
+
+
+def test_windows_snapshot_without_python_processes_is_good(monkeypatch: pytest.MonkeyPatch) -> None:
+    """§3-66 / 契约 :1848：只有 dfc 自有守护进程、没有任何 python 时，快照仍然 good。
+
+    命令行只用来区分 python 进程的角色；表里没有 python 进程就不缺这份数据，
+    不能因为「取不到命令行」把整份快照降级成 unknown（那样节点会长期显示采集失败）。
+    """
+
+    monkeypatch.setattr(
+        reporter,
+        "_win_process_table",
+        lambda: [
+            _win_row(7001, "dfc-report.exe", ppid=1, cpu_seconds=2.0, rss=64 * 1024 * 1024),
+            _win_row(7002, "dfc-worker.exe", ppid=7001, cpu_seconds=5.0, rss=48 * 1024 * 1024),
+        ],
+    )
+    monkeypatch.setattr(reporter, "_win_process_cmdlines", lambda: None)
+
+    rows, quality, reason = reporter._collect_snapshot_windows(256)
+
+    assert (quality, reason) == ("good", None)
+    assert rows is not None
+    assert {row["pid"]: row["component"] for row in rows} == {7001: "report", 7002: "worker"}
+
+
+def test_windows_snapshot_clamps_cpu_pct_to_core_count(monkeypatch: pytest.MonkeyPatch) -> None:
+    """§3-66 / 架构 :4058：落库的 cpu_pct 是整数百分比，单进程不得超过整机逻辑核数 ×100。
+
+    表里的 cpu_seconds 是累计 CPU 时间；这里给一个「100 秒内烧掉 10000 秒 CPU」的不可能样本，
+    采集端必须把百分比夹到 100 × 逻辑核数，而不是把 10000 直接写进 INTEGER 列。
+    """
+
+    now = time.time()
+    monkeypatch.setattr(
+        reporter,
+        "_win_process_table",
+        lambda: [
+            _win_row(
+                7101,
+                "dfc-report.exe",
+                ppid=1,
+                cpu_seconds=10_000.0,
+                rss=64 * 1024 * 1024,
+                age_s=100.0,
+                now=now,
+            )
+        ],
+    )
+    monkeypatch.setattr(reporter, "_win_process_cmdlines", lambda: {7101: ["dfc-report.exe"]})
+    monkeypatch.setattr(reporter, "_win_cpu_count", lambda: 4)
+
+    rows, quality, reason = reporter._collect_snapshot_windows(256)
+
+    assert (quality, reason) == ("good", None)
+    assert rows is not None
+    assert len(rows) == 1
+    assert rows[0]["pid"] == 7101
+    # 100 秒内累积 10000 秒 CPU 时间 → 原始比例 10000%，夹到 4 核上限 400%。
+    assert rows[0]["cpu_pct"] == 400
+    assert 0 <= rows[0]["cpu_pct"] <= 100 * 4
+
+
+def test_windows_snapshot_refuses_when_cmdlines_unknown_and_python_present(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """§3-66 / 契约 :1848：有 python 进程却取不到命令行 → 整份 unknown，绝不猜角色。
+
+    命令行是区分 dfc_worker / dfc_report / step 子进程的唯一证据（架构 :1541 也禁止采集
+    无关进程的命令行与参数）；缺这份证据时给出 good 会把「不知道是什么」的行当成受管进程
+    报上去，因此必须整份 unknown 并带上原因。
+    """
+
+    monkeypatch.setattr(
+        reporter,
+        "_win_process_table",
+        lambda: [
+            _win_row(7201, "dfc-report.exe", ppid=1, cpu_seconds=1.0, rss=1024 * 1024),
+            _win_row(7202, "python.exe", ppid=7201, cpu_seconds=1.0, rss=1024 * 1024),
+        ],
+    )
+    monkeypatch.setattr(reporter, "_win_process_cmdlines", lambda: None)
+
+    rows, quality, reason = reporter._collect_snapshot_windows(256)
+
+    assert rows is None
+    assert quality == "unknown"
+    assert reason == "process_cmdline_unavailable"
+
+
+def test_windows_snapshot_with_empty_known_cmdlines_drops_unclassified_python(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """§3-66 / 契约 :1848：命令行「已知但为空」时，无法归类的 python 进程不进行，其余照常 good。
+
+    与上一条的区别在证据状态：命令行表取到了（不是 None），只是没有这个 pid 的条目——
+    这种进程归不到 report/worker/nats/step 任何一类，按「宁缺勿错」丢弃；dfc-report 自身
+    由可执行名就能归类，快照仍然是 good。
+    """
+
+    now = time.time()
+    monkeypatch.setattr(
+        reporter,
+        "_win_process_table",
+        lambda: [
+            _win_row(7301, "dfc-report.exe", ppid=1, cpu_seconds=1.0, rss=1024 * 1024, now=now),
+            _win_row(7302, "python.exe", ppid=7301, cpu_seconds=1.0, rss=1024 * 1024, now=now),
+        ],
+    )
+    monkeypatch.setattr(reporter, "_win_process_cmdlines", lambda: {})
+
+    rows, quality, reason = reporter._collect_snapshot_windows(256)
+
+    assert (quality, reason) == ("good", None)
+    assert rows is not None
+    assert [row["pid"] for row in rows] == [7301]
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Windows 进程 API 路径")
+def test_windows_collect_snapshot_rows_are_field_complete() -> None:
+    """§3-66：本机真实调用采集端，返回的每一行都要字段齐全、类型正确。
+
+    覆盖的是「接口对外可读」这一点（契约 :1848 的 processes 行、接口契约 :1351-1353 的
+    pid/component 口径）：上游渲染与落库都直接取 pid/component/name，缺字段或类型漂移
+    在下游才炸；quality/reason 也必须是字符串口径（reason 允许 None）。
+    """
+
+    rows, quality, reason = reporter.collect_snapshot()
+
+    assert isinstance(quality, str), quality
+    assert quality in {"good", "unknown"}, quality
+    assert reason is None or isinstance(reason, str), reason
+    assert rows is not None, f"本机应能采集到受管进程，实际 unknown({reason})"
+    assert len(rows) >= 1
+
+    own = [row for row in rows if row["pid"] == os.getpid()]
+    assert len(own) == 1, rows
+    assert own[0]["component"] == "report"
+
+    for row in rows:
+        assert {"pid", "component", "name"} <= set(row), row
+        assert isinstance(row["pid"], int) and row["pid"] > 0, row
+        assert row["component"] in {"report", "worker", "nats", "step"}, row
+        assert isinstance(row["name"], str) and row["name"], row

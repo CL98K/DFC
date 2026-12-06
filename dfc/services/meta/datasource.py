@@ -40,7 +40,7 @@ MAX_REMARK_LENGTH = 500
 _COLUMNS = (
     "id, name, type, type_label, host, db_name, db_user, cred_cipher, status,"
     " table_count, last_probe, remark, source_class, config, created_by,"
-    " created_at, updated_at, workspace_id, category_id, revision"
+    " workspace_id, category_id, revision"
 )
 
 #: 兼容字段：请求体里平铺出现的旧 SQL 形状。
@@ -81,8 +81,6 @@ def _row_object(row: dict[str, Any], category_names: dict[str, str] | None = Non
         "table_count": int(row["table_count"] or 0),
         "last_probe": _ts(row["last_probe"]),
         "remark": row["remark"] or "",
-        "created_at": _ts(row["created_at"]),
-        "updated_at": _ts(row["updated_at"]),
         "workspace_id": row["workspace_id"],
         "category_id": category_id,
         "category_name": (category_names or {}).get(str(category_id), ""),

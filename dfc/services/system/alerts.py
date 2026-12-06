@@ -281,14 +281,19 @@ _PLATFORM_TOKEN_RE = re.compile(r"^[a-z0-9][a-z0-9._:-]{0,199}$")
 _PLATFORM_RULE_RE = re.compile(r"^[a-z][a-z0-9_]{0,63}(\.[a-z0-9_]{1,64}){0,3}$")
 
 #: 五类目标 → 它们已登记的 rule_id（`docs/design/可观测性.md:216-233` §6.3）。
-#: broker 在 schema 侧没有可信事实源、也没有落库规则（`delta.sql` §12.5 的写者
-#: 白名单只有 host_budget），所以登记为空元组：探测结论仍然可观测，但不伪造
-#: 别的规则的告警。探测实现（含「缺失即 unknown」的闭集 reason_code）在
-#: `dfc/services/system/alert_targets.py`。
+#: broker 预算的三条规则已在 `dfc/services/monitor/write.py` 与
+#: `dfc/store/schema/delta.sql` §12.5 登记（差异文档第 42 条）；但 monitor 侧还没有
+#: 可信的 broker 事实源，所以**没有**评估接线：探测结论仍然可观测，登记值也不会被
+#: 用来伪造容量告警。目标 ID 固定为 `broker.primary`。探测实现（含「缺失即
+#: unknown」的闭集 reason_code）在 `dfc/services/system/alert_targets.py`。
 PLATFORM_TARGET_PROBE_RULES = {
     "identity": ("identity_invalid", "identity_unobserved"),
     "backup_chain": ("backup_chain_invalid", "backup_chain_unobserved"),
-    "broker": (),
+    "broker": (
+        "broker_budget_exceeded",
+        "broker_budget_hard_exceeded",
+        "broker_unobserved",
+    ),
     "host_budget": (
         "host_budget_exceeded",
         "host_budget_hard_exceeded",

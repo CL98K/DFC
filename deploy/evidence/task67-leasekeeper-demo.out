@@ -1,0 +1,16 @@
+== 阶段 1：业务阻塞 70s，租约是否仍在 30s 节奏续期 ==
+acquired epoch=1 ttl=90.0s renew_interval=30.0s
+t+0s   2026-12-05 20:13:03.602+00 owner=demo:1 epoch=1
+t+35s  2026-12-05 20:13:33.616+00 owner=demo:1 epoch=1   renewals=1
+t+70s  2026-12-05 20:14:03.632+00 owner=demo:1 epoch=1   renewals=2 lost=False
+rival acquire refused while held: 租约 scheduler/leasekeeper-demo 被其它实例持有，本实例转为待命
+released demo:1 on scope leasekeeper-demo
+== 阶段 2：本实例停续 → 租约到期 → 他人接管 → 本实例发现 taken_over ==
+acquired epoch=1 ttl=1.0s renew_interval=0.3333333333333333s
+alive: lost=False renewals=1 row=2026-12-05 20:12:44.968+00 owner=demo:1 epoch=1
+rival acquired after expiry epoch=2 owner=demo:2 row=2026-12-05 20:12:46.754+00 owner=demo:2 epoch=2
+{"ts": "2026-12-06 04:12:45", "event": "lease_lost", "role": "scheduler", "scope": "leasekeeper-demo-takeover", "owner_instance_id": "demo:1", "epoch": 1, "reason": "taken_over", "renewals": 1, "failures": 0}
+stale renew_once -> False lost=True reason=taken_over failures=0
+require_held raised LeaseLostError: 租约 scheduler/leasekeeper-demo-takeover 已不可续（taken_over），本实例停止受理新工作
+  isinstance LeaseHeldError=True EXIT_LEASE=4
+released demo:2 on scope leasekeeper-demo-takeover

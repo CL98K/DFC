@@ -32,6 +32,51 @@ from dfc.common import tempdir  # noqa: E402  （必须晚于 DFC_ENV 设置）
 
 tempdir.configure(child="pytest")
 
+# Windows 下的 pytest 临时目录兼容层（D-211）。
+# 本机（Windows + 受限令牌/宿主 ACL）用 mode 0700 建出来的目录**连创建者自己都
+# 进不去**：`os.mkdir(mode=0o700)` 成功，随后 `listdir`/建文件一律 WinError 5。
+# 产品代码早就绕开了这个坑（`dfc/services/resource/tabular.py` 的 D-211 注释），
+# 但 pytest 把 0700 硬编码在 `_pytest.tmpdir` 里（`getbasetemp` 的 `mkdir(mode=0o700)`
+# 与 `mktemp` 的 `make_numbered_dir(..., mode=0o700)`），于是所有 `tmp_path` 用例在
+# setup 阶段就 PermissionError——那不是用例失败，是脚手架建不出目录。
+# 这里只在 Windows 上把这两个入口的目录权限位放宽到 0777：只影响**测试**脚手架目录，
+# 不改产品语义，也不动任何断言。
+if os.name == "nt":  # pragma: no cover - 平台相关，Linux CI 走原生 0700
+    import tempfile as _tempfile
+    from pathlib import Path as _Path
+
+    from _pytest import pathlib as _pytest_pathlib
+    from _pytest import tmpdir as _pytest_tmpdir
+
+    _make_numbered_dir = _pytest_pathlib.make_numbered_dir
+
+    def _make_numbered_dir_open(*args, mode: int = 0o700, **kwargs):  # noqa: ANN001
+        return _make_numbered_dir(*args, mode=0o777, **kwargs)
+
+    _pytest_tmpdir.make_numbered_dir = _make_numbered_dir_open
+
+    def _getbasetemp(self):  # noqa: ANN001
+        if self._basetemp is not None:
+            return self._basetemp
+        if self._given_basetemp is not None:
+            given = self._given_basetemp
+            given.mkdir(parents=True, exist_ok=True)
+            self._basetemp = given.resolve()
+            return self._basetemp
+        root = _Path(
+            os.environ.get("PYTEST_DEBUG_TEMPROOT") or _tempfile.gettempdir()
+        ).resolve()
+        user = _pytest_tmpdir.get_user() or "unknown"
+        # 目录名加 `-open` 后缀：历史上（无本兼容层时）建出的 `pytest-of-<user>`
+        # 是 0700 的、连创建者都进不去且删不掉，不能复用它，否则会一直撞
+        # `listdir` 的 WinError 5。
+        rootdir = root.joinpath(f"pytest-of-{user}-open")
+        rootdir.mkdir(exist_ok=True)
+        self._basetemp = _make_numbered_dir_open(rootdir, "pytest-", mode=0o777)
+        return self._basetemp
+
+    _pytest_tmpdir.TempPathFactory.getbasetemp = _getbasetemp
+
 from dfc import config
 from dfc.services.auth import bootstrap as bootstrap_service
 from dfc.services.auth import perm
