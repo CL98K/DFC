@@ -139,7 +139,7 @@
                   <div class="cell-sub mono ellipsis">{{ row.current_version_id || '—' }}</div>
                 </template>
               </el-table-column>
-              <el-table-column label="操作" width="136" align="right" fixed="right">
+              <el-table-column label="操作" align="left" width="136" fixed="right" class-name="col-ops">
                 <template #default="{ row }">
                   <div class="row-actions">
                     <el-button link size="small" type="primary" @click="openDetail(row)">查看</el-button>
@@ -477,7 +477,7 @@
                   <el-table-column label="版本" width="76" align="right">
                     <template #default="{ row }"><span class="mono">{{ fmtInt(row.row_revision) }}</span></template>
                   </el-table-column>
-                  <el-table-column v-if="canWrite" label="操作" width="76" align="right">
+                  <el-table-column v-if="canWrite" label="操作" align="left" width="76" class-name="col-ops">
                     <template #default="{ row }">
                       <div class="row-actions">
                         <el-button size="small" link type="danger" @click="removeRow(row)">删除</el-button>
@@ -583,7 +583,7 @@
                     <el-table-column label="结束时间" width="168">
                       <template #default="{ row }"><span class="mono small">{{ dash(row.finished_at) }}</span></template>
                     </el-table-column>
-                    <el-table-column label="操作" width="72" align="right">
+                    <el-table-column label="操作" align="left" width="72" class-name="col-ops">
                       <template #default="{ row }">
                         <div class="row-actions">
                           <el-button link size="small" type="primary" @click="openReceipt(row)">明细</el-button>
@@ -1852,9 +1852,12 @@ async function submitImport() {
   if (importMode.value === 'replace') options.confirm_replace = true
   importing.value = true
   try {
+    // 导入是「写」：重试/回退一次不能变成第二次导入；api.upload 只有显式传 key 才加
+    // Idempotency-Key 头，后端校验并强制它（缺失即 400），此处与 /from-file 一致自己生成（F03）
     const data = await api.upload(`/resources/${encodeURIComponent(currentId.value)}/draft/import`, {
       file,
       fields: { options: JSON.stringify(options) },
+      idempotencyKey: newIdempotencyKey(),
     })
     ElMessage.success(`已导入 ${fmtInt(data?.imported_rows)} 行`)
     importVisible.value = false

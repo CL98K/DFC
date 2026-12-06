@@ -403,8 +403,27 @@ def resolve_pq_bin(explicit: str | None) -> Path:
     )
 
 
+#: DSN 里影响 TLS 的参数。`pg_dump` / `pg_restore` 没有 `--sslmode` 这类开关，只认
+#: 连接串或 libpq 环境变量，所以这些键要原样搬到 `PGSSL*` 环境变量上（见 `_tool_env`）。
+TLS_DSN_FIELDS: tuple[str, ...] = (
+    "sslmode",
+    "sslrootcert",
+    "sslcert",
+    "sslkey",
+    "sslcrl",
+    "sslcrldir",
+    "sslsni",
+)
+
+
 def dsn_fields(dsn: str) -> dict[str, str]:
-    """拆出 `pg_dump` 需要的连接字段（**不取口令**：口令只走 PGPASSWORD 环境变量）。"""
+    """拆出 `pg_dump` 需要的连接字段（**不取口令**：口令只走 PGPASSWORD 环境变量）。
+
+    TLS 参数（`sslmode` 与各类证书路径）一并带出：只留 host/port/user/dbname 时，
+    `pg_dump`/`pg_restore` 会丢掉 DSN 声明的 `sslmode=verify-full` 与证书，退回 libpq
+    默认 `prefer`（先明文再尝试 TLS）——线上「必须 TLS」的约定会被静默降级，而且台账
+    上看不出来（审计 N01）。
+    """
     data = pg_conninfo.conninfo_to_dict(dsn)
     fields = {
         "host": str(data.get("host") or os.environ.get("PGHOST") or "127.0.0.1"),
@@ -414,6 +433,10 @@ def dsn_fields(dsn: str) -> dict[str, str]:
     }
     if not fields["dbname"]:
         raise config.ConfigError("DSN 缺少 dbname，无法定位要备份的库")
+    for key in TLS_DSN_FIELDS:
+        value = data.get(key)
+        if value:
+            fields[key] = str(value)
     return fields
 
 
@@ -444,10 +467,20 @@ def _plain_conninfo(fields: dict[str, str], database: str) -> str:
     return f"{prefix}{fields['host']}:{fields['port']}/{database}"
 
 
-def _tool_env(password: str) -> dict[str, str]:
+def _tool_env(password: str, fields: dict[str, str] | None = None) -> dict[str, str]:
+    """外部工具的进程环境：口令只走 `PGPASSWORD`，TLS 参数走 `PGSSL*`。
+
+    `fields` 来自 `dsn_fields`；把 DSN 里的 TLS 参数写成 `PGSSLMODE`/`PGSSLROOTCERT` 等
+    环境变量，并且**在复制 os.environ 之后**写入——DSN 是这次连接的显式约定，不能被
+    环境里更弱的默认（例如 `PGSSLMODE=prefer`）悄悄改回去（审计 N01）。
+    """
     env = dict(os.environ)
     if password:
         env["PGPASSWORD"] = password
+    for key in TLS_DSN_FIELDS:
+        value = (fields or {}).get(key)
+        if value:
+            env[f"PG{key.upper()}"] = str(value)
     env.setdefault("PGCONNECT_TIMEOUT", "10")
     return env
 
@@ -884,7 +917,7 @@ async def run_backup(
 
     fields = dsn_fields(dsn)
     password = dsn_password(dsn)
-    env = _tool_env(password)
+    env = _tool_env(password, fields)
     version = await _schema_version(db)
     run = await ledger.record_run(
         db,
@@ -1315,7 +1348,7 @@ class _LiveDrillRunner:
         self.drill_db = drill_db
         self.run = dict(run or {})
         self.drill_dsn = swap_database(dsn, drill_db)
-        self.env = _tool_env(dsn_password(dsn))
+        self.env = _tool_env(dsn_password(dsn), self.fields)
         self.created = False
         self.expected_checksum = ""
         self.source_counts: dict[str, int] = {}

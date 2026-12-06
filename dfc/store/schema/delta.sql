@@ -2148,4 +2148,66 @@ CREATE INDEX IF NOT EXISTS ix_maintenance_window_component
     ON public.dfc_maintenance_window (component, ends_at)
     WHERE cancelled_at IS NULL;
 
+--
+-- 独立节点心跳游标（接口 §9.13.0，定稿 83）：每个 (node_id, principal, boot_id) 一条。
+-- 存在的理由：普通 reports 不再推进 heartbeat_at，心跳必须有独立、可重放的防重放游标，
+-- 否则「同序号重放延命」「旧 boot 复活」都无从判定。
+--
+
+CREATE TABLE IF NOT EXISTS public.dfc_node_heartbeat_cursor (
+    node_id text NOT NULL,
+    principal text NOT NULL,
+    boot_id text NOT NULL,
+    last_heartbeat_seq bigint NOT NULL,
+    last_nonce text NOT NULL,
+    payload_sha256 text NOT NULL,
+    last_received_at timestamp with time zone NOT NULL,
+    last_receipt jsonb NOT NULL,
+    closed_at timestamp with time zone,
+    CONSTRAINT ck_node_heartbeat_cursor_seq CHECK ((last_heartbeat_seq > 0)),
+    CONSTRAINT pk_node_heartbeat_cursor PRIMARY KEY (node_id, principal, boot_id)
+);
+
+COMMENT ON TABLE public.dfc_node_heartbeat_cursor IS
+    '独立节点心跳的防重放游标：键 (node_id, principal, boot_id)，与 report_seq 通道完全分离；closed_at 非空即 tombstone，旧 boot 不得复活';
+COMMENT ON COLUMN public.dfc_node_heartbeat_cursor.last_heartbeat_seq IS
+    '已接受的最大心跳序号（1..2^63-1，严格递增，允许缺号）';
+COMMENT ON COLUMN public.dfc_node_heartbeat_cursor.last_nonce IS
+    '最近一次新序号所用的 nonce；相同 nonce 配新序号即 node.report_conflict';
+COMMENT ON COLUMN public.dfc_node_heartbeat_cursor.payload_sha256 IS
+    '该序号心跳体的规范摘要：同序号同摘要为重放（回 200 原回执），不同摘要为 node.report_conflict';
+COMMENT ON COLUMN public.dfc_node_heartbeat_cursor.last_received_at IS
+    '服务端取锁后的数据库实际时钟；心跳推进与该时间戳取同一个值';
+COMMENT ON COLUMN public.dfc_node_heartbeat_cursor.last_receipt IS
+    '首次接受时返回给客户端的回执原文；重放必须逐字回放，不得因时间推移重新计算';
+COMMENT ON COLUMN public.dfc_node_heartbeat_cursor.closed_at IS
+    'boot 关闭时刻（tombstone）；非空后该 boot 的后续心跳一律 node.report_out_of_order';
+
+-- O09 求值上下文（`docs/design/数织云DFC架构设计.md:712`：dfc-eval-context-v1）。
+-- 受理时与执行身份**同事务原子写入**，此后只读：seed_hex 是 CSPRNG 32 字节的小写
+-- 十六进制，clock_ms 是受理时刻的毫秒，rng_algorithm 是运行期逐字校验的算法名。
+-- 历史执行（本列上线前受理）保持 NULL，派工侧须显式放行才允许以不可重放方式继续。
+ALTER TABLE public.dfc_execution ADD COLUMN IF NOT EXISTS eval_context jsonb;
+
+ALTER TABLE public.dfc_execution DROP CONSTRAINT IF EXISTS ck_execution_eval_context;
+ALTER TABLE public.dfc_execution ADD CONSTRAINT ck_execution_eval_context CHECK (
+    eval_context IS NULL
+    OR (
+        jsonb_typeof(eval_context) = 'object'
+        AND eval_context ? 'version'
+        AND eval_context ? 'clock_ms'
+        AND eval_context ? 'seed_hex'
+        AND eval_context ? 'rng_algorithm'
+        AND eval_context ? 'eval_identity'
+        AND jsonb_typeof(eval_context -> 'version') = 'number'
+        AND jsonb_typeof(eval_context -> 'clock_ms') = 'number'
+        AND jsonb_typeof(eval_context -> 'seed_hex') = 'string'
+        AND jsonb_typeof(eval_context -> 'rng_algorithm') = 'string'
+        AND jsonb_typeof(eval_context -> 'eval_identity') = 'array'
+    )
+);
+
+COMMENT ON COLUMN public.dfc_execution.eval_context IS
+    '受理时原子冻结的求值上下文（dfc-eval-context-v1）：{version,clock_ms,seed_hex,rng_algorithm,eval_identity}；只读，运行期据此派生 $random/$shuffle 与 $now，不得重算';
+
 COMMIT;

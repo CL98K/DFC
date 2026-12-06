@@ -192,7 +192,7 @@
                   </template>
                 </template>
               </el-table-column>
-              <el-table-column label="操作" width="116" align="right" fixed="right">
+              <el-table-column label="操作" align="left" width="116" fixed="right" class-name="col-ops">
                 <template #default="{ row }">
                   <!-- 行操作只留「编辑 / 删除」：详情靠点行打开；维护操作、进程快照、
                        日志、终端、凭据、派工开关都在详情的「操作」标签页里。 -->
@@ -308,7 +308,7 @@
                 <div class="ov-item">
                   <div class="ov-k">组件</div>
                   <div class="ov-v"><span class="pill" :class="headerComponent.pill">{{ headerComponent.text }}</span></div>
-                  <div class="ov-s">固定 dfc-worker / dfc-report / NATS；alive 不等于 ready</div>
+                  <div class="ov-s">alive 不等于 ready</div>
                 </div>
                 <div class="ov-item">
                   <div class="ov-k">派工</div>
@@ -335,14 +335,14 @@
                 <div class="df"><dt>SSH 端口</dt><dd class="mono">{{ dash(detailRow.ssh_port) }}</dd></div>
                 <div class="df"><dt>平台</dt><dd>{{ detailRow.os || '未上报（节点上线后自动填充）' }}</dd></div>
                 <div class="df"><dt>架构</dt><dd>{{ detailRow.arch || '未上报（节点上线后自动填充）' }}</dd></div>
-                <div class="df df-full"><dt>安装目录</dt><dd class="mono break-all">{{ detailRow.install_dir || '—' }}</dd></div>
                 <div class="df"><dt>逻辑核数</dt><dd>
                   {{ coresText(detailRow) }}
                   <span v-if="hasLegacyCores(detailRow)" class="dim small">（旧口径 {{ detailRow.cpu_cores }} 核）</span>
                 </dd></div>
-                <div class="df"><dt>运行中步骤</dt><dd>{{ runningText(detailRow) }}</dd></div>
+                <div class="df df-full"><dt>安装目录</dt><dd class="mono break-all">{{ detailRow.install_dir || '—' }}</dd></div>
+                <div class="df df-row-start"><dt>运行中步骤</dt><dd>{{ runningText(detailRow) }}</dd></div>
                 <div class="df"><dt>已排步骤</dt><dd>{{ stepsText(detailRow) }}</dd></div>
-                <div class="df"><dt>节点版本</dt><dd class="mono">{{ dash(detailRow.version) }}</dd></div>
+                <div class="df df-row-start"><dt>节点版本</dt><dd class="mono">{{ dash(detailRow.version) }}</dd></div>
                 <div class="df"><dt>控制修订</dt><dd class="mono">{{ dash(detailRow.control_revision) }}</dd></div>
                 <div class="df"><dt>凭据更新时间</dt><dd>
                   {{ stampText(detailRow.credentials_updated_at) }}
@@ -1201,12 +1201,16 @@ async function batchDelete() {
     return
   }
   batchBusy.value = 'delete'
-  let ok = 0
+  // DELETE /nodes/{id} 只有「从未装成功」才同步清理回 200 state=deleted；
+  // 其余只登记一条 kind=uninstall 的维护记录回 202，真正停服务/卸载由执行器完成（F22）
+  let cleaned = 0
+  let scheduled = 0
   let failed = 0
   for (const row of targets) {
     try {
-      await deleteNode(row.id, { expectedRevision: row.control_revision ?? row.revision })
-      ok += 1
+      const res = await deleteNode(row.id, { expectedRevision: row.control_revision ?? row.revision })
+      if (res?.state === 'deleted') cleaned += 1
+      else scheduled += 1
     } catch (e) {
       failed += 1
     }
@@ -1214,10 +1218,19 @@ async function batchDelete() {
   batchBusy.value = ''
   clearBatch()
   await reloadFresh()
+  const parts = []
+  // 202 只代表「已受理」：节点行还在，真正停服务/卸载由执行器在后台做，
+  // 文案不能写成「已删除」，否则用户以为节点没了、实际还在派工（F22）
+  if (scheduled) parts.push(`已受理下线 ${scheduled} 个（后台处理中）`)
+  if (cleaned) parts.push(`已直接清理 ${cleaned} 个（从未安装成功）`)
+  if (failed) parts.push(`失败 ${failed} 个（原因见单条删除）`)
+  const text = `批量删除：${parts.join('，')}。`
   if (failed) {
-    ElMessage.warning(`批量删除完成：成功 ${ok} 个，失败 ${failed} 个（原因见单条删除）。`)
+    ElMessage.warning(scheduled ? `${text}登记的节点要等执行器完成卸载，进度见「维护操作」。` : text)
+  } else if (scheduled) {
+    ElMessage.success(`${text}真正停服务与卸载由执行器完成，进度见「维护操作」。`)
   } else {
-    ElMessage.success(`已删除 ${ok} 个节点。`)
+    ElMessage.success(text)
   }
 }
 
@@ -1623,6 +1636,11 @@ const PROC_REASON_TEXT = {
   proc_unavailable: '节点暂时拿不到进程信息。',
   uptime_unreadable: '节点读不到进程的运行时长。',
   stale: '采样已超过 180 秒，不再算有效数据。',
+  cpu_first_sample: '本次只建基线，CPU 占比下一轮才有。',
+  cpu_identity_changed: '进程身份变化，按新进程重新取样。',
+  cpu_interval_invalid: '采样间隔为 0/负/超过 180 秒，本轮无效。',
+  cpu_counter_regressed: '进程 CPU 计数回退，本轮结果作废。',
+  cpu_sample_not_finite: '采样值不是有限数，本轮无效。',
 }
 const PROC_QUALITY_TEXT = { valid: '有效', ok: '有效', unknown: '不可用' }
 
@@ -1696,6 +1714,16 @@ function openDetail(row) {
   opsItems.value = []
   opsError.value = null
   opsLoaded.value = false
+}
+
+// 深链打开：`?node=<id>[&tab=<name>]` 指定的详情，标签可选（告警目标跳转：组件→components、容量→capacity）
+function openDeepDetail(row) {
+  openDetail(row)
+  const deepTab = String(route.query.tab || '')
+  if (['overview', 'capacity', 'preflight', 'components', 'ops'].includes(deepTab)) {
+    detailTab.value = deepTab
+    onDetailTab(deepTab)
+  }
 }
 
 // 抽屉头部「组件」徽标：优先用页签里刚拉到的明细，其次用列表懒加载缓存，最后写读取中
@@ -2573,15 +2601,20 @@ onMounted(async () => {
   const deepNodeId = String(route.query.node || '')
   if (deepNodeId) {
     const hit = rows.value.find((r) => r.id === deepNodeId)
-    if (hit) {
-      openDetail(hit)
-      // 深链可指定详情标签（告警目标跳转：组件→components、容量→capacity）
-      const deepTab = String(route.query.tab || '')
-      if (['overview', 'capacity', 'preflight', 'components', 'ops'].includes(deepTab)) {
-        detailTab.value = deepTab
-        onDetailTab(deepTab)
+    if (hit) openDeepDetail(hit)
+    else {
+      // 节点可能不在当前页/当前筛选里：按 id 直取详情再开抽屉，避免深链在翻页、
+      // 筛选、或目标行不在首页时直接落到「未找到」。GET /nodes/{id} 是普通读取，
+      // 墓碑详情只对 super / auditor 开放，故这里不带 include_deleted。
+      try {
+        const node = await api.get(`/nodes/${encodeURIComponent(deepNodeId)}`)
+        if (node?.id) openDeepDetail(node)
+        else ElMessage.info('未找到该节点，可能已删除。')
+      } catch (e) {
+        const info = errInfo(e)
+        ElMessage.info(info?.message || '未找到该节点，可能已删除。')
       }
-    } else ElMessage.info('未找到该节点，可能已删除或不在当前一页。')
+    }
   }
   // 订阅与上面那次 HTTP 用同一 page/size/filter，拿到的才是同一页
   client.subscribe([subscribeParams()])
@@ -2603,7 +2636,9 @@ onBeforeUnmount(() => {
 }
 .detail-fields {
   display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
+  /* 三列分组：名称/地址/SSH端口 · 平台/架构/逻辑核数 · 安装目录(整行) ·
+     运行中/已排 · 节点版本/控制修订/凭据更新时间 */
+  grid-template-columns: repeat(3, minmax(0, 1fr));
   gap: 10px 20px;
   margin: 0 0 12px;
   padding: 14px 16px;
@@ -2613,6 +2648,24 @@ onBeforeUnmount(() => {
 }
 .detail-fields .df-full {
   grid-column: 1 / -1;
+}
+/* 指定从第 1 列起：与上一行的整行格配合，强制本组从新行开始 */
+.detail-fields .df-row-start {
+  grid-column-start: 1;
+}
+/* 窄屏回退：抽屉在 1080px 以下挤压时降到两列，手机宽度降到单列 */
+@media (max-width: 1100px) {
+  .detail-fields {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+@media (max-width: 760px) {
+  .detail-fields {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .detail-fields .df-row-start {
+    grid-column-start: auto;
+  }
 }
 .detail-fields dt {
   font-size: 12px;

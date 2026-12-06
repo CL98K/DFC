@@ -1586,6 +1586,11 @@ async def validate_model(db: Any, user: dict, model_id: str, body: dict) -> dict
         # 形状过关后再查图语义（算子版本可用、参数绑定、端口与类型连通），
         # 两类问题合并进同一项检查，检查项数量与顺序保持不变（D-127）。
         problem = await model_service.graph_semantics_problem(db, nodes, edges)
+    # lookup 能力门禁（架构 :318）：维表解析器/真实索引尚未接线时，发布预检就要看得见，
+    # 不能等发布物跑到运行期才以 `rejected` 暴露。并进同一项检查，检查项数量不变。
+    lookup_problem = model_service.lookup_gate_problem(nodes)
+    if lookup_problem is not None:
+        problem = f"{problem}；{lookup_problem}" if problem else lookup_problem
     checks.append(
         {
             "name": "画布结构",
@@ -2209,13 +2214,147 @@ async def grayscale(
     }
 
 
+#: 血缘回填的**持久意图**与完成标记（审查 B22）。`dfc_ops_event` 是追加型运维
+#: 事件流，本身没有 jsonb 列，所以载荷用固定格式的 `safe_message` 承载
+#: （`_LINEAGE_INTENT_MESSAGE`），写读两侧共用同一个格式串，不靠猜测解析。
+LINEAGE_PENDING_EVENT = "lineage.backfill_pending"
+LINEAGE_DONE_EVENT = "lineage.backfill_done"
+_LINEAGE_INTENT_MESSAGE = "lineage_backfill release=%s"
+
+
+def _lineage_intent_message(release: str) -> str:
+    return _LINEAGE_INTENT_MESSAGE % (release or "")
+
+
+def _lineage_intent_release(message: str | None) -> str:
+    """从意图行的 `safe_message` 里取回 release；格式不合返回空串（跳过该行）。"""
+    text = str(message or "")
+    marker = "release="
+    at = text.find(marker)
+    if at < 0:
+        return ""
+    return text[at + len(marker) :].strip()
+
+
+async def _record_lineage_intent(
+    db: Any,
+    *,
+    flow_id: str,
+    release: str,
+    event_code: str,
+    level: str,
+    message: str,
+) -> bool:
+    """把一个血缘回填意图/结果写进 `dfc_ops_event`（可观察、可重放）。
+
+    写不进去（表结构变更、流程没有归属空间）不能让发布失败：返回 False 并留日志，
+    调用方已有 `log` 兜底。`scope='workspace'` 是表级约束要求的组合
+    （`ck_ops_event_scope_consistency`：平台作用域不允许带 `flow_id`）。
+    """
+    try:
+        row = await db.fetch_one(
+            "SELECT workspace_id FROM dfc_flow WHERE id = %s", (flow_id,)
+        )
+        workspace_id = str((row or {}).get("workspace_id") or "")
+        if not workspace_id:
+            log.warning("血缘回填意图无法落库（流程没有归属空间）：%s", flow_id)
+            return False
+        await db.execute(
+            "INSERT INTO dfc_ops_event (scope, workspace_id, flow_id, role, instance_id,"
+            " component, event_code, level, ts, trace_id, safe_message)"
+            " VALUES ('workspace', %s, %s, 'worker', 'publication', 'publication',"
+            " %s, %s, %s, %s, %s)",
+            (
+                workspace_id,
+                flow_id,
+                event_code,
+                level,
+                timeutil.utcnow(),
+                ids.new_trace_id(),
+                message,
+            ),
+        )
+        return True
+    except Exception as exc:  # noqa: BLE001 —— 意图落库失败也不能拖垮发布
+        log.warning("血缘回填意图落库失败（%s）：%s: %s", event_code, flow_id, exc)
+        return False
+
+
+async def pending_lineage_backfills(db: Any, *, limit: int = 50) -> list[dict[str, str]]:
+    """仍然待回填的 `(flow_id, release)`：有 pending 意图、还没有 done 标记的行。
+
+    同一 `(flow_id, release)` 只取一行（`backfill_release` 本身按 release 幂等，
+    重复重放不会写出重复血缘行），按最早失败时间先来先重试。
+    """
+    rows = await db.fetch_all(
+        "SELECT e.flow_id AS flow_id, min(e.safe_message) AS message"
+        " FROM dfc_ops_event e"
+        " WHERE e.event_code = %s"
+        "   AND NOT EXISTS ("
+        "     SELECT 1 FROM dfc_ops_event d"
+        "     WHERE d.event_code = %s AND d.flow_id = e.flow_id"
+        "       AND d.safe_message = e.safe_message)"
+        " GROUP BY e.flow_id, e.safe_message"
+        " ORDER BY min(e.ts) ASC LIMIT %s",
+        (LINEAGE_PENDING_EVENT, LINEAGE_DONE_EVENT, max(1, min(int(limit), 500))),
+    )
+    pending: list[dict[str, str]] = []
+    for row in rows:
+        release = _lineage_intent_release(row.get("message"))
+        if not release:
+            continue
+        pending.append({"flow_id": str(row.get("flow_id") or ""), "release": release})
+    return pending
+
+
+async def retry_pending_lineage_backfills(db: Any, *, limit: int = 50) -> dict[str, int]:
+    """重试待办的血缘回填（发布链路的补偿入口）。
+
+    每次运行最多处理 `limit` 条；成功才写 `done` 标记，失败保留原 pending 意图
+    （不重复插入，避免事件流无界增长），下次还会被捞出来——所以「回填失败」
+    是可观察、可补偿的，而不是只留一行日志。
+    """
+    from dfc.services.lineage import writer as lineage_writer
+
+    pending = await pending_lineage_backfills(db, limit=limit)
+    succeeded = 0
+    failed = 0
+    for item in pending:
+        try:
+            await lineage_writer.backfill_release(
+                db, flow_id=item["flow_id"], release=item["release"]
+            )
+        except Exception as exc:  # noqa: BLE001 —— 单条失败不阻断其它待办
+            failed += 1
+            log.warning(
+                "血缘回填重试仍失败（保留待办）：%s@%s: %s",
+                item["flow_id"],
+                item["release"],
+                exc,
+            )
+            continue
+        succeeded += 1
+        await _record_lineage_intent(
+            db,
+            flow_id=item["flow_id"],
+            release=item["release"],
+            event_code=LINEAGE_DONE_EVENT,
+            level="INFO",
+            message=_lineage_intent_message(item["release"]),
+        )
+    return {"pending": len(pending), "succeeded": succeeded, "failed": failed}
+
+
 async def backfill_flow_lineage(db: Any, *, flow_id: str, release: str) -> dict | None:
     """发布成功后回填这一版的血缘（`dfc_lineage_field` / `dfc_lineage_unknown`）。
 
     血缘是发布的**副产品**，不是发布的前置条件：套件里没有冻结快照、解析器崩了，
-    都不该把已经成功的发布打成失败。所以整段包在 try 里，只记一条告警。
-    回填本身按 release 幂等（`writer.backfill_release` 会先删自动行再插），
-    重试/重放不会写出重复行。
+    都不该把已经成功的发布打成失败。所以整段包在 try 里。
+
+    失败时**不能只记一行日志**（审查 B22）：这里顺手把「这版血缘待回填」写成一条
+    持久意图（`LINEAGE_PENDING_EVENT`），由 `retry_pending_lineage_backfills`
+    重放（`writer.backfill_release` 按 release 幂等，重试不会写出重复行）。
+    意图落库本身失败时仍有 `log.error`，不静默吞掉。
     """
     try:
         from dfc.services.lineage import writer as lineage_writer
@@ -2224,7 +2363,17 @@ async def backfill_flow_lineage(db: Any, *, flow_id: str, release: str) -> dict 
             db, flow_id=flow_id, release=release
         )
     except Exception as exc:  # noqa: BLE001 —— 血缘不允许拖垮发布
-        log.warning("发布后血缘回填失败（忽略，不影响发布）：%s: %s", flow_id, exc)
+        log.error(
+            "发布后血缘回填失败（已记待办，不影响发布）：%s@%s: %s", flow_id, release, exc
+        )
+        await _record_lineage_intent(
+            db,
+            flow_id=flow_id,
+            release=release,
+            event_code=LINEAGE_PENDING_EVENT,
+            level="WARN",
+            message=_lineage_intent_message(release),
+        )
         return None
 
 
@@ -2571,6 +2720,16 @@ async def reconcile(
 # --- flow 快照恢复 --------------------------------------------------------
 
 
+def _restore_missing(step_id: str, what: str) -> ApiError:
+    """快照缺料按「恢复不可用」拒绝（409 `flow.restore_unavailable`），
+
+    而不是把半截草稿交给 `_prepare_body` 变成 400 `flow.invalid`：后者在客户看来
+    是「你的请求不合法」，与事实（快照本身不完整）不符，也没告诉调用方该重发
+    新快照还是联系谁。
+    """
+    return ApiError("flow.restore_unavailable", f"快照中步骤 {step_id} 的{what}缺失，不能恢复")
+
+
 def _flow_steps_from_snapshot(snapshot: dict) -> tuple[list[dict], list[dict]]:
     layout = {item.get("step_id"): item for item in (snapshot.get("layout") or {}).get("steps") or []}
     steps = []
@@ -2594,30 +2753,63 @@ def _flow_steps_from_snapshot(snapshot: dict) -> tuple[list[dict], list[dict]]:
             if isinstance(sink, dict):
                 write = dict(sink.get("write_json") or {})
                 write.setdefault("ds_id", sink.get("datasource_id"))
-                write.setdefault("mapping", sink.get("mapping") or {})
-                write.setdefault("mode", sink.get("write_policy") or "upsert")
+                # B4/#6：不给缺料补空值。`write.mapping` 在草稿合同里必须非空
+                # （`flow_service._normalize_write:419-421`），补一个 `{}` 只会把
+                # 「快照缺证明」推迟成 400 invalid；这里只回落到快照 sink 上真实
+                # 存在的映射，缺了就由下面的检查按 409 拒绝。
+                sink_mapping = sink.get("mapping")
+                if "mapping" not in write and isinstance(sink_mapping, dict) and sink_mapping:
+                    write["mapping"] = dict(sink_mapping)
+                write_policy = sink.get("write_policy")
+                if "mode" not in write and isinstance(write_policy, str) and write_policy:
+                    write["mode"] = write_policy
             elif isinstance(node.get("write"), dict):
                 write = dict(node["write"])
-        if kind == "extract" and read is None:
-            raise ApiError("flow.restore_unavailable", f"快照中步骤 {step_id} 缺少外部源定义，不能恢复")
-        if kind == "load" and write is None:
-            raise ApiError("flow.restore_unavailable", f"快照中步骤 {step_id} 缺少目标定义，不能恢复")
+        if kind == "extract":
+            if read is None:
+                raise ApiError("flow.restore_unavailable", f"快照中步骤 {step_id} 缺少外部源定义，不能恢复")
+            if not str(read.get("ds_id") or "").strip():
+                raise _restore_missing(step_id, "外部源 ds_id")
+        if kind == "load":
+            if write is None:
+                raise ApiError("flow.restore_unavailable", f"快照中步骤 {step_id} 缺少目标定义，不能恢复")
+            if not str(write.get("ds_id") or "").strip():
+                raise _restore_missing(step_id, "目标 ds_id")
+            if not str(write.get("table") or "").strip():
+                raise _restore_missing(step_id, "目标 table")
+            mapping = write.get("mapping")
+            if not isinstance(mapping, dict) or not mapping:
+                raise _restore_missing(step_id, "写入映射（write.mapping）")
         model = node.get("model")
         model_ref = f"{model['id']}@{model['version']}" if isinstance(model, dict) else (node.get("model_ref") or None)
-        steps.append(
-            {
-                "id": step_id,
-                "name": str(node.get("name") or step_id),
-                "kind": kind,
-                "model_ref": model_ref,
-                "read": read,
-                "write": write,
-                "x": frame.get("x") or 0,
-                "y": frame.get("y") or 0,
-                "w": frame.get("w") or 0,
-                "h": frame.get("h") or 0,
-            }
-        )
+        step: dict[str, Any] = {
+            "id": step_id,
+            "name": str(node.get("name") or step_id),
+            "kind": kind,
+            "model_ref": model_ref,
+            "read": read,
+            "write": write,
+            "x": frame.get("x") or 0,
+            "y": frame.get("y") or 0,
+            "w": frame.get("w") or 0,
+            "h": frame.get("h") or 0,
+        }
+        # B17：快照节点把 parallelism / shards 放在**顶层**（`flow_service.step_payload`
+        # `:220-244` 把它们从 read_json / write_json 里摘出来放回顶层，所以 read / write
+        # 里没有这两个键）。恢复时必须原样带回，否则 `_prepare_body` 收到 None，草稿的
+        # 抽取并发与写入分片声明会被静默降成 1——草稿看着没变，发布出去的行为却变了。
+        # `topic_out` 相反：它是某一次 run 的冻结模板（dfc.<run_id>.{execution_id}.<step>），
+        # 搬进草稿会把一次执行的 run_id 焊死，故故意不恢复（草稿保持「没有覆盖」）。
+        # 草稿只在 >1 时才把这两个端口落库（`flow_service.step_payload:237-242`），
+        # 所以 0/负数/布尔一律不还原：塞进去会被 `_port()` 判非法，把快照缺料
+        # 变成一条看不懂的 400。
+        parallelism = node.get("parallelism")
+        if isinstance(parallelism, int) and not isinstance(parallelism, bool) and parallelism >= 2:
+            step["parallelism"] = parallelism
+        shards = node.get("shards")
+        if isinstance(shards, int) and not isinstance(shards, bool) and shards >= 2:
+            step["shards"] = shards
+        steps.append(step)
     edges = [
         {
             # §9.4 冻结 release 快照用 from/to；A.1.12 flow 快照用 from_step/to_step。

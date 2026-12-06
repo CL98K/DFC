@@ -1317,8 +1317,9 @@ async def _advance_node_sample(
     本模块唯一能落地的「不得分配任务」闸门：`dispatch.pick_node`、
     `dispatch.lease_pending_steps`、`reservation.pick_node_for_stage` 以及租约表写入都要求
     `status='online'`，不碰那三个文件也能立刻停止派工。`reported=False`（旧客户端没带这一块）
-    按不阻断处理，理由见 `_environment_check`。采样列（`sampled_at`/`heartbeat_at`）照常推进：
-    这份报告在序号与时钟上合法，节点还活着，只是**未就绪**。
+    按不阻断处理，理由见 `_environment_check`。采样列（`sampled_at`）照常推进：这份报告在
+    序号与时钟上合法、样本可信，只是**未就绪**。`heartbeat_at` 不在这里——§9.13.0
+    「普通 reports 永不推进 heartbeat_at 或续租」，节点活着由独立心跳通道证明。
     """
     capacity = _json_obj(payload.get("capacity"))
     components = _json_obj(payload.get("components"))
@@ -1388,8 +1389,9 @@ async def _advance_node_sample(
         + state_sql
         # 时间列单调推进：跨实例并发/乱序上报时较早的 received_at 不得覆盖较晚值
         # （契约 §6 node.report：旧快照不覆盖新状态；PG 的 GREATEST 忽略 NULL）。
-        + "heartbeat_at = GREATEST(heartbeat_at, %s), "
-        "sampled_at = GREATEST(sampled_at, %s), "
+        # `heartbeat_at` **不在这里**：§9.13.0「普通 reports 永不推进 heartbeat_at 或续租」，
+        # 该列的唯一写入方是独立心跳通道（`heartbeat_ingest.accept_heartbeat`）。
+        + "sampled_at = GREATEST(sampled_at, %s), "
         "sample_attempt_at = GREATEST(sample_attempt_at, %s), "
         "cpu_pct = COALESCE(%s, cpu_pct), mem_mb = COALESCE(%s, mem_mb), "
         "cpu_logical_cores = COALESCE(%s, cpu_logical_cores), mem_total_mb = COALESCE(%s, mem_total_mb), "
@@ -1401,7 +1403,6 @@ async def _advance_node_sample(
         "last_error = %s WHERE id = %s",
         state_params
         + (
-            received_at,
             received_at,
             received_at,
             capacity.get("cpu_pct"),
@@ -2397,6 +2398,80 @@ async def _backup_dependency(handle: Any, *, alive: bool) -> dict[str, Any]:
     }
 
 
+#: worker 隔离状态在本服务的**登记闭集**：首版只允许 ``unknown``。
+#:
+#: 契约（``docs/design/可观测性.md:112-114``、§5.3 第 23 条）要求
+#: ``dependencies.worker_isolation`` 只是服务主机的信息投影：worker 跑在 NODE 主机、
+#: 由节点 OS/servicectl 监管，控制面不观测它的进程，因此**不支持** ``not_provided``，
+#: 也不允许 ``ok/isolated/verified``。真正的隔离证据只能由目标 NODE 的受信 OS 入口
+#: 与 worker 本地执行门产生，report 仅转送、不得自报提升；闭集外的一切（含自报字符串）
+#: 一律回落成 ``unknown``，避免把别人的说法投影成我们的结论。
+WORKER_ISOLATION_STATES: frozenset[str] = frozenset({"unknown"})
+
+#: 明确**不得**当作 PASS 的 worker 隔离状态（§5.3 第 23 条点名四项 + 失败类）。
+WORKER_ISOLATION_NON_PASS: frozenset[str] = frozenset(
+    {
+        "unknown",
+        "missing",
+        "partial",
+        "unavailable",
+        "error",
+        "failed",
+        "not_isolated",
+    }
+)
+
+
+def worker_isolation_projection(state: object = None) -> dict[str, str]:
+    """把任意来源的 worker 隔离状态投影成登记闭集（当前恒 ``unknown``）。
+
+    返回值只含 ``state``：契约不允许这里带自由 ``detail``（那会把「控制面看到了什么」
+    写成一坨不可核对、也没人能担保的散文）。``state`` 落在闭集外——包括探针判据里的
+    PASS 词、NODE 侧自报字符串、非字符串输入——一律投影回 ``unknown``，绝不猜。
+    """
+    text = _text(state).strip().lower()
+    if text not in WORKER_ISOLATION_STATES:
+        text = "unknown"
+    return {"state": text}
+
+
+#: worker 隔离状态在本服务的**登记闭集**：首版只允许 ``unknown``。
+#:
+#: 契约（``docs/design/可观测性.md:112-114``、§5.3 第 23 条）要求
+#: ``dependencies.worker_isolation`` 只是服务主机的信息投影：worker 跑在 NODE 主机、
+#: 由节点 OS/servicectl 监管，控制面不观测它的进程，因此**不支持** ``not_provided``，
+#: 也不允许 ``ok/isolated/verified``。真正的隔离证据只能由目标 NODE 的受信 OS 入口
+#: 与 worker 本地执行门产生，report 仅转送、不得自报提升；闭集外的一切（含自报字符串）
+#: 一律回落成 ``unknown``，避免把别人的说法投影成我们的结论。
+WORKER_ISOLATION_STATES: frozenset[str] = frozenset({"unknown"})
+
+#: 明确**不得**当作 PASS 的 worker 隔离状态（§5.3 第 23 条点名四项 + 失败类）。
+WORKER_ISOLATION_NON_PASS: frozenset[str] = frozenset(
+    {
+        "unknown",
+        "missing",
+        "partial",
+        "unavailable",
+        "error",
+        "failed",
+        "not_isolated",
+    }
+)
+
+
+def worker_isolation_projection(state: object = None) -> dict[str, str]:
+    """把任意来源的 worker 隔离状态投影成登记闭集（当前恒 ``unknown``）。
+
+    返回值只含 ``state``：契约不允许这里带自由 ``detail``（那会把「控制面看到了什么」
+    写成一坨不可核对、也没人能担保的散文）。``state`` 落在闭集外——包括探针判据里的
+    PASS 词、NODE 侧自报字符串、非字符串输入——一律投影回 ``unknown``，绝不猜。
+    """
+    text = _text(state).strip().lower()
+    if text not in WORKER_ISOLATION_STATES:
+        text = "unknown"
+    return {"state": text}
+
+
 async def readiness(handle: Any, *, keyring_present: bool) -> dict[str, Any]:
     """`GET /readiness`（契约 §9.13，O）：分角色 + 依赖状态，只读不探测副作用。
 
@@ -2457,11 +2532,11 @@ async def readiness(handle: Any, *, keyring_present: bool) -> dict[str, Any]:
             # 本构建没有 TLS 监听（明文 HTTPServer），未配置即 unknown，不假称已启用。
             "tls": {"state": "unknown", "detail": "本构建未配置 TLS 监听/mTLS 终结"},
             # worker 在 NODE 主机上、由节点 OS/servicectl 监管；控制面不观测其进程，
-            # 因此不把 worker 租约数量当作隔离结论，也不让它参与 blocked_reasons。
-            "worker_isolation": {
-                "state": "unknown",
-                "detail": "worker 运行在 NODE 主机、由节点 OS/servicectl 监管，控制面不观测其进程",
-            },
+            # worker 是 NODE 侧组件、由节点 OS/servicectl 监管，控制面不观测其进程，
+            # 因此不参与 worker 的租约/就绪判定，也不进入 blocked_reasons
+            # （``unknown`` 不会把 /readiness 打成 503）。状态走登记闭集投影，
+            # 且不带自由 detail：§5.3 第 23 条。
+            "worker_isolation": worker_isolation_projection(),
             "backup": backup_dependency,
             # 契约明令：不得仅凭 readiness 宣称单 PG 高可用。
             "high_availability": {

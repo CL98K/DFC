@@ -2114,7 +2114,10 @@ def test_parked_pending_node_goes_online_on_first_good_report(api_db, monkeypatc
         after = await _node_row(dsn, "node-resume-6")
         assert after["status"] == "online", after
         assert after["heartbeat_at"] is not None, after
-        assert after["heartbeat_at"] > before["heartbeat_at"], (
+        # §9.13.0：普通 reports 永不推进 heartbeat_at 或续租，节点活着由独立心跳通道
+        # 证明；合格报告只把 pending→online 并推进 sampling/配额。这里断言「未推进」，
+        # 避免把报告当成心跳、让只报指标不跳心跳的节点假活。
+        assert after["heartbeat_at"] == before["heartbeat_at"], (
             after["heartbeat_at"],
             before["heartbeat_at"],
         )

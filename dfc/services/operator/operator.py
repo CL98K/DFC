@@ -24,6 +24,8 @@ import time
 from pathlib import Path
 from typing import Any
 
+from psycopg import errors as pg_errors
+
 from dfc import config
 from dfc.common import fieldtype, timeutil
 from dfc.common.errors import ApiError, bad_param
@@ -877,6 +879,37 @@ def _output_problem(value: Any, desc: dict[str, Any], *, nullable: bool) -> str 
     return fieldtype.value_problem(desc, value, nullable=nullable)
 
 
+def _row_problem(
+    row: dict[str, Any],
+    *,
+    type_specs: dict[str, tuple[dict[str, Any], bool]],
+    required_names: set[str],
+    output_names: set[str],
+) -> str | None:
+    """一行出参的问题描述（`None` 表示通过）。
+
+    B07（`docs/impl/full-repository-audit-2026-12-06.md:202`）：原先只遍历「返回行里出现
+    的键」，于是 `apply` 返回 `[{}]`、声明里有非空必需输出时三关全绿。这里按声明走一遍：
+    多余字段、必需键缺失（缺键等价 NULL，用 `fieldtype.value_problem` 的同一文案拒绝）、
+    逐字段取值（`_output_problem`，与正式执行的 `RowSchema.encode_row` 同口径）。
+    """
+    if output_names and not set(row) <= output_names:
+        return "出现了 output_schema 之外的字段"
+    for name in sorted(required_names):
+        if name not in row:
+            desc, nullable = type_specs[name]
+            reason = fieldtype.value_problem(desc, None, nullable=nullable)
+            return f"字段 {name} 缺少必需值：{reason}"
+    for name, value in row.items():
+        spec = type_specs.get(name)
+        if spec is None:
+            continue
+        reason = _output_problem(value, spec[0], nullable=spec[1])
+        if reason is not None:
+            return f"字段 {name} 与 output_schema 不符：{reason}"
+    return None
+
+
 # ----------------------------------------------------------------------
 # 读取
 # ----------------------------------------------------------------------
@@ -1611,16 +1644,11 @@ async def create_operator(
             io_schema_sha256,
         ),
     )
-    _write_code(
-        op,
-        1,
-        code,
-        {"op": op, "version": "v1", "name": name, "form": form,
-         "rows_effect": rows_effect, "params": params, "doc": doc,
-         "workspace_id": workspace_id, "category_id": category_id,
-         "input_schema": input_schema, "output_schema": output_schema,
-         "code_sha256": code_sha, "created_at": timeutil.fmt(created_at)},
-    )
+    # 审计 B21（`docs/impl/full-repository-audit-2026-12-06.md:216`）：落盘副本不在事务
+    # 提交路径里做。原先这里先写 `data/operators/<op>/v1/operator.py` 再让外层提交，
+    # 事务回滚（审计失败、幂等占位被接管、COMMIT 中断）就会留下一个库里并不存在的版本
+    # 副本；而它还会在后续试算里被当成「文件已存在」盖掉真正的代码。库是唯一真相，
+    # 副本一律由需要它的入口（试算/执行）按当前库行重写，见 `test_operator`。
     await audit_service.record_for(
         db=None, user=user, action="新建算子", target=f"{op}@v1", ip=ip, conn=conn
     )
@@ -1679,9 +1707,14 @@ async def update_operator(
     given_input, raw_input = _spec_payload(body, "input")
     given_output, raw_output = _spec_payload(body, "output")
     one, _all = _model_reader(conn)
+    # 审计 B21（`docs/impl/full-repository-audit-2026-12-06.md:216`）：`latest_version` 的
+    # 读—算—写必须在同一把行锁里。原先只 SELECT 不锁，两个同 `base_version` 的并发 PUT
+    # 会读到同一个 latest、各自插同一版本号，后到者只剩唯一约束错误（500）而不是 409。
+    # FOR UPDATE 把这段串行化：后到的请求在这里等到前者提交，随后读到新的 latest，
+    # 基线比对自然给出 409 `operator.version_conflict`。
     head = await one(
         "SELECT op, owner, display_name, latest_version, deleted_at, workspace_id, category_id"
-        "  FROM dfc_operator WHERE op = %s",
+        "  FROM dfc_operator WHERE op = %s FOR UPDATE",
         (op,),
     )
     if head is None or head["deleted_at"] is not None:
@@ -1743,43 +1776,49 @@ async def update_operator(
     new_version = latest + 1
     code_sha = sha256_hex(code)
     created_at = timeutil.utcnow()
-    await conn.execute(
-        "INSERT INTO dfc_operator_version"
-        " (op, version, form, rows_effect, params_json, doc, code, code_sha256,"
-        "  status, test_report, created_at, note, input_schema, output_schema, io_schema_sha256)"
-        " VALUES (%s, %s, %s, %s, %s, %s, %s, %s, 'draft', %s::jsonb, %s, %s, %s::jsonb, %s::jsonb, %s)",
-        (
-            op,
-            new_version,
-            form,
-            rows_effect,
-            json.dumps(params, ensure_ascii=False),
-            doc,
-            code,
-            code_sha,
-            json.dumps({"reports": {}}, ensure_ascii=False),
-            created_at,
-            note,
-            json.dumps(input_schema, ensure_ascii=False),
-            json.dumps(output_schema, ensure_ascii=False),
-            io_schema_sha256,
-        ),
-    )
-    await conn.execute(
-        "UPDATE dfc_operator"
-        "   SET latest_version = %s, display_name = %s, category_id = %s"
-        " WHERE op = %s",
-        (new_version, name, category_id, op),
-    )
-    _write_code(
-        op,
-        new_version,
-        code,
-        {"op": op, "version": _v(new_version), "name": name, "form": form,
-         "rows_effect": rows_effect, "params": params, "doc": doc,
-         "input_schema": input_schema, "output_schema": output_schema,
-         "note": note, "code_sha256": code_sha, "created_at": timeutil.fmt(created_at)},
-    )
+    try:
+        await conn.execute(
+            "INSERT INTO dfc_operator_version"
+            " (op, version, form, rows_effect, params_json, doc, code, code_sha256,"
+            "  status, test_report, created_at, note, input_schema, output_schema, io_schema_sha256)"
+            " VALUES (%s, %s, %s, %s, %s, %s, %s, %s, 'draft', %s::jsonb, %s, %s, %s::jsonb, %s::jsonb, %s)",
+            (
+                op,
+                new_version,
+                form,
+                rows_effect,
+                json.dumps(params, ensure_ascii=False),
+                doc,
+                code,
+                code_sha,
+                json.dumps({"reports": {}}, ensure_ascii=False),
+                created_at,
+                note,
+                json.dumps(input_schema, ensure_ascii=False),
+                json.dumps(output_schema, ensure_ascii=False),
+                io_schema_sha256,
+            ),
+        )
+    except pg_errors.UniqueViolation as exc:
+        # 行锁之外还有别的入口在写同一个 `version`（例如迁移/运维脚本、另一条不经
+        # 本函数的路径）：唯一约束冲突映射成契约的 409，而不是把驱动的异常冒成 500。
+        raise ApiError("operator.version_conflict", "算子基线版本已改变，请刷新") from exc
+    # 头行的写入也带基线 CAS：即便有人绕开行锁改了 `latest_version`，这里也不会把
+    # 头指到本事务插入的版本上（写不到就是一次冲突，交给调用方刷新后重来）。
+    # 事务里的连接是 psycopg 连接，`await conn.execute(...)` 给的是游标，行数在
+    # `cursor.rowcount`（`dfc/store/pg.py:106-123` 同一口径）；直接比对返回值会让
+    # `affected != 1` 恒真，等于把 CAS 变成「永不动手」。
+    async with conn.cursor() as cursor:
+        await cursor.execute(
+            "UPDATE dfc_operator"
+            "   SET latest_version = %s, display_name = %s, category_id = %s"
+            " WHERE op = %s AND latest_version = %s",
+            (new_version, name, category_id, op, latest),
+        )
+        affected = cursor.rowcount
+    if affected != 1:
+        raise ApiError("operator.version_conflict", "算子基线版本已改变，请刷新")
+    # 落盘副本与创建同口径：不在事务提交路径里写（见 `create_operator` 的注释）。
     await audit_service.record_for(
         db=None,
         user=user,
@@ -2131,6 +2170,10 @@ def _run_checks(
         field["name"]: (fieldtype.parse_type(field["type"]), bool(field.get("nullable", True)))
         for field in output_schema["fields"]
     }
+    #: 声明里不可空的字段：出参行必须真的带上它们（缺键等价 NULL，见 `_row_problem`）。
+    required_names = {
+        field["name"] for field in output_schema["fields"] if not bool(field.get("nullable", True))
+    }
     out = result.out
     rows_out = 0
     problem = None
@@ -2158,28 +2201,33 @@ def _run_checks(
                 if not isinstance(row, dict):
                     problem = f"第 {index + 1} 行返回的不是对象"
                     break
-                if output_names and not set(row) <= output_names:
-                    problem = f"第 {index + 1} 行出现了 output_schema 之外的字段"
-                    break
-                for key, value in row.items():
-                    spec = type_specs.get(key)
-                    if spec is None:
-                        continue
-                    reason = _output_problem(value, spec[0], nullable=spec[1])
-                    if reason is not None:
-                        problem = f"第 {index + 1} 行的字段 {key} 与 output_schema 不符：{reason}"
-                        break
-                if problem is not None:
+                reason = _row_problem(
+                    row,
+                    type_specs=type_specs,
+                    required_names=required_names,
+                    output_names=output_names,
+                )
+                if reason is not None:
+                    problem = f"第 {index + 1} 行的{reason}"
                     break
     elif form == "batch":
         if not isinstance(out, list):
             problem = "batch 必须返回行数组"
         else:
             rows_out = len(out)
-            if any(not isinstance(row, dict) for row in out):
-                problem = "batch 返回的行里有非对象元素"
-            elif output_names and any(not set(row) <= output_names for row in out):
-                problem = "batch 返回了 output_schema 之外的字段"
+            for index, row in enumerate(out):
+                if not isinstance(row, dict):
+                    problem = "batch 返回的行里有非对象元素"
+                    break
+                reason = _row_problem(
+                    row,
+                    type_specs=type_specs,
+                    required_names=required_names,
+                    output_names=output_names,
+                )
+                if reason is not None:
+                    problem = f"batch 第 {index + 1} 行的{reason}"
+                    break
     else:  # expand
         if not isinstance(out, list) or any(not isinstance(block, list) for block in out):
             problem = "expand 必须返回「块的数组」，每个块是行数组"
@@ -2187,8 +2235,23 @@ def _run_checks(
             rows_out = sum(len(block) for block in out)
             if len(out) > rows_in:
                 problem = "expand 返回的块数多于输入行数"
-            elif any(not isinstance(row, dict) for block in out for row in block):
-                problem = "expand 返回的行里有非对象元素"
+            else:
+                for block_index, block in enumerate(out):
+                    for row_index, row in enumerate(block):
+                        if not isinstance(row, dict):
+                            problem = "expand 返回的行里有非对象元素"
+                            break
+                        reason = _row_problem(
+                            row,
+                            type_specs=type_specs,
+                            required_names=required_names,
+                            output_names=output_names,
+                        )
+                        if reason is not None:
+                            problem = f"expand 第 {block_index + 1} 块第 {row_index + 1} 行的{reason}"
+                            break
+                    if problem is not None:
+                        break
     if problem is not None:
         checks.append(_check(_CHECK_SAMPLE, False, problem))
         checks.append(_check(_CHECK_ROWS, False, "样例试算未通过，未校验行数契约"))
@@ -2305,14 +2368,15 @@ async def test_operator(
     if not sandbox.sandbox_available():
         raise ApiError("common.not_ready", sandbox.unavailable_detail())
 
-    code_path = op_dir(op, version) / "operator.py"
-    if not code_path.is_file():  # 冷启动/换机：库里是唯一真相，落盘副本可能不在
-        _write_code(
-            op,
-            version,
-            row["code"],
-            {"op": op, "version": _v(version), "restored": True},
-        )
+    # 库是唯一真相：每次试算都按当前库行重写落盘副本。原先只在「文件不存在」时补写，
+    # 于是上一次运行留下的旧副本（或回滚残留）会盖掉库里的代码——试算跑的是没人认可
+    # 的那份代码（`tests/integration/test_model_canvas.py` 只能自己 unlink 绕开）。
+    _write_code(
+        op,
+        version,
+        row["code"],
+        {"op": op, "version": _v(version), "refreshed": True},
+    )
     code_path = op_dir(op, version) / "operator.py"
 
     started = time.perf_counter()

@@ -109,6 +109,7 @@ from __future__ import annotations
 import argparse
 import itertools
 import logging
+import math
 import ntpath
 import os
 import shlex
@@ -127,7 +128,7 @@ import psycopg
 from psycopg.rows import dict_row
 
 from dfc import config
-from dfc.cli import common
+from dfc.cli import common, preflight
 from dfc.common import timeutil
 
 from dfc.services.monitor.components import (
@@ -334,10 +335,25 @@ def backoff_seconds(
     base: float = BACKOFF_BASE_SECONDS,
     cap: float = BACKOFF_CAP_SECONDS,
 ) -> float:
-    """连续失败 `failures` 次后应当等待的秒数（0 次 = 0，指数增长、封顶）。"""
+    """连续失败 `failures` 次后应当等待的秒数（0 次 = 0，指数增长、封顶）。
+
+    指数项要**先判封顶**再算：`2.0 ** (failures - 1)` 在 `failures=1025` 时直接抛
+    `OverflowError`，而结果本来就会被 `cap` 挡住。`--max-failures 0`（不限次数）下
+    这是真能走到的路径 —— 控制进程崩了一千多次以后，monitor 自己会被这个异常打断，
+    重启循环停摆。封顶之内的取值与原来的式子逐值相同。
+    """
 
     if failures <= 0:
         return 0.0
+    if base > 0.0 and cap > 0.0:
+        ratio = cap / base
+        if not math.isfinite(ratio) or ratio <= 1.0:
+            return float(cap)  # 第一档就已经够到封顶（或 base 小到 ratio 溢出）
+        # `base * 2**(failures-1) >= cap` 的临界次数：到这一步就直接返回封顶值，
+        # 不再把指数算出来（那里会溢出）。
+        steps_to_cap = math.ceil(math.log2(ratio))
+        if failures - 1 >= steps_to_cap:
+            return float(cap)
     return float(min(cap, base * (2.0 ** (failures - 1))))
 
 
@@ -1027,6 +1043,9 @@ class ControlState:
     next_start_at: float = 0.0
     stopped: bool = False
     abandoned: bool = False
+    config_blocked: bool = False
+    config_reason: str | None = None
+    config_retry_at: float = 0.0
 
 
 class Supervisor:
@@ -1693,10 +1712,28 @@ class Supervisor:
     # ── 生命周期 ─────────────────────────────────────────────────────────
 
     def start(self, role: str) -> dict[str, Any]:
-        """拉起一个控制。"""
+        """拉起一个控制；已经监管的实例不会被重复创建。"""
+
+        if role in self._children:
+            return self._plan(role, action="already_running")
 
         try:
             child = self._spawn(role)
+        except preflight.StartupGateError as exc:
+            state = self.states[role]
+            changed = not state.config_blocked
+            state.config_blocked = True
+            state.config_retry_at = self._clock() + 60.0
+            if changed:
+                self._control_fault(role, "control_service_start_failed", "config_blocked")
+            reasons = {"role_env_unavailable", "role_env_invalid", "role_env_invalid_config", "role_env_unknown_role"}
+            state.config_reason = str(exc) if str(exc) in reasons else "role_env_invalid_config"
+            return self._event(
+                "monitor_config_blocked",
+                f"Role {role} configuration rejected before spawn",
+                level=logging.ERROR,
+                **self._fields(role, action="config_blocked", reason=state.config_reason),
+            )
         except Exception:  # noqa: BLE001 —— 启动失败是事实：落告警后走同一套退避
             self._control_fault(role, "control_service_start_failed", "start_failed")
             return self._record_exit(role, 1, notify=False)
@@ -1707,6 +1744,9 @@ class Supervisor:
         state.pid = pid
         state.instance = state_instance(role, pid)
         state.started_at = now
+        state.config_blocked = False
+        state.config_reason = None
+        state.config_retry_at = 0.0
         state.next_start_at = 0.0
         state.stopped = False
         fields = self._fields(
@@ -2440,7 +2480,7 @@ class Supervisor:
                     events.append(event)
                 continue
             state = self.states[role]
-            if state.abandoned or state.stopped:
+            if state.abandoned or state.stopped or (state.config_blocked and now < state.config_retry_at):
                 if dry_run:
                     events.append(self._plan(role, action="skip"))
                 continue
@@ -2469,6 +2509,8 @@ class Supervisor:
             state = self.states[role]
             if role in self._children:
                 status = "running"
+            elif state.config_blocked:
+                status = "config_blocked"
             elif state.abandoned:
                 status = "abandoned"
             elif state.stopped:
@@ -2486,6 +2528,8 @@ class Supervisor:
                     "exits": state.exits,
                     "consecutive_failures": state.consecutive_failures,
                     "last_exit_code": state.last_exit_code,
+                    "config_reason": state.config_reason,
+                    "config_retry_in_seconds": round(max(0.0, state.config_retry_at - now), 3),
                     "backoff_seconds": backoff_seconds(state.consecutive_failures)
                     if state.consecutive_failures
                     else 0.0,
@@ -2501,6 +2545,7 @@ class Supervisor:
             "roles": list(self.roles),
             "controls": controls,
             "supervise": not self.no_supervise,
+            "configuration_blocked": any(state.config_blocked for state in self.states.values()),
             "dependency": self.dependency,
             # §6.3 五类目标的最新探测快照（数据源缺失一律 unknown + reason_code，
             # 不因「没有行」而显示健康）。
@@ -2579,7 +2624,7 @@ class Supervisor:
         """常驻巡检，直到 `should_stop()` 为真（SIGTERM/SIGINT）或所有控制都被放弃。
 
         返回值：所有控制都被放弃 → `EXIT_BACKOFF`；`should_stop()` 收尾时只要有控制处于
-        放弃态 → `EXIT_BACKOFF`；否则 `common.EXIT_OK`。
+        放弃态 → `EXIT_BACKOFF`；配置仍阻塞 → `common.EXIT_CONFIG`；否则成功。
         """
 
         stop = should_stop or (lambda: False)
@@ -2594,6 +2639,7 @@ class Supervisor:
             node_id=self.node_id,
             roles=list(self.roles),
             supervise=not self.no_supervise,
+            readiness_scope="monitor_loop",
             interval=self.interval,
             pid=os.getpid(),
         )
@@ -2616,6 +2662,8 @@ class Supervisor:
             self.shutdown()
         if exhausted or self.abandoned():
             return EXIT_BACKOFF
+        if any(state.config_blocked for state in self.states.values()):
+            return common.EXIT_CONFIG
         return common.EXIT_OK
 
 
