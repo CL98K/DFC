@@ -127,10 +127,7 @@ def _nodes_ok(prefix: str = "n") -> list[dict[str, Any]]:
             "w": 120,
             "h": 60,
             # 输入节点只声明入口结构与测试样例，不配数据源/表名/SQL（架构 :508）
-            "spec": {
-                "fields": [dict(item) for item in FIELDS],
-                "samples": [dict(item) for item in SAMPLES],
-            },
+            "spec": {"structure": support.io_structure([dict(item) for item in FIELDS]), "mapping": support.io_mapping([dict(item) for item in FIELDS]), "samples": [dict(item) for item in SAMPLES]},
         },
         {
             "id": mid,
@@ -152,7 +149,7 @@ def _nodes_ok(prefix: str = "n") -> list[dict[str, Any]]:
             "y": 80,
             "w": 120,
             "h": 60,
-            "spec": {"fields": [dict(item) for item in FIELDS]},
+            "spec": {"structure": support.io_structure([dict(item) for item in FIELDS]), "mapping": support.io_mapping([dict(item) for item in FIELDS])},
         },
         {
             "id": f"{prefix}_end",
@@ -752,7 +749,10 @@ def _snapshot_graph(*, with_end: bool = True) -> tuple[list[dict[str, Any]], lis
             "y": 80,
             "w": 120,
             "h": 60,
-            "spec": {"fields": [dict(item) for item in FIELDS]},
+            "spec": {
+                "structure": support.io_structure([dict(item) for item in FIELDS]),
+                "mapping": support.io_mapping([dict(item) for item in FIELDS]),
+            },
         },
         {
             "node_id": "r_sink",
@@ -763,7 +763,10 @@ def _snapshot_graph(*, with_end: bool = True) -> tuple[list[dict[str, Any]], lis
             "y": 80,
             "w": 120,
             "h": 60,
-            "spec": {"fields": [dict(item) for item in FIELDS]},
+            "spec": {
+                "structure": support.io_structure([dict(item) for item in FIELDS]),
+                "mapping": support.io_mapping([dict(item) for item in FIELDS]),
+            },
         },
     ]
     edges: list[dict[str, Any]] = [

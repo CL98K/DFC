@@ -16,13 +16,16 @@
 
 from __future__ import annotations
 
+import json
 import re
 from typing import Any
 
 from dfc.common import ids, timeutil
 from dfc.common.errors import ApiError, bad_param
 from dfc.services.auth import audit as audit_service
+from dfc.services.exec import eval_context as eval_context_service
 from dfc.services.flow import flow as flow_service
+from dfc.services.flow import nodata as nodata_service
 from dfc.services.node import node as node_service
 from dfc.services.workspace import guard as reference_guard
 
@@ -111,6 +114,23 @@ async def _package_row(conn: Any, model_ref: str | None) -> dict[str, Any] | Non
     )
 
 
+async def _frozen_source_material(conn: Any, read: Any) -> dict[str, Any]:
+    """冻结源资格材料（架构 §5.3.1）：类型 + 读取模式 + 可信空轮询能力。
+
+    只在**发布建快照**这一刻读 `dfc_datasource.type`——这正是「配置随发布版本冻结」
+    的语义；运行期一律读这份冻结值，不回查当前数据源类型。查不到数据源行、类型为空
+    或未知 → 返回空材料，由运行期按 `frozen_material_missing` 明确拒绝，绝不在这里
+    猜成 Kafka，也不生成永久 unknown 的监测计划。
+    """
+    if not isinstance(read, dict):
+        return {}
+    ds_id = str(read.get("ds_id") or "").strip()
+    if not ds_id:
+        return {}
+    row = await _row(conn, "SELECT type FROM dfc_datasource WHERE id = %s", (ds_id,))
+    return nodata_service.frozen_source_material((row or {}).get("type"))
+
+
 def _topic_template(run_id: str, step_id: str) -> str:
     """冻结 topic 模板：`dfc.<run_id>.<execution_id>.<step_id>`（执行期替换 execution_id）。"""
     return f"dfc.{run_id}.{{execution_id}}.{step_id}"
@@ -140,6 +160,9 @@ async def _build_snapshot(
         if kind == KIND_EXTRACT:
             node["read"] = step.get("read")
             node["topic_out"] = _topic_template(run_id, step["id"])
+            # 冻结监测资格材料：运行期据此判定「源无数据」是否有资格监测，
+            # 当前数据源之后被编辑不改旧执行的资格（材料本身已在快照里）。
+            node.update(await _frozen_source_material(conn, step.get("read")))
         elif kind == flow_service.KIND_LOAD:
             node["write"] = step.get("write")
         else:
@@ -704,8 +727,9 @@ async def request_run(
     await conn.execute(
         "INSERT INTO dfc_execution (id, flow_id, release, workspace_id, run_id, status, trigger_kind, "
         "trace_id, started_at, steps_total, created_by, home_node, flow_owner, control_intent, "
-        "control_revision, recovery_state, bus_state, bus_manifest, bus_placement_revision, rev) "
-        "VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)",
+        "control_revision, recovery_state, bus_state, bus_manifest, bus_placement_revision, rev, "
+        "eval_context) "
+        "VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)",
         (
             execution_id,
             flow_id,
@@ -727,6 +751,12 @@ async def request_run(
             "{}",
             0,
             0,
+            json.dumps(
+                eval_context_service.new_eval_context(
+                    execution_id=execution_id, run_id=run_id
+                ),
+                separators=(",", ":"),
+            ),
         ),
     )
     for node in nodes:

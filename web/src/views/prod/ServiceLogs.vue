@@ -539,6 +539,9 @@ const sourceHint = computed(() => {
 
 function resetLogs() {
   viewerSeq.value++
+  tailToken++
+  olderToken++
+  windowAnchor.value = null
   stopPoll()
   source.value = null
   sourceState.value = 'idle'
@@ -630,8 +633,13 @@ const items = ref([])
 const itemsError = ref(null)
 const entriesError = itemsError
 const tailLoading = ref(false)
+/** 请求代际（F11）：视图被切换/筛选变更后，旧请求的迟到响应一律丢弃 */
+let tailToken = 0
+let olderToken = 0
 const olderLoading = ref(false)
 const olderCursor = ref(null)
+/** 本视图钉住的时间窗（F10）：后端把 from/to 计入游标 digest，翻更早页必须沿用同一窗口 */
+const windowAnchor = ref(null)
 const pagePartial = ref(false)
 const noHistoryCache = computed(
   () => sourceState.value === 'ready' && !!source.value && !tailLoading.value && items.value.length === 0 && !olderCursor.value && !pagePartial.value,
@@ -698,27 +706,36 @@ function levelType(l) {
   return 'success'
 }
 
-async function fetchPage({ cursor = null } = {}) {
+function fetchPage({ cursor = null } = {}) {
   if (!source.value) return null
+  // 从头取尾＝这条游标链的起点，此时钉住窗口；带游标翻页必须复用生成该游标时的窗口，
+  // 否则「最近 15 分钟」每次重算会让窗口漂移，服务端按 (from,to) 计算的 digest 变化后
+  // 判游标过期（409），或干脆漏/重日志（F10）
+  if (!cursor || !windowAnchor.value) windowAnchor.value = timeRange()
   return listServiceLogEntries(source.value.source_id, {
     cursor,
     limit: PAGE_LIMIT,
     level: level.value || undefined,
     traceId: traceId.value.trim() || undefined,
-    ...timeRange(),
+    ...windowAnchor.value,
   })
 }
 
 async function refreshTail() {
-  if (!source.value || tailLoading.value) return
+  if (!source.value) return
+  const seq = viewerSeq.value
+  const token = ++tailToken
   tailLoading.value = true
   try {
     const page = await fetchPage()
+    // 视图已切走 / 已有更新的取尾请求：本次响应不得写进当前视图（F11）
+    if (seq !== viewerSeq.value || token !== tailToken) return
     items.value = arrayOf(page?.items)
     olderCursor.value = page?.has_more ? page.next_cursor || null : null
     pagePartial.value = page?.partial === true
     itemsError.value = null
   } catch (e) {
+    if (seq !== viewerSeq.value || token !== tailToken) return
     const info = errInfo(e)
     if (info.code === 409) {
       // 取尾不带游标仍过期：说明来源轮转，重新匹配一次来源（不清空当前选中组件）
@@ -731,34 +748,47 @@ async function refreshTail() {
     itemsError.value = info
     items.value = []
   } finally {
-    tailLoading.value = false
+    if (token === tailToken) tailLoading.value = false
   }
 }
 
 async function loadOlder() {
   if (!olderCursor.value || olderLoading.value) return
+  const seq = viewerSeq.value
+  const token = ++olderToken
   olderLoading.value = true
   try {
     const page = await fetchPage({ cursor: olderCursor.value })
+    if (seq !== viewerSeq.value || token !== olderToken) return
     const more = arrayOf(page?.items)
     items.value = items.value.concat(more)
     olderCursor.value = page?.has_more ? page.next_cursor || null : null
     if (page?.partial) pagePartial.value = true
   } catch (e) {
+    if (seq !== viewerSeq.value || token !== olderToken) return
     const info = errInfo(e)
     if (info.code === 409) {
       ElMessage.warning('日志游标或去重窗口已过期，已重新从最新开始。')
       olderCursor.value = null
+      windowAnchor.value = null
       await refreshTail()
       return
     }
     ElMessage.warning(info.message || '加载更早日志失败')
   } finally {
-    olderLoading.value = false
+    if (token === olderToken) olderLoading.value = false
   }
 }
 
 function onFilterChange() {
+  // 筛选变了就是新视图：作废在途的取尾/翻页请求并解开忙碌标志，
+  // 否则旧的 tailLoading 会把这次刷新直接挡掉、旧响应还可能写进新视图（F11）
+  viewerSeq.value++
+  tailToken++
+  olderToken++
+  tailLoading.value = false
+  olderLoading.value = false
+  windowAnchor.value = null
   olderCursor.value = null
   items.value = []
   refreshTail()

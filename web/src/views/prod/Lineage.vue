@@ -228,7 +228,7 @@
                 <el-table-column label="方式" width="96">
                   <template #default="{ row }">{{ KIND_TEXT[row.kind] || '—' }}</template>
                 </el-table-column>
-                <el-table-column label="操作" width="84" align="right" fixed="right">
+                <el-table-column label="操作" align="left" width="84" fixed="right" class-name="col-ops">
                   <template #default="{ row }">
                     <div class="row-actions">
                       <el-button type="primary" link size="small" @click="pickField(row.out)">影响面</el-button>

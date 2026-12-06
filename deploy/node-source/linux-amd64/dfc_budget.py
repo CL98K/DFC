@@ -37,7 +37,7 @@
 
 退出码：0 = 可以启动（`begin` 已记账）/ 组件已启用（`intent`）；3 = 需等待（退避未到/在途尝试
 结果未知，先对账）；4 = 预算已耗尽，只阻断自动启动；5 = 该组件意图为停用（enabled=false），
-不自动启动。
+不自动启动；6 = 状态文件不可信（已隔离）：先对账真实实例，不自动拉起、不建恢复代次。
 
 人工恢复的门禁是 `recover_gate()`（**不是** `clear()`）：只有「已安装 + enabled + 无在途未知
 尝试 + 旧进程树已核实不存在」的 **exhausted** 组件，才为**同一个原 operation** 建立一次新的
@@ -121,6 +121,8 @@ WAIT = 3
 EXHAUSTED = 4
 #: 意图为停用：阻断自动启动，且与「预算耗尽」分开报（调用方据此打印不同结论）
 NOT_ENABLED = 5
+#: 状态文件不可信（已隔离）：先对账真实实例，不自动拉起、不建恢复代次（审计 D04）
+CORRUPTED = 6
 
 
 class BudgetError(Exception):
@@ -461,9 +463,14 @@ def begin(
 ) -> dict:
     """记一次自动启动尝试（**先记账再执行**）；返回决策字典。"""
     _validate(component, source, reason_code)
-    state, _corrupted = load(root, clock=clock)
+    state, corrupted = load(root, clock=clock)
     record = state["components"][component]
     now = clock()
+
+    # 未知先对账（与 recover_gate 同口径）：状态文件损坏时已隔离成空状态，attempts/exhausted/
+    # 意图全部不可信；此时判 start 等于用「空」把预算与停用意图一起清零（审计 D04）。
+    if corrupted:
+        return _decision("corrupted", component, record)
 
     # 停用优先：enabled=false 的组件不由自动监管拉起，也不因「看起来该在跑」而被补起。
     if not intent_enabled(record):
@@ -607,8 +614,11 @@ def clear(
     已经过门禁的调用方落账（以及旧调用方），它自己会拒绝停用组件——停用优先。
     """
     _validate(component, source, None)
-    state, _ = load(root, clock=clock)
+    state, corrupted = load(root, clock=clock)
     record = state["components"][component]
+    if corrupted:
+        # 空状态上的「清预算」会凭空造一个恢复代次：这类结论必须先对账（审计 D04）。
+        raise BudgetError("状态文件不可信（已隔离）：先对账真实实例，再谈恢复")
     if source == "manual_operation" and not intent_enabled(record):
         raise BudgetError(
             f"{component} 的意图是停用（enabled=false）：人工 recover 不得把 disabled 改成 "
@@ -829,6 +839,11 @@ def check(root: Path, component: str, *, clock=_now) -> dict:
     state, corrupted = load(root, clock=clock)
     record = state["components"][component]
     result = _decision("start", component, record)
+    if corrupted:
+        # 损坏的状态文件已被隔离：exhausted/意图/退避都是空值的猜测，不能据此放行启动。
+        result["decision"] = "corrupted"
+        result["corrupted"] = True
+        return result
     if not intent_enabled(record):
         # 停用优先于一切：停用组件既不自动起，也不因为「预算没耗尽」被拉起
         result["decision"] = "disabled"
@@ -875,6 +890,7 @@ def status(root: Path, *, clock=_now) -> dict:
 
 _EXIT_BY_DECISION = {
     "start": STARTABLE,
+    "corrupted": CORRUPTED,
     "wait": WAIT,
     "unknown": WAIT,
     "exhausted": EXHAUSTED,

@@ -636,12 +636,22 @@ function isFutureDate(date) {
   return picked > today
 }
 
+/**
+ * 日期切换/刷新共用这一个入口：每次发起都递增代际，响应回来时代际已经变了
+ * （说明期间又切了日期或刷新过），整条丢弃——否则先发的旧日期请求晚到，
+ * 会把新日期的视图写回旧数据。写法与 `ModelDetail.vue` 的 `loadAll()` 一致：
+ * 过期请求不改数据、不清 loading、也不覆盖新请求的错误。
+ */
+let loadGen = 0
+
 async function load() {
+  const gen = ++loadGen
   loading.value = true
   error.value = null
   try {
     const query = pickedDate.value ? { date: pickedDate.value } : undefined
     const payload = (await api.get('/overview', query ? { query } : undefined)) || {}
+    if (gen !== loadGen) return
     data.value = payload
     // 服务端回写的 `rows_hourly.date` 就是它的「今天」，第一次拿它当选择器默认值与日期上限
     const served = payload.rows_hourly?.date
@@ -649,10 +659,12 @@ async function load() {
     updatedAt.value = new Date().toLocaleTimeString('zh-CN', { hour12: false })
     void loadAlerts()
   } catch (e) {
-    error.value = errInfo(e)
+    if (gen === loadGen) error.value = errInfo(e)
   } finally {
-    loading.value = false
-    loadedOnce.value = true
+    if (gen === loadGen) {
+      loading.value = false
+      loadedOnce.value = true
+    }
   }
 }
 

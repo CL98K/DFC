@@ -148,7 +148,16 @@
         <div class="card-title"><span class="dot"></span>步骤详情</div>
         <div class="flex items-center gap8">
           <span class="dim small">最大链长</span>
-          <el-input-number v-model="maxChain" :min="1" :max="64" size="small" controls-position="right" style="width: 110px" />
+          <!-- max_chain 也是草稿字段：改了就要标脏，否则「保存草稿」一直是灰的、改动会丢（F22） -->
+          <el-input-number
+            v-model="maxChain"
+            :min="1"
+            :max="64"
+            size="small"
+            controls-position="right"
+            style="width: 110px"
+            @change="markDirty"
+          />
         </div>
       </div>
       <div class="card-body" v-if="selected">
@@ -284,7 +293,7 @@
             <el-table-column label="步骤数" width="90" align="right">
               <template #default="{ row }"><span class="num">{{ fmtInt(row.steps) }}</span></template>
             </el-table-column>
-            <el-table-column label="操作" width="170" fixed="right">
+            <el-table-column label="操作" align="left" width="170" fixed="right" class-name="col-ops">
               <template #default="{ row }">
                 <div class="row-actions">
                   <el-button type="primary" link size="small" @click="openLayout(row.release)">落点模拟</el-button>
@@ -472,7 +481,7 @@
 </template>
 
 <script setup>
-import { computed, onMounted, reactive, ref } from 'vue'
+import { computed, onMounted, reactive, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import ErrorAlert from '@/components/prod/ErrorAlert.vue'
@@ -582,12 +591,17 @@ function arrangeOverlaps(list) {
   return true
 }
 
+// 路由 id 变化会让同一组件换流程：代际号丢弃上一个 id 的迟到响应，免得串写（F07）
+let loadGen = 0
+
 async function loadAll() {
+  const gen = ++loadGen
   loading.value = true
   error.value = null
   notice.value = null
   try {
     const data = await api.get(`/flows/${encodeURIComponent(id.value)}`)
+    if (gen !== loadGen) return
     flow.value = data && typeof data === 'object' ? data : {}
     draftRevision.value = typeof data?.draft_revision === 'number' ? data.draft_revision : null
     steps.value = Array.isArray(data?.steps) ? data.steps.map((s) => ({ ...s })) : []
@@ -597,9 +611,9 @@ async function loadAll() {
     dirty.value = false
     if (!steps.value.some((s) => s.id === selectedId.value)) selectedId.value = steps.value[0]?.id || ''
   } catch (e) {
-    error.value = errInfo(e)
+    if (gen === loadGen) error.value = errInfo(e)
   } finally {
-    loading.value = false
+    if (gen === loadGen) loading.value = false
   }
 }
 
@@ -655,6 +669,11 @@ async function doValidate() {
 }
 
 async function doRelease() {
+  // 发布冻结服务端已保存的草稿：本地有未保存改动就先存，否则发布的不是屏幕上这份（F19）
+  if (dirty.value) {
+    await saveDraft()
+    if (dirty.value) return
+  }
   try {
     await ElMessageBox.confirm(
       `冻结当前草稿并生成新的发布版本？已发布版本不可撤销。`,
@@ -798,6 +817,21 @@ async function saveSchedule() {
     scheduleSaving.value = false
   }
 }
+
+// /flows/:id 之间跳转复用组件：不重载会把上一个流程的步骤留在画布上，
+// 而保存/发布用新 id + 旧 draft_revision 写回去（F07）
+watch(id, () => {
+  selectedId.value = ''
+  dirty.value = false
+  flow.value = {}
+  draftRevision.value = null
+  steps.value = []
+  edges.value = []
+  releases.value = []
+  validation.value = null
+  maxChain.value = null
+  reload()
+})
 
 onMounted(reload)
 </script>

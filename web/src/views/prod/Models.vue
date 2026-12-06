@@ -3,7 +3,7 @@
 
   契约：docs/design/接口契约.md §9.3
   · GET /models?workspace_id=&category_id= → 数组，每项 7 键 id,name,version,status,owner,updated_at,desc（不含 nodes/edges）；
-    §9.9.2 起每项新增 workspace_id / category_id / revision（revision 即 POST /assets/move 的 expected_revision）。
+    「创建时间」列取响应里的 `created_at`；§9.9.2 起每项新增 workspace_id / category_id / revision（revision 即 POST /assets/move 的 expected_revision）。
   · 详情/画布、版本历史、发布、单节点试算在 ModelDetail.vue（GET /models/{id}）
   · 无 v-html；message 文本插值。
 
@@ -196,12 +196,17 @@
               <el-table-column label="负责人" width="96" show-overflow-tooltip>
                 <template #default="{ row }">{{ row.owner || '—' }}</template>
               </el-table-column>
+              <el-table-column label="创建时间" width="170">
+                <template #default="{ row }">
+                  <span class="mono small nowrap">{{ fullTime(row.created_at) }}</span>
+                </template>
+              </el-table-column>
               <el-table-column label="更新时间" width="170">
                 <template #default="{ row }">
                   <span class="mono small nowrap">{{ fullTime(row.updated_at) }}</span>
                 </template>
               </el-table-column>
-              <el-table-column label="操作" width="150" align="right" fixed="right">
+              <el-table-column label="操作" align="left" width="150" fixed="right" class-name="col-ops">
                 <template #default="{ row }">
                   <div class="row-actions" @click.stop>
                     <el-button type="primary" v-if="canEdit" link size="small" @click="openEdit(row)">编辑</el-button>

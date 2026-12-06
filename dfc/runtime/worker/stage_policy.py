@@ -567,8 +567,11 @@ def solve_stage(
     5. available 满流失败：仅因老任务保护而失败 → `long_lived_occupied`，否则 `slots_busy`。
     6. 求布局：整装 best fit，否则确定性满流 + 4096 次移动预算内改善。
     """
-    steps = tuple(item for item in stage.steps if item.candidates)
-    if not steps:
+    # R17：候选为空的 step 不能悄悄从布局里消失。它是 stage 的必需成员，
+    # 只是证据还没到（配额未初始化/候选未算出来），按 docstring 第 2 条报
+    # `candidate_not_ready`，否则「少一个成员」的布局也会被判 admitted。
+    steps = tuple(stage.steps)
+    if not steps or any(not item.candidates for item in steps):
         return _decision(stage, phase=PHASE_WAITING, reason=REASON_CANDIDATE_NOT_READY, options=options)
     if not stage.dependency_ready:
         return _decision(stage, phase=PHASE_WAITING, reason=REASON_DEPENDENCY_WAIT, options=options)

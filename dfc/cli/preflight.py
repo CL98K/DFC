@@ -622,6 +622,33 @@ def read_env_file(path: str) -> dict[str, str]:
     return values
 
 
+def _required_role_env(path: str) -> dict[str, str]:
+    """Parse a required role file without including its contents in errors."""
+    try:
+        text = Path(path).read_text("utf-8")
+    except (OSError, UnicodeError):
+        raise StartupGateError("role_env_unavailable") from None
+    values: dict[str, str] = {}
+    for raw in text.splitlines():
+        line = raw.strip()
+        if not line or line.startswith("#"):
+            continue
+        if line.startswith("export "):
+            line = line[7:].lstrip()
+        key, sep, value = line.partition("=")
+        key, value = key.strip(), value.strip()
+        if not sep or not key.isascii() or not key.isidentifier() or key in values:
+            raise StartupGateError("role_env_invalid")
+        if value and value[0] in ("'", '\"'):
+            if len(value) < 2 or value[-1] != value[0]:
+                raise StartupGateError("role_env_invalid")
+            value = value[1:-1]
+        if "\x00" in value:
+            raise StartupGateError("role_env_invalid")
+        values[key] = value
+    return values
+
+
 def role_child_environment(
     role: str,
     *,
@@ -635,7 +662,25 @@ def role_child_environment(
     不需要把 secret 塞进 monitor 的环境、也不需要为开发另起一套启动方式。
     """
     merged = monitor_child_environment(env)
-    merged.update(read_env_file(role_env_path(role, directory=directory, env=env)))
+    if role not in ("api", "sched", "resource", "node"):
+        raise StartupGateError("role_env_unknown_role")
+    merged.update(_required_role_env(role_env_path(role, directory=directory, env=env)))
+    from psycopg import ProgrammingError
+    from psycopg.conninfo import conninfo_to_dict
+    try:
+        check_role_secrets("scheduler" if role == "sched" else role, env=merged)
+
+
+        conninfo_to_dict(merged["DFC_DB_DSN"])
+        key_ids = {}
+        for name in ("DFC_SECRET_KEY", "DFC_SECRET_KEY_OLD"):
+            if merged.get(name):
+                key_ids[name] = config._decode_key(merged[name], name)[0]
+        if key_ids.get("DFC_SECRET_KEY") and key_ids.get("DFC_SECRET_KEY") == key_ids.get("DFC_SECRET_KEY_OLD"):
+            raise StartupGateError("role_env_invalid_config")
+    except (config.ConfigError, StartupGateError, ProgrammingError, ValueError):
+        # Known configuration failures may contain credentials in their messages.
+        raise StartupGateError("role_env_invalid_config") from None
     return merged
 
 

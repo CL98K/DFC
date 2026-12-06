@@ -17,10 +17,15 @@
 
 写者身份（差异文档 §9.30.1 / §9.30.2 的裁决）——这是本模块最重要的不变量：
 
-1. **代际由服务端求解，写者绝不 ``generation + 1``。** 服务端只接受
+1. **代际由服务端求解，写者绝不凭空 ``generation + 1``。** 服务端只接受
    ``accepted_through + 1`` 起的连续序列；写者一旦自行加代，服务端会原子关闭
    旧代际并把 ``accepted_through`` 归零，于是队首永远越界，形成线上
-   ``common.bad_param 序列不连续`` 死循环。
+   ``common.bad_param 序列不连续`` 死循环。唯一例外是 §9.30.3 的**冲突换代**：
+   服务端已经用 ``log.sequence_conflict`` 判定当前代际内的序列内容不可调和
+   （同序异内容，典型是两个写者短暂并写同一槽位）时，写者请求 ``generation + 1``
+   让服务端**原子关闭旧代际**，再把未发送条目从序列 1 重排继续——旧代际的序号
+   在新代际里没有身份，原样重投只会 409 到进程退出。换代有次数与间隔上限，
+   且每次都记 ERROR 留证据，绝不静默修补。
 2. **每批先持久不可变待确认批，再由 200 的连续水位提交游标。** ``state.json``
    里同时保存已确认游标（generation / accepted_through / 文件游标）与在途的
    ``pending`` 批（generation / sequence / 内容摘要 / 文件游标）。发送前落盘，
@@ -52,6 +57,7 @@ from typing import Any, Iterable
 from dfc import config
 from dfc.common import logging as logconf
 from dfc.common import timeutil
+from dfc.common.errors import ApiError
 from dfc.services.system import service_log
 
 log = logging.getLogger(__name__)
@@ -84,6 +90,15 @@ STOP_TIMEOUT_SECONDS = 5.0
 MAX_BATCH_GAPS = 40
 #: 一轮 flush 内最多连续发送的批数（积压时尽快追平，但保持单轮有界）。
 MAX_BATCHES_PER_FLUSH = 16
+
+#: ``log.sequence_conflict`` 换代的次数上限与最小间隔：每次换代都会关闭对端代际，
+#: 无上限的重试风暴会把服务端的分段反复搬进 ``retired/``（双写者互踢）。
+MAX_REBASES = 3
+REBASE_MIN_INTERVAL_SECONDS = 60.0
+#: 落盘线程意外退出后的重启间隔（秒，逐次翻倍到上限；SYS05：线程顶层的意外
+#: 异常只让本轮采集歇一下，不把采集活性永久带走）。
+THREAD_RESTART_MIN_SECONDS = 5.0
+THREAD_RESTART_MAX_SECONDS = 60.0
 
 #: 待确认批的持久化目录（相对 ``config.LOG_DIR``）。写者重启后据此按
 #: **原 generation/sequence/内容**重投，绝不重编号、不重置游标。
@@ -270,6 +285,24 @@ class ControlLogHandler(logging.Handler):
             self._sequence = accepted
             return True
 
+    def adopt_sequence(self, start_sequence: int) -> int:
+        """换新代际后重排尚未发送的条目，返回最后分配的序号。
+
+        与 :meth:`set_origin` 的分工：那个只设起点、拒绝重编号（同一代际内序号是
+        不可变身份）；这里**重编号已分配序号**，只允许 `ControlLogSink` 在服务端
+        用 ``log.sequence_conflict`` 判死当前代际、即将请求新代际时调用。旧代际的
+        缺口区间（绝对序号）同样失效，一并清空——丢弃事实由写者记 ERROR 留痕。
+        """
+        start = max(1, int(start_sequence))
+        with self._lock:
+            sequence = start
+            for item in self._queue:
+                item["sequence"] = sequence
+                sequence += 1
+            self._gaps = []
+            self._sequence = sequence - 1
+            return self._sequence
+
     def drain(
         self, *, max_entries: int = DEFAULT_BATCH_ITEMS, max_gaps: int = MAX_BATCH_GAPS
     ) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
@@ -343,11 +376,16 @@ class ControlLogSink:
         self._started = False
         self._errors = 0
         self._flushed = 0
+        #: 冲突换代次数与上次换代的时刻（限流 + 可观测，见 ``MAX_REBASES``）。
+        self._rebases = 0
+        self._rebase_at = 0.0
         self._last_heartbeat = 0.0
         #: 连续失败次数与下一次允许上报的时刻（time.monotonic）。
         #: 失败按统一序列 1/2/4/8/16/30s 退避，成功（实批或心跳）后复位。
         self._failures = 0
         self._retry_at = 0.0
+        #: 内存进度已推进、但状态还没写下去（提交后写盘失败）：下一轮补写（SYS05）。
+        self._state_dirty = False
 
     # -- 属性 --------------------------------------------------------------
     @property
@@ -369,6 +407,7 @@ class ControlLogSink:
         data["flushed"] = self._flushed
         data["errors"] = self._errors
         data["pending"] = 1 if self._pending else 0
+        data["rebases"] = self._rebases
         return data
 
     def install(self) -> bool:
@@ -486,8 +525,32 @@ class ControlLogSink:
         }
 
     def _save(self) -> None:
-        """原子落盘；失败向上抛，由 `_flush` 按失败退避（不发送未持久化的批）。"""
+        """原子落盘；失败向上抛，由调用方决定是否退避（不发送未持久化的批）。"""
         _atomic_write_json(self._state_path, self._state_payload())
+
+    def _persist(self, *, reason: str) -> bool:
+        """把写者状态落盘；失败只记失败与退避，绝不把落盘线程带崩（SYS05）。
+
+        已确认批的进度只存在内存里，进程内不丢；磁盘落后时由 ``_state_dirty``
+        在下一轮补写。因此写盘失败不能上抛成线程终止。
+        """
+        try:
+            self._save()
+        except OSError as exc:
+            self._errors += 1
+            self._state_dirty = True
+            delay = self._note_failure()
+            log.error(
+                "%s 日志写者状态无法持久化（%s，%.0fs 后重试；"
+                "内存进度保留，已确认批不重投）：%s",
+                self.component,
+                reason,
+                delay,
+                exc,
+            )
+            return False
+        self._state_dirty = False
+        return True
 
     @staticmethod
     def _pending_digest(pending: dict[str, Any]) -> str:
@@ -567,6 +630,87 @@ class ControlLogSink:
                 origin,
             )
 
+    def _rebase_generation(self, *, reason: str) -> bool:
+        """换新代际并从序列 1 重排未发送条目（只在服务端判死当前代际时调用）。
+
+        为什么不能就地平移序号：同一代际内的序号是**不可变身份**，服务端按
+        「同序同内容幂等 200 / 同序异内容 409」判定，把队首平移到
+        ``accepted_through + 1`` 会让同一个序号先后指向不同内容，仍然 409。换代是
+        唯一合法续写：请求 ``generation + 1`` 后服务端 ``_close_generation`` 会原子
+        关闭旧代次、把旧分段搬进 ``retired/``，并把 ``accepted_through``/``gaps``/
+        ``latest_sequence`` 归零，新代际因此可以从 1 重新编号。
+
+        旧代际里已声明过的缺口区间在新代际没有对应序号，一并放弃并在 ERROR 里
+        写明丢弃条数（丢弃事实不靠服务端缺口表达，但绝不静默）。
+        """
+        now = time.monotonic()
+        if self._rebases >= MAX_REBASES:
+            log.error(
+                "%s 控制面日志换代已达上限 %s 次，停止自动修复（在途批原样保留，"
+                "需人工核对服务端来源状态）：%s",
+                self.component,
+                MAX_REBASES,
+                logconf.redact(reason),
+            )
+            return False
+        if self._rebase_at and now - self._rebase_at < REBASE_MIN_INTERVAL_SECONDS:
+            log.error(
+                "%s 控制面日志换代被限流（距上次 %.0fs < %.0fs）：%s",
+                self.component,
+                now - self._rebase_at,
+                REBASE_MIN_INTERVAL_SECONDS,
+                logconf.redact(reason),
+            )
+            return False
+        pending = self._pending
+        entries = [dict(item) for item in (pending or {}).get("entries") or []]
+        gaps = list((pending or {}).get("gaps") or [])
+        dropped = sum(
+            int(gap["to_sequence"]) - int(gap["from_sequence"]) + 1 for gap in gaps
+        )
+        generation = int(self._generation) + 1
+        for index, item in enumerate(entries, start=1):
+            item["sequence"] = index
+        # 队列里更新的条目接在在途批之后，保持「旧内容先、新内容后」。
+        handler_last = self._handler.adopt_sequence(len(entries) + 1)
+        self._generation = generation
+        self._accepted = 0
+        if self._retired is None and pending is not None:
+            self._retired = pending
+        if entries or handler_last > len(entries):
+            last_sequence = max(len(entries), handler_last)
+            rebuilt: dict[str, Any] = {
+                "generation": generation,
+                "first_sequence": 1,
+                "last_sequence": last_sequence,
+                "entries": entries,
+                "gaps": [],
+                "log_cursor": dict((pending or {}).get("log_cursor") or {}),
+                "created_at": (pending or {}).get("created_at")
+                or service_log.fmt_rfc3339(timeutil.utcnow()),
+            }
+            rebuilt["digest"] = self._pending_digest(rebuilt)
+            self._pending = rebuilt
+        else:
+            # 只有缺口、没有条目的批：新代际不需要它，丢弃并留痕。
+            self._pending = None
+        self._rebases += 1
+        self._rebase_at = now
+        log.error(
+            "%s 控制面日志换新代际：generation %s → %s，未发送条目重排为序列 1..%s，"
+            "旧代际缺口声明一并放弃（丢弃 %s 个序列），原因：%s",
+            self.component,
+            generation - 1,
+            generation,
+            max(len(entries), handler_last),
+            dropped,
+            logconf.redact(reason),
+        )
+        if not self._persist(reason="换代重编号"):
+            return False
+        self._note_success()
+        return True
+
     def _snapshot_log_cursor(self) -> dict[str, Any]:
         """当前 spool 的文件游标（字节锚点），与批一起落盘用于对账。
 
@@ -585,18 +729,48 @@ class ControlLogSink:
 
     # -- 发送 --------------------------------------------------------------
     def _thread_main(self) -> None:
-        loop = asyncio.new_event_loop()
-        try:
-            asyncio.set_event_loop(loop)
-            loop.run_until_complete(self._run_loop())
-        except Exception:  # noqa: BLE001 - 守护线程不能把进程带崩
-            log.warning("%s 日志落盘线程异常退出", self.component, exc_info=True)
-        finally:
+        """落盘线程主循环：顶层意外异常只重启本轮，不终止采集活性（SYS05）。
+
+        内存里的已确认水位与在途批在重启后原样接着用（``_pending``/``_accepted``
+        是实例状态，不随 event loop 一起丢），因此重启不会重投已确认的批。
+        """
+        attempt = 0
+        while True:
+            if self._stop.is_set():
+                return
+            loop = asyncio.new_event_loop()
+            crashed = False
+            delay = 0.0
             try:
-                loop.run_until_complete(loop.shutdown_asyncgens())
+                asyncio.set_event_loop(loop)
+                loop.run_until_complete(self._run_loop())
+            except Exception:  # noqa: BLE001 - 守护线程不能把进程带崩
+                crashed = True
+                attempt += 1
+                delay = min(
+                    THREAD_RESTART_MIN_SECONDS * (2 ** (attempt - 1)),
+                    THREAD_RESTART_MAX_SECONDS,
+                )
+                log.warning(
+                    "%s 日志落盘线程异常退出（第 %s 次），%.1fs 后重启"
+                    "（内存进度保留，已确认批不重投；SYS05）",
+                    self.component,
+                    attempt,
+                    delay,
+                    exc_info=True,
+                )
             finally:
-                loop.close()
-                asyncio.set_event_loop(None)
+                try:
+                    loop.run_until_complete(loop.shutdown_asyncgens())
+                except Exception:  # noqa: BLE001 - 关闭阶段不再上抛
+                    pass
+                finally:
+                    loop.close()
+                    asyncio.set_event_loop(None)
+            if not crashed:
+                return
+            if self._stop.wait(delay):
+                return
 
     async def _run_loop(self) -> None:
         # 先 flush 一次：即使启动后还没有任何日志，也立刻登记/刷新来源。
@@ -682,7 +856,7 @@ class ControlLogSink:
             self._accepted = max(self._accepted, watermark)
             self._log_cursor = dict(pending.get("log_cursor") or {})
             self._pending = None
-            self._save()
+            self._persist(reason="提交游标")
             self._note_success()
             self._flushed += committed
             # 真实批次已经刷新过 last_received_at，心跳从这一刻重新计时。
@@ -713,7 +887,7 @@ class ControlLogSink:
             else:
                 self._pending = None
                 self._log_cursor = dict(pending.get("log_cursor") or {})
-            self._save()
+            self._persist(reason="提交游标")
             self._note_success()
             self._flushed += committed
             self._last_heartbeat = time.monotonic()
@@ -731,6 +905,10 @@ class ControlLogSink:
         # 退避窗口内不请求：失败后的下一轮可能还在退避期，紧转会刷告警。
         if time.monotonic() < self._retry_at:
             return
+        # 上一次提交已把内存进度推进、状态却没写下去：这一轮先补写成功再继续，
+        # 否则重启后会拿旧状态重投已经确认过的批（SYS05）。
+        if self._state_dirty and not self._persist(reason="补写状态"):
+            return
         if self._generation <= 0 and not self._resolve_identity():
             self._note_failure()
             return
@@ -743,17 +921,7 @@ class ControlLogSink:
                 self._pending = batch
             # 每批先持久不可变待确认批（generation/sequence/内容 + 文件游标），
             # 再发 HTTP：进程在发送中途消失时，重启能按原身份重投。
-            try:
-                self._save()
-            except OSError as exc:
-                self._errors += 1
-                delay = self._note_failure()
-                log.error(
-                    "%s 待确认批无法持久化（%.0fs 后重试，暂不发送）：%s",
-                    self.component,
-                    delay,
-                    exc,
-                )
+            if not self._persist(reason="待确认批"):
                 return
             pending = self._pending
             try:
@@ -765,6 +933,31 @@ class ControlLogSink:
                     entries=list(pending.get("entries") or []),
                     gaps=list(pending.get("gaps") or []),
                 )
+            except ApiError as exc:
+                if str(getattr(exc, "err", "")) == "log.sequence_conflict":
+                    log.error(
+                        "%s 控制面日志序列冲突（generation=%s，序列 %s-%s）：%s；"
+                        "换新代际并从序列 1 续写",
+                        self.component,
+                        pending["generation"],
+                        pending.get("first_sequence"),
+                        pending.get("last_sequence"),
+                        logconf.redact(str(exc)),
+                    )
+                    if self._rebase_generation(reason=f"{exc.err}: {exc.message}"):
+                        # 换代已落盘：立刻用新代际重投，不再按原身份等 30s 退避。
+                        continue
+                self._errors += 1
+                delay = self._note_failure()
+                log.warning(
+                    "%s 控制面日志上报失败（%.0fs 后按原 generation/sequence 重投）："
+                    "%s: %s",
+                    self.component,
+                    delay,
+                    type(exc).__name__,
+                    logconf.redact(str(exc)),
+                )
+                return
             except Exception as exc:  # noqa: BLE001 - 失败保留原批，退避后原身份重投
                 self._errors += 1
                 delay = self._note_failure()

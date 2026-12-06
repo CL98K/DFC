@@ -24,7 +24,9 @@
 from __future__ import annotations
 
 import json
+import os
 import uuid
+from pathlib import Path
 
 import pytest
 
@@ -74,8 +76,25 @@ def _mount_routes(monkeypatch) -> None:
     monkeypatch.setattr(app_module, "ROUTES", merged, raising=False)
 
 
+#: 产物目录必须每次运行独立。默认目录是**全测试共享**的 `$TEMP/dfc-resource-mmap`
+#: （`dfc/runtime/resources/materialize.py:167 default_directory`），里面若残留历史
+#: `DFCMATL1` 单文件产物，首采用阶段会 fail-closed 报 `resource.materialize_corrupt`
+#: （`materialize.py:1425 _fail_legacy`）——那是产品语义正确的拒绝，但与本用例要验的
+#: 「首采用」无关，且会让用例成败取决于机器上有没有旧残留。
+def _isolated_artifact_dir(monkeypatch) -> Path:
+    root = (
+        Path(__file__).resolve().parents[2]
+        / "TEMP"
+        / f"ru-advance-{os.getpid()}-{uuid.uuid4().hex[:8]}"
+    )
+    root.mkdir(parents=True, exist_ok=True)
+    monkeypatch.setenv("DFC_RESOURCE_MMAP_DIR", str(root))
+    return root
+
+
 def _run(api_db, monkeypatch, scenario) -> None:
     _mount_routes(monkeypatch)
+    _isolated_artifact_dir(monkeypatch)
 
     async def _main() -> None:
         async with support.running_api(api_db) as api:

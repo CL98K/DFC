@@ -238,10 +238,10 @@
         <el-table-column label="目标" min-width="210">
           <template #default="{ row }">
             <div class="cell-stack">
-              <span v-if="targetLink(row.resource_id)" class="cell-main ellipsis">
-                <router-link class="target-link mono" :to="targetLink(row.resource_id)" :title="row.resource_id">{{ row.resource_id }}</router-link>
+              <span v-if="targetLink(targetOf(row))" class="cell-main ellipsis">
+                <router-link class="target-link mono" :to="targetLink(targetOf(row))" :title="targetOf(row)">{{ targetOf(row) }}</router-link>
               </span>
-              <span v-else class="cell-main mono ellipsis" :title="row.resource_id">{{ row.resource_id || '—' }}</span>
+              <span v-else class="cell-main mono ellipsis" :title="targetOf(row)">{{ targetOf(row) || '—' }}</span>
               <span class="cell-sub ellipsis">{{ spaceText(row) }} · {{ row.component || '—' }}</span>
             </div>
           </template>
@@ -256,7 +256,7 @@
             <AlertBadge kind="status" :value="row.status" />
           </template>
         </el-table-column>
-        <el-table-column label="操作" width="120" align="right" fixed="right">
+        <el-table-column label="操作" align="left" width="120" fixed="right" class-name="col-ops">
           <template #default="{ row }">
             <div class="row-actions">
               <el-button link type="primary" size="small" @click.stop="openDetail(row)">详情</el-button>
@@ -421,16 +421,24 @@ function spaceText(row) {
 /* ── 目标深链 ── */
 // 控制服务 role → 组件名（与 systemStatus.js 的 SERVICE_COMPONENTS 对齐）
 const CONTROL_ROLES = { api: 'dfc-api', sched: 'dfc-scheduler', resource: 'dfc-resource', node: 'dfc-node' }
+// 裸节点 id：库中一律 `ids.new_id("node_")` + 12 位十六进制（dfc/common/ids.py:8），
+// 形如 node_c40a6b19785f；没有 `node-` 形式（那是主机名，不是 id，不能当深链键）。
+const BARE_NODE_ID = /^node_[0-9a-f]{8,}$/i
 
 /**
  * 把告警 target 映射到定义它的页面条目；映射不了返回 null（保持纯文本）。
  * 目标格式见 dfc/services/monitor/write.py：node_component.<node>.<comp>、
  * identity.<node>、host_budget.<node>.exec_slots、sampler.<node>.<ch>、
  * control_service.<role>；执行侧 <execution_id>/<resource_id>（dfc/services/exec/source_alerts.py）。
+ * 节点失联等告警的 target 就是裸 node_id（dfc/services/node/offline.py：
+ * `dfc_alert.target = node_id`），单独识别成节点详情深链。
  */
 function targetLink(target) {
   const text = String(target || '')
   if (!text) return null
+  if (BARE_NODE_ID.test(text)) {
+    return { path: '/nodes', query: { node: text } }
+  }
   const parts = text.split('.')
   if (parts[0] === 'node_component' && parts[1]) {
     return { path: '/nodes', query: { node: parts[1], tab: 'components' } }
@@ -452,6 +460,11 @@ function targetLink(target) {
     return { path: `/executions/${encodeURIComponent(execId)}` }
   }
   return null
+}
+
+/** 目标列取谁：优先 resource_id；后端对节点失联等行只回裸 node_id（alerts.py:687）时用它兜底。 */
+function targetOf(row) {
+  return String(row?.resource_id || row?.node_id || '')
 }
 
 /* ── 时间与数字 ── */

@@ -50,7 +50,10 @@ from dfc.runtime.step.plan import (
     TransformPlan,
     load_limits,
 )
+from dfc.runtime.transport.protocol import OUTPUT_EDGE, subject_for
 from dfc.runtime.worker import dispatch
+from dfc.services.exec import eval_context as eval_context_service
+from dfc.services.flow import flow as flow_service
 from dfc.services.meta.drivers import SOURCE_CLASS_SQL
 
 log = logging.getLogger(__name__)
@@ -126,7 +129,8 @@ def plan_filename(plan: StepPlan) -> str:
 # ---- 快照读取 -----------------------------------------------------------
 async def _execution_row(db: Any, execution_id: str) -> dict[str, Any]:
     row = await db.fetch_one(
-        "SELECT id, flow_id, release, run_id, status, trace_id, home_node, flow_owner"
+        "SELECT id, flow_id, release, run_id, status, trace_id, home_node, flow_owner,"
+        "       eval_context"
         "  FROM dfc_execution WHERE id = %s",
         (execution_id,),
     )
@@ -209,6 +213,51 @@ def _parents(snapshot: dict[str, Any], nodes: dict[str, dict[str, Any]]) -> dict
             if src and src not in parents.get(step_id, []):
                 parents.setdefault(step_id, []).append(src)
     return parents
+
+
+def declared_output_edges(
+    snapshot: dict[str, Any], step_id: str, execution_id: str
+) -> list[str]:
+    """本步**已声明**的输出边（R11）：快照 `topic_out` 与冻结 stream 出边必须一致。
+
+    为什么用 `topic_out` 而不是「下游订阅了什么」来判定：`topic_out` 是发布建快照时
+    冻结的声明（`dfc/services/release/release.py:134-170`），下游边是同一份快照的
+    `edges`。两者不一致说明快照本身自相矛盾——按 lead m01365 的口径，这种不一致
+    **在入口拒绝**，既不补边（凭空多一条没人声明的边），也不静默不发（下游永远等不到
+    数据）。运行期只发这里返回的边，绝不再按血缘推断。
+
+    返回的是总线 subject 而非快照里的 topic 模板：模板里的 `{execution_id}` 要到执行期
+    才替换，真正的 wire 名字由 `subject_for` 定（`transport/protocol.py:96`）。
+    """
+    nodes = _nodes_by_step(snapshot)
+    node = nodes.get(step_id)
+    if node is None:
+        raise PlacementError("step_missing", f"release 快照里没有 step：{step_id}")
+    if _kind(node) == flow_service.KIND_LOAD:
+        # 装载步骤把数据写进目标库，不往总线发块：`topic_out` 在快照里恒为 None。
+        return []
+    topic_out = str(node.get("topic_out") or "").strip()
+    out_edges = [
+        edge
+        for edge in snapshot.get("edges") or []
+        if str((edge or {}).get("from") or "") == step_id
+        and str((edge or {}).get("role") or flow_service.ROLE_STREAM) == flow_service.ROLE_STREAM
+    ]
+    if topic_out and not out_edges:
+        raise PlacementError(
+            "output_edge_missing",
+            f"step {step_id} 的快照声明了输出主题 topic_out={topic_out!r}，"
+            f"但冻结拓扑里没有从它出发的 stream 边（声明了却没人订阅）",
+        )
+    if out_edges and not topic_out:
+        raise PlacementError(
+            "output_undeclared",
+            f"step {step_id} 在冻结拓扑里有 {len(out_edges)} 条 stream 出边，"
+            f"但快照没有为它声明 topic_out；缺声明的边不能由运行期猜",
+        )
+    if not topic_out:
+        return []
+    return [subject_for(execution_id, step_id, OUTPUT_EDGE)]
 
 
 def lineage(snapshot: dict[str, Any], step_id: str) -> list[str]:
@@ -385,6 +434,19 @@ def _split_sql_table(table: str, source_class: str) -> tuple[str, str]:
     return "", table
 
 
+def _declared_row_schema(read: dict[str, Any]) -> dict[str, Any] | None:
+    """释放快照里已声明的冻结行 schema 文档（§6.3.3）。
+
+    只做形状闸门（必须是 JSON 对象）：放置期不推导类型、不按列名或样本补一个出来。
+    形状对但内容不合法的文档由 `plan._row_schema_of` 在正式调用路径上明确拒绝
+    （`冻结行 schema 不合法`），不会静默降级成「没有 schema」。
+    """
+    document = read.get("row_schema")
+    if not isinstance(document, dict):
+        return None
+    return dict(document)
+
+
 def _read_spec(
     node: dict[str, Any], limits: ChunkLimits, *, source_class: str = SOURCE_CLASS_SQL
 ) -> dict[str, Any]:
@@ -404,9 +466,10 @@ def _read_spec(
         "block_bytes": min(MAX_CHUNK_BYTES, limits.block_bytes),
         "block_latency_ms": min(DEFAULT_BLOCK_LATENCY_MS, limits.block_latency_ms),
         "params": {},
-        #: 抽取步骤的行 schema（§6.3.3）。释放快照只给列名、不给列类型，无法在此构造
-        #: 可冻结的 dfc-row-schema-v1；缺失时读取/封块路径会明确报错，绝不按样本猜。
-        "row_schema": None,
+        #: 抽取步骤的行 schema（§6.3.3）。快照里**已经声明**的 `dfc-row-schema-v1` 文档
+        #: 原样透传（放置期不做类型推导，也不按列名/样本猜）。R09：快照没声明时
+        #: `build_plan` 直接按 `schema_unknown` 拒绝，不再回退到下游变换的入边声明。
+        "row_schema": _declared_row_schema(read),
     }
 
 
@@ -449,6 +512,16 @@ async def build_plan(
     这样计划内容与存放位置解耦，换目录不需要重算计划。
     """
     execution = await _execution_row(db, execution_id)
+    # O09（设计 `:712`）：受理时冻结的求值上下文是执行身份的一部分，派工必须拿到它。
+    # 新受理的执行缺它 → 拒绝派工（`eval_context_missing`），不允许静默退化成
+    # 「用了行内容种子、看起来能跑、其实不可重放」；历史执行只有运维显式放行才继续。
+    try:
+        eval_context = eval_context_service.for_step(
+            eval_context_service.dispatch_context(execution, execution_id=execution_id),
+            step_id=step_id,
+        )
+    except eval_context_service.EvalContextError as exc:
+        raise PlacementError(exc.kind, exc.message) from exc
     step = await _step_row(db, execution_id, step_id)
     snapshot = await _release_snapshot(db, execution)
     nodes = _nodes_by_step(snapshot)
@@ -474,6 +547,9 @@ async def build_plan(
     epoch = int(step.get("epoch") or 0)
     attempt = int(step.get("attempt") or 0) or 1
     trace_id = str(execution.get("trace_id") or "")
+    # O09：上面闸门已把上下文收窄到本 step（身份第 1 段 = step_id）。这里只做
+    # **原样搬运**：不生成 seed、不读墙钟；`None` 只会出现在运维显式放行历史执行时，
+    # 运行期据此如实在执行日志里标「不可重放」。
     plan = StepPlan(
         execution_id=execution_id,
         step_id=step_id,
@@ -483,6 +559,11 @@ async def build_plan(
         partition_id="__single__",
         trace_id=trace_id,
         worker=str(node_id),
+        eval_context=(dict(eval_context) if isinstance(eval_context, dict) else None),
+        # R11：本步**已声明**的输出边（快照 `topic_out` × 冻结 stream 出边，校验在
+        # `declared_output_edges`）。运行期只往这些边发块，不按下游需要推断补边；
+        # 装载步骤恒为空，保持「写目标库、不上总线」的既有形态。
+        output_edges=declared_output_edges(snapshot, step_id, execution_id),
     )
 
     if source_node is not None:
@@ -493,6 +574,17 @@ async def build_plan(
         read_spec = _read_spec(
             source_node, limits, source_class=_source_class_of(identity)
         )
+        if read_spec["row_schema"] is None:
+            # R09：源块的行 schema 必须在发布快照里冻结（§6.3.3）。放置期不做「自动
+            # extract」——不按样本推断、不按下游变换的入边声明顶替、也不补空：那样读出来
+            # 的块在账本里没有 schema（`dfc/services/exec/chunks.py::_source_row_schema`
+            # 视 `read_spec.row_schema` 为唯一权威），下游与恢复只能把它当缺 schema 隔离。
+            # 所以入口就拒绝并点名要冻结的东西，失败原因可观测。
+            raise PlacementError(
+                "schema_unknown",
+                f"step {step_id} 的 extract 缺少冻结行 schema（read.row_schema）："
+                "§6.3.3 要求源读取的列序/类型随发布快照冻结，放置期不从样本或下游声明推断",
+            )
         source_version = {
             "ds_id": str(read.get("ds_id") or ""),
             "table": str(read.get("table") or ""),

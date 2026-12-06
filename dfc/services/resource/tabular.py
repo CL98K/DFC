@@ -463,8 +463,13 @@ def encode_cell(field: Mapping[str, Any], value: Any) -> str:
 def decode_cell(field: Mapping[str, Any], raw: Any) -> tuple[str, Any]:
     """单元格 → `(state, value)`；`state` ∈ {`value`,`null`,`missing`}。"""
     if raw is MISSING or raw is None:
-        # XLSX 的空单元格是 None；CSV 侧用 MISSING 区分「这一列不存在」。
-        return ("null", None) if raw is None else ("missing", None)
+        # CSV 侧用 MISSING 表示「这一列不存在」；XLSX 的空单元格是 None，按契约
+        # :1725「空单元格表示空文本」，不是 NULL——表达 NULL 请写 `~null`。
+        if raw is MISSING:
+            return "missing", None
+        if _field_type(field) == "string":
+            return "value", ""
+        raise TabularError("invalid", "空单元格只能用于文本列；表达空值请写 ~null")
     ftype = _field_type(field)
     # 原生数值/布尔只在**无损**时接受（契约：XLSX 导入原生数值仅整数/布尔可无损时接受）。
     if isinstance(raw, bool):
@@ -533,8 +538,7 @@ def column_fields(
     for header in headers:
         text = "" if header is None else str(header).strip()
         if not text:
-            out.append(None)
-            continue
+            raise TabularError("invalid", "文件表头存在空列名，请先补全表头后再上传")
         field_id = mapping.get(text)
         if field_id is None or field_id not in by_id:
             raise TabularError("invalid", f"文件里存在没有配置对应关系的列：{text}")
@@ -569,9 +573,15 @@ def parse_csv(payload: bytes, *, limit_bytes: int) -> tuple[list[str], list[list
         reader = csv.reader(io.StringIO(text, newline=""))
         clock = _Deadline(plan)
         rows: list[list[str]] = []
+        cells = 0
         try:
             for index, row in enumerate(reader):
                 clock.tick(index)
+                # 按真实行宽、在入缓存之前增量计量：CSV 允许宽行（行宽不齐由导入侧
+                # 以 `row_width_mismatch` 拒绝，那条规则要等解析完才跑），只按表头宽做
+                # 后验会让「窄表头 + 极宽行」在校验前就把整个文件放大进内存。
+                cells += len(row)
+                _check_cells(cells, plan)
                 rows.append(row)
         except csv.Error:
             raise TabularError("invalid", "CSV 解析失败，请检查引号是否配对") from None
@@ -580,7 +590,6 @@ def parse_csv(payload: bytes, *, limit_bytes: int) -> tuple[list[str], list[list
     headers = [str(item).strip() for item in rows[0]]
     data = rows[1:]
     _check_columns(len(headers), plan)
-    _check_cells((len(data) + 1) * len(headers), plan)
     return headers, data
 
 
@@ -591,6 +600,18 @@ def _openpyxl():
     except ImportError:  # pragma: no cover - 依赖缺失只在部署环境出现
         raise TabularError("unsupported", "当前环境不支持 Excel 文件") from None
     return Workbook, load_workbook, Font
+
+
+def _force_text_cell(cell: Any) -> None:
+    """把单元格钉成显式文本（契约 :1725「XLSX 导出所有数据单元格为显式文本」）。
+
+    openpyxl 按内容推断类型：`=...` 会变成公式（`data_type == "f"`）、`#N/A` 等
+    会变成错误值（`"e"`）。导出件是客户回填的模板，必须保持 `"s"`，否则客户把它
+    原样传回来时会被 `inspect_xlsx_security` 当成公式/错误单元格拒绝。
+    """
+
+    cell.data_type = "s"
+    cell.number_format = "@"
 
 
 def build_xlsx(
@@ -610,10 +631,13 @@ def build_xlsx(
     data.append([str(item.get("name")) for item in fields])
     for cell in data[1]:
         cell.font = Font(bold=True)
+        _force_text_cell(cell)
     for cells in rows:
         data.append(
             [encode_cell(item, cells.get(str(item.get("field_id")), MISSING)) for item in fields]
         )
+        for cell in data[data.max_row]:
+            _force_text_cell(cell)
     for column in data.columns:
         width = max((len(str(item.value or "")) for item in column), default=8)
         data.column_dimensions[column[0].column_letter].width = min(60, max(10, width + 2))
@@ -621,6 +645,7 @@ def build_xlsx(
     sheet.append(["字段", "标识", "类型", "可空", "唯一键"])
     for cell in sheet[1]:
         cell.font = Font(bold=True)
+        _force_text_cell(cell)
     for item in fields:
         field_id = str(item.get("field_id"))
         sheet.append([
@@ -630,7 +655,8 @@ def build_xlsx(
             "是" if item.get("nullable") else "否",
             "是" if field_id in keys else "",
         ])
-    sheet.append([])
+        for cell in sheet[sheet.max_row]:
+            _force_text_cell(cell)
     notes = [
         "填写说明（dfc-text-v1）",
         "1) 数据请填在 data 页；列名可以调换顺序，但不要改名。",
@@ -640,9 +666,11 @@ def build_xlsx(
     ]
     if resource_name:
         notes.insert(1, f"资源：{resource_name}")
+    # 说明从最后一个字段行之后开始写；旧实现把首行硬编码成第 3 行，字段数 ≥2 时
+    # 会覆盖说明页的字段行（审计 Q03）。
+    start = sheet.max_row + 1
     for index, line in enumerate(notes):
-        row = sheet.max_row + 1 if index else 3
-        sheet.cell(row=row, column=1, value=line)
+        _force_text_cell(sheet.cell(row=start + index, column=1, value=line))
     buffer = io.BytesIO()
     book.save(buffer)
     return buffer.getvalue()

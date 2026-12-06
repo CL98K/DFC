@@ -30,7 +30,7 @@
         <span v-if="canWrite && dirtyCount" class="pill warn">
           <span class="dot-sm"></span>待保存 {{ dirtyCount }} 项
         </span>
-        <el-button size="small" :disabled="!dirtyCount" @click="resetAll">撤销改动</el-button>
+        <el-button size="small" :disabled="!dirtyCount" title="丢弃未保存的改动，恢复为服务端最新值" @click="resetAll">撤销改动</el-button>
         <el-button size="small" :loading="loading" @click="load">重新读取</el-button>
         <el-button
           v-if="canWrite"
@@ -52,7 +52,7 @@
           值超出允许区间；心跳任务周期要小于节点心跳周期。
         </span>
         <span v-else-if="error.err === 'setting.version_conflict'" class="hint-warn">
-          期间有人改过，已读取最新值，你的改动仍在。
+          {{ conflictHint }}
         </span>
         <span v-else-if="error.err === 'common.precondition_required'" class="hint-warn">
           缺少保存标识，请重新读取后再保存。
@@ -280,8 +280,11 @@ const catalog = ref([])
 const values = reactive({})
 /** 原值快照：只提交相对它变化的键 */
 const original = ref({})
-/** 已改动键集合 */
-const touched = ref(new Set())
+/**
+ * 本地有未保存改动的键：`load()` 不会用服务端值覆盖这些键，只有在保存成功
+ * 或用户撤销改动后才清空。否则冲突后自动 `load()` 会把用户的修改悄悄重置。
+ */
+const localDirty = ref(new Set())
 
 const meta = reactive({ revision: null, etag: '', effective_at: '' })
 
@@ -368,28 +371,51 @@ function unset(key) {
 const dirtyKeys = computed(() => catalog.value.map((it) => it.key).filter((k) => isDirty(k)))
 const dirtyCount = computed(() => dirtyKeys.value.length)
 
+/** 本地未保存改动所在的分组（去重），冲突提示里用它说明哪些分组被保留 */
+const localDirtyGroups = computed(() =>
+  groups.value.filter((g) => g.items.some((it) => localDirty.value.has(it.key))).map((g) => g.name),
+)
+const localDirtyCount = computed(() => localDirty.value.size)
+
+/** 版本冲突提示：已读到服务端最新值，但本地未保存的改动没有被覆盖 */
+const conflictHint = computed(() => {
+  if (!localDirtyCount.value) return '期间有人改过，已读取最新值；本地没有未保存的改动。'
+  const where = localDirtyGroups.value.length ? `（${localDirtyGroups.value.join('、')}）` : ''
+  return `期间有人改过，已读取最新值；你未保存的 ${localDirtyCount.value} 项改动仍保留在页面上${where}，复核后可带最新版本重新保存。`
+})
+
 function touch(key) {
-  const next = new Set(touched.value)
-  next.add(key)
-  touched.value = next
+  const next = new Set(localDirty.value)
+  // 改回与基线相同的值等于没有改动；只有真正不同的键才算本地未保存
+  if (isDirty(key)) next.add(key)
+  else next.delete(key)
+  localDirty.value = next
 }
 
-function applySettings(data) {
+function applySettings(data, { keepLocal = false } = {}) {
   if (!data || typeof data !== 'object') return
   const snap = {}
+  const kept = new Set()
   for (const item of catalog.value) {
     const key = item.key
     // 目录里有、服务端值里没有 → 记 null（显示「—」），**不拿 default 顶替**：
     // 顶替会让「本机没配这个键」看起来像「已经按默认值生效了」。
-    values[key] = key in data ? data[key] : null
-    snap[key] = values[key]
+    const serverValue = key in data ? data[key] : null
+    snap[key] = serverValue
+    // 重新读取时，本地有未保存改动的键保留表单值；基线仍更新为服务端最新值，
+    // 这样 dirty 判断和保存用的 ETag 都对得上最新版本。
+    if (keepLocal && localDirty.value.has(key) && values[key] !== serverValue) {
+      kept.add(key)
+      continue
+    }
+    values[key] = serverValue
   }
   values.updated_at = data.updated_at || ''
   meta.revision = data.revision ?? null
   meta.etag = typeof data.etag === 'string' ? data.etag : ''
   meta.effective_at = data.effective_at || ''
   original.value = snap
-  touched.value = new Set()
+  localDirty.value = kept
 }
 
 function applyCatalog(data) {
@@ -421,7 +447,9 @@ async function load() {
   try {
     const [settings, cat] = await Promise.all([api.get('/settings'), api.get('/settings/catalog')])
     applyCatalog(cat)
-    applySettings(settings)
+    // 重新读取不能冲掉用户没保存的改动：有本地改动的键保留表单值，
+    // 只把基线 / revision / ETag 更新成服务端最新值，冲突后可直接复核再保存。
+    applySettings(settings, { keepLocal: true })
     await loadArchive()
   } catch (e) {
     error.value = errInfo(e)
@@ -433,8 +461,8 @@ async function load() {
 function resetAll() {
   const snap = original.value
   for (const key of Object.keys(snap)) values[key] = snap[key]
-  touched.value = new Set()
-  ElMessage.info('已撤销未保存的改动')
+  localDirty.value = new Set()
+  ElMessage.info('已撤销未保存的改动，恢复为服务端最新值')
 }
 
 /** 本地做区间校验，避免明知会被拒还发请求（服务端仍是权威） */

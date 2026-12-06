@@ -27,6 +27,10 @@ from typing import Any, Awaitable, Callable
 
 from dfc.services.realtime import protocol as ws
 
+import logging
+
+log = logging.getLogger(__name__)
+
 # 合并窗口 → 毫秒（复用 protocol 的唯一真源）
 MERGE_WINDOWS_MS = ws.MERGE_WINDOWS_MS
 
@@ -38,6 +42,9 @@ NODES_SNAPSHOT_BUDGET_BYTES = ws.NODES_SNAPSHOT_BUDGET_BYTES
 
 SnapshotProvider = Callable[[dict, ws.TopicRef], Awaitable[Any]]
 Authorizer = Callable[[dict, ws.TopicRef], bool]
+#: `(user, ref) -> 是否有权看这个实体`：execution topic 的实体级复核（审计 R02）。
+#: 矩阵判定只回答「模块能不能进」，具体某个执行是否可见必须复用 HTTP 的实体校验。
+EntityAuthorizer = Callable[[dict, ws.TopicRef], Awaitable[bool]]
 RevisionProvider = Callable[[], Awaitable[int]]
 #: 告警事件的可见范围：`None` = 全局可见，`frozenset` = 成员空间集合（§9.15 末段）
 AlertVisibility = Callable[[dict], Awaitable[Any]]
@@ -109,7 +116,7 @@ class OutQueue:
         """测试用：缩小字节预算以便确定性地触发溢出。"""
         self._max_bytes = max(1, int(value))
 
-    def push(self, text: str, kind: str) -> None:
+    def push(self, text: str, kind: str, ref: Any | None = None) -> None:
         size = ws.frame_size(text)
         if kind == ws.NODE_SNAPSHOT_KIND and size > NODES_SNAPSHOT_BUDGET_BYTES:
             # §7.6 :443「超过 64KB 时由同一 GET /nodes 携 snapshot_id 获取冻结页」：
@@ -126,7 +133,7 @@ class OutQueue:
             # 没有日志可丢了：标记消费太慢，队列不再增长（后续由 handler 断开）
             self._mark_slow("consumer too slow")
             return
-        self._items.append((text, kind, size))
+        self._items.append((text, kind, size, ref))
         self._bytes += size
 
     @staticmethod
@@ -167,7 +174,7 @@ class OutQueue:
             self._slow_reason = reason
 
     def _drop_oldest_log(self) -> bool:
-        for index, (_, kind, size) in enumerate(self._items):
+        for index, (_, kind, size, _ref) in enumerate(self._items):
             if kind == ws.LOG_EVENT_KIND:
                 del self._items[index]
                 self._bytes -= size
@@ -176,7 +183,14 @@ class OutQueue:
         return False
 
     def drain(self) -> list[str]:
-        items = [text for text, _, _ in self._items]
+        items = [item[0] for item in self._items]
+        self._items.clear()
+        self._bytes = 0
+        return items
+
+    def drain_items(self) -> list[tuple[str, Any | None]]:
+        """出队并带出 topic 引用：execution topic 的帧必须在出队时再复核实体可见性。"""
+        items = [(text, ref) for text, _kind, _size, ref in self._items]
         self._items.clear()
         self._bytes = 0
         return items
@@ -238,8 +252,11 @@ class Hub:
     """进程内订阅中心。
 
     `snapshot_provider(user, topic_ref) -> payload` 负责给出与 HTTP 同构的快照；
-    `authorizer(user, topic_ref) -> bool` 负责 §8.14.4 的实体级过滤（复用 HTTP 的
-    owner 判定，不得另写一套）；`revision_provider() -> int` 读当前权限版本。
+    `authorizer(user, topic_ref) -> bool` 负责 §8.14.4 的矩阵级判定（复用 HTTP 的
+    权限矩阵）；`entity_authorizer(user, topic_ref) -> bool`（可选）负责实体级复核，
+    只对 execution topic 生效——delta 重放与周期复核都必须经过它（审计 R02：只判矩阵
+    会让「不该看这个执行」的账号带上 `since_seq` 继续收事件）。
+    `revision_provider() -> int` 读当前权限版本。
     """
 
     def __init__(
@@ -247,6 +264,7 @@ class Hub:
         *,
         snapshot_provider: SnapshotProvider,
         authorizer: Authorizer,
+        entity_authorizer: EntityAuthorizer | None = None,
         revision_provider: RevisionProvider | None = None,
         alert_visibility: AlertVisibility | None = None,
         node_page_provider: NodePageProvider | None = None,
@@ -255,6 +273,7 @@ class Hub:
         self.instance_id = instance_id or f"i-{uuid.uuid4().hex[:12]}"
         self._snapshot = snapshot_provider
         self._authorize = authorizer
+        self._entity_authorize = entity_authorizer
         self._revision = revision_provider
         self._alert_visibility = alert_visibility
         self._node_page = node_page_provider
@@ -263,6 +282,7 @@ class Hub:
         self._by_topic: dict[str, set[str]] = {}
         self._by_user: dict[str, set[str]] = {}
         self._pending: dict[tuple[str, str, str], tuple[float, Any]] = {}
+        self._ref_cache: dict[str, ws.TopicRef | None] = {}
 
     # ---- 连接注册（§8.11.4） -------------------------------------------------
 
@@ -320,6 +340,45 @@ class Hub:
 
     # ---- 订阅 ---------------------------------------------------------------
 
+    async def _can_entity(self, user: dict, ref: ws.TopicRef) -> bool:
+        """execution topic 的实体级复核（审计 R02）。
+
+        只对 execution topic 生效；未注入钩子时保持既有行为（离线驱动/单测）。返回
+        False 时调用方一律按 `ws.forbidden` 处理，异常不向上泄漏。
+        """
+        if not ref.is_execution:
+            return True
+        if self._entity_authorize is None:
+            # 契约 §496：生产路径缺回调即拒绝，「未注入」不得当成默认放行政策。
+            return False
+        try:
+            decision = await self._entity_authorize(user, ref)
+        except Exception:  # 查询失败一律拒绝，且不把异常泄漏到 WS 层
+            log.warning("实时实体授权查询失败，按无权处理：%s", ref.name, exc_info=True)
+            return False
+        # 契约 §496：只采信严格布尔，真值/非布尔结果都按无权处理。
+        return decision is True
+
+    async def take_frames(self, conn_id: str) -> list[str]:
+        """取出该连接可下发的帧：execution topic 的每一帧都重新过实体谓词。
+
+        契约 §496 要求在线 delta/广播与首次订阅执行同一谓词，只看订阅时刻的判定会
+        让撤权后的连接继续收排队中的执行事件；这里逐帧复核，任何失败都丢弃该帧
+        （fail-closed），连接与其余 topic 不受影响。
+        """
+        sub = self._subs.get(conn_id)
+        if sub is None:
+            return []
+        frames: list[str] = []
+        for text, ref in sub.queue.drain_items():
+            if ref is not None:
+                if not self._authorize(sub.user, ref):
+                    continue
+                if not await self._can_entity(sub.user, ref):
+                    continue
+            frames.append(text)
+        return frames
+
     async def subscribe(self, conn_id: str, specs: list[ws.TopicSpec]) -> dict[str, dict]:
         """按 §8.14.2 处理订阅：**任一 topic 无权限 → 整个请求失败**。
 
@@ -339,6 +398,9 @@ class Hub:
         for spec in specs:
             ref = ws.parse_topic(spec.topic)
             if not self._authorize(sub.user, ref):
+                raise HubError(ws.ERR_FORBIDDEN, f"没有订阅「{ref.name}」的权限")
+            # 实体级复核与快照同源：delta 重放不得绕过它（审计 R02）
+            if not await self._can_entity(sub.user, ref):
                 raise HubError(ws.ERR_FORBIDDEN, f"没有订阅「{ref.name}」的权限")
             refs.append(ref)
 
@@ -402,6 +464,22 @@ class Hub:
                 self._detach(conn_id, name)
                 removed.append(name)
         return removed
+
+    def _exec_ref(self, topic: str) -> ws.TopicRef | None:
+        """topic 名 → 引用；只有 execution topic 需要出队前复核，其它返回 None。"""
+        if not topic.startswith(ws.TOPIC_EXECUTION_PREFIX):
+            return None
+        cached = self._ref_cache.get(topic, False)
+        if cached is not False:
+            return cached
+        try:
+            ref: ws.TopicRef | None = ws.parse_topic(topic)
+        except Exception:
+            ref = None
+        if ref is not None and not ref.is_execution:
+            ref = None
+        self._ref_cache[topic] = ref
+        return ref
 
     def _attach(self, conn_id: str, topic: str) -> None:
         sub = self._subs.get(conn_id)
@@ -484,7 +562,8 @@ class Hub:
         must_close = False
         for name in list(sub.topics):
             ref = ws.parse_topic(name)
-            if not self._authorize(sub.user, ref):
+            # 矩阵被撤或实体归属已变，都立即停推（审计 R02：周期复核不能只查矩阵）
+            if not self._authorize(sub.user, ref) or not await self._can_entity(sub.user, ref):
                 self._detach(conn_id, name)
                 revoked.append(name)
                 # 执行 topic 失去权限且账号角色已变 → 断开（不留在页面上看别人的运行）
@@ -559,7 +638,7 @@ class Hub:
             sub = self._subs.get(conn_id)
             if sub is None or not sub.alive:
                 continue
-            sub.queue.push(text, kind)
+            sub.queue.push(text, kind, self._exec_ref(topic))
 
     def pending_count(self) -> int:
         return len(self._pending)
@@ -595,7 +674,7 @@ class Hub:
             frame_text = self._node_text(sub, topic, kind, payload, seq, text)
             if frame_text is None:
                 continue
-            sub.queue.push(frame_text, kind)
+            sub.queue.push(frame_text, kind, self._exec_ref(topic))
         return seq
 
     def _node_text(

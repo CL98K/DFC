@@ -161,7 +161,15 @@ def _plaintext_attempt(host: str, port: int) -> bytes:
     with socket.create_connection((host, port), timeout=3) as sock:
         data = b""
         while not data.endswith(b"\r\n"):
-            data += sock.recv(1)
+            chunk = sock.recv(1)
+            if not chunk:
+                # 对端在 INFO 行结束前就关了连接：必须退出循环。早前这里是
+                # `data += sock.recv(1)`，EOF 时 recv 立刻返回 b"" 且永不结束，
+                # 演练会卡死到作业超时，而不是给出可读的失败。
+                raise ConnectionError(
+                    f"broker 在 INFO 行结束前就断开（已收到 {data[:80]!r}）"
+                )
+            data += chunk
         assert b"INFO " in data, data[:80]
         sock.sendall(b"CONNECT {}\r\nPING\r\n")
         sock.settimeout(3)

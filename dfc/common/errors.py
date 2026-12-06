@@ -26,6 +26,24 @@ BAD_PARAM_MESSAGE = "提交的内容有一项不符合要求，请按提示填�
 INTERNAL_ERR = "common.internal_error"
 INTERNAL_MESSAGE = "服务端处理失败，请稍后重试或联系管理员"
 
+#: 契约 §3.2.1（`docs/design/接口契约.md:264`）点名的内部七条：只能作执行/步骤失败原因
+#: 或后台清理闸门，**不得**成为公开 HTTP 顶层 `err`，也不得带出原始异常、驱动详情、
+#: 客户值、凭据或宿主路径，只允许安全摘要与 trace_id。`ApiHandler.write_error` 命中本
+#: 集合时统一降级为 500 + `common.internal_error`，原码与 detail 只进服务端日志。
+#: 注意：这里只登记「对外不可见」这一属性，不改变各码自己的 (状态, 文案) 规格——
+#: 服务端内部（步骤失败原因、清理闸门返回值）仍按 `ERR_SPEC` 使用。
+INTERNAL_ONLY_CODES: frozenset[str] = frozenset(
+    {
+        "common.bad_config",
+        "resource.materialize_forbidden",
+        "resource.materialize_corrupt",
+        "resource.offload_unavailable",
+        "workspace.purge_backup_generation_missing",
+        "workspace.purge_backup_generation_expired",
+        "workspace.purge_backup_catalog_unavailable",
+    }
+)
+
 #: `err` -> (HTTP 状态, 默认 message)。默认 message 仅在调用方没有更贴切说法时使用。
 ERR_SPEC: Dict[str, Tuple[int, str]] = {
     # 通用
@@ -314,6 +332,11 @@ ERR_SPEC: Dict[str, Tuple[int, str]] = {
     # 模型 / 流程（契约 §9.11）
     "model.name_taken": (409, "模型名字已存在"),
     "model.invalid_graph": (400, "模型图结构不完整或不合法"),
+    # 模型 I/O（structure/mapping）分层错误码，裁决第 88 条第 4 项：形状/映射错走 400
+    # `common.bad_param`；下面三条只用于「声明合法但形态不支持」「值与声明不符」「超预算」。
+    "model.io_unsupported": (422, "这一项 I/O 声明合法，但当前版本还不支持该形态"),
+    "model.io_value_invalid": (422, "样例值与声明的类型或字段对不上"),
+    "model.io_budget_exceeded": (413, "I/O 声明超过预算上限，请拆分嵌套或减少字段"),
     "model.version_not_found": (404, "模型版本不存在"),
     "model.restore_unavailable": (409, "该快照缺少可恢复的依赖，不能恢复"),
     "flow.restore_unavailable": (409, "该快照缺少可恢复的依赖或凭据已失效"),
@@ -354,6 +377,15 @@ ERR_SPEC: Dict[str, Tuple[int, str]] = {
     "bus.query_budget_exceeded": (422, "查询超出预算，请缩小窗口或降低分辨率"),
     "bus.schema_unsupported": (422, "样本版本不受当前服务支持"),
     "bus.snapshot_stale": (409, "游标绑定的授权范围已变化，请重新查询"),
+    # 设计 §8.2.6 定稿（61 项）：目录查询语法、注册表条目积压、产物回收未完成三条专用
+    # 拒绝。此前只能落到泛化的 `common.internal_error`（500 + 同一句「服务端处理失败」），
+    # 运维无法从响应或日志区分「查询语法错」「积压未处理」「回收未完成」。
+    # 无调用点：登记保留——本仓库当前没有 `dfc/services/catalog`、`dfc/services/registry`
+    # 模块，`dfc/services/resource` 也没有「产物回收」概念，因此除本表外没有任何抛出点；
+    # 契约 §3.2 表与正文均未收录这三条（本批不改 docs），待设计方回填后接上真实抛点。
+    "catalog.query.invalid": (400, "目录查询条件不合法，请检查筛选与排序表达式"),
+    "registry.entry_backlog": (409, "注册表条目积压未处理，请先清理后再继续"),
+    "resource.artifact_reclaim_pending": (503, "产物回收尚未完成，请稍后重试"),
     # 告警 / 设置版本冲突（契约 §9.15、§9.16）
     "alert.version_conflict": (409, "告警已被别人改过，请刷新后重试"),
     "setting.version_conflict": (409, "设置已被别人改过，请刷新后重试"),

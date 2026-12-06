@@ -107,6 +107,15 @@ CALLBACK_ARGS: dict[str, tuple[int, ...]] = {
 }
 
 
+#: 只接受编译期字面量的实参位置（0 基下标）。`$match` 的模式必须落到这里：
+#: 平台合同「不接受运行期字符串构造正则」（架构设计 §C.1.2 :5279/:5587），而文法本身
+#: 又拒绝 `r"..."` 正则字面量（`_reject_scan`），所以模式只能写成字符串字面量；字段
+#: 引用、字符串拼接、函数结果都在冻结期报错，绝不留到运行期 `re.compile` 才发现。
+LITERAL_ARGS: dict[str, tuple[int, ...]] = {
+    "$match": (1,),
+}
+
+
 def _reject_scan(tokens: list[Token]) -> list[Token]:
     """词法之后再扫 C.5 禁写词：只认裸标识符，`$fn(...)` 与字符串字面量不参与。"""
     previous: str | None = None
@@ -448,7 +457,7 @@ class _Closure:
         self.body = body
         self.ctx = ctx
 
-    def invoke(self, args: list[Any]) -> Any:
+    def invoke(self, args: list[Any], *, call_path: tuple[str, ...] | None = None) -> Any:
         """按位置绑定实参（少给的形参绑 `UNDEFINED`），在子作用域里求 body。"""
         values: dict[str, Any] = {}
         for index, name in enumerate(self.params):
@@ -456,12 +465,26 @@ class _Closure:
         parent = self.ctx
         scope = dict(parent.scope or {})
         scope.update(values)
+        if call_path is None:
+            # 缺省按调用顺序编号：同一行内的第 k 次回调得有各自的身份，否则嵌套里的
+            # `$random` 会共用同一条子流（`:714` 的 call_path 就是为此存在）。
+            if parent.call_seq is None:
+                parent.call_seq = [0]
+            parent.call_seq[0] += 1
+            call_path = tuple(parent.call_path) + (str(parent.call_seq[0] - 1),)
         child = EvalContext(
             row=parent.row,
             schema=parent.schema,
             lenient=parent.lenient,
             lookup=parent.lookup,
             scope=scope,
+            # O09：clock/rng 是执行级注入，闭包必须继承；否则 `$now`/`$random`
+            # 在回调里悄悄退回真实时钟与 os 熵，同一行重放就不再同结果。
+            clock=parent.clock,
+            rng=parent.rng,
+            seed_hex=parent.seed_hex,
+            eval_identity=parent.eval_identity,
+            call_path=call_path,
         )
         return self.body.eval(child)
 
@@ -707,6 +730,16 @@ class _Parser:
         # 不等到求值期才发现，也不让它以「多出来的实参被忽略」的形式静默通过。
         if name.lower() == "$lookup":
             check_lookup_arity(len(args))
+        for index in LITERAL_ARGS.get(name.lower(), ()):
+            if index >= len(args):
+                continue
+            arg = args[index]
+            if not isinstance(arg, Literal) or type(arg.value) is not str:
+                raise ExprError(
+                    "rejected",
+                    f"{name}() 的第 {index + 1} 个实参必须是字符串字面量："
+                    "不接受运行期构造正则（§C.1.2 :5279/:5587）",
+                )
         return Call(name, tuple(args))
 
     def parse_function_literal(self, pos: int) -> Node:
@@ -769,6 +802,104 @@ def _number(text: str) -> Any:
 
 
 # ---- 对外接口 -----------------------------------------------------------
+#: 冻结执行上下文版本（设计 `:712`）。计划的 `eval_context.version` 必须等于它。
+EVAL_CONTEXT_VERSION = "dfc-eval-context-v1"
+#: 派生算法（`:716`）。换算法等于换合同，所以比对字符串而不是「有 seed 就行」。
+RNG_ALGORITHM = "hmac-sha256-counter-v1"
+
+
+def _is_seed_hex(value: Any) -> bool:
+    """`seed_hex` 必须是 64 位小写十六进制（32 字节，`:712`）。"""
+    return isinstance(value, str) and len(value) == 64 and all(c in "0123456789abcdef" for c in value)
+
+
+@dataclass(frozen=True)
+class EvalExecution:
+    """一次 execution 的冻结求值上下文（`dfc-eval-context-v1`，设计 `:712`/`:714`）。
+
+    只承载「跨调用不变」的部分：seed、冻结时钟、step/chunk 与算子/入边标识。逐行变化的
+    `row_ordinal`/`field_id` 与逐调用变化的 `call_path` 由调用点补齐 —— 它们不能塞进
+    执行级对象，否则同一 execution 的所有行会共用一条随机子流。
+    """
+
+    seed_hex: str | None = None
+    clock_ms: int | None = None
+    step_id: str = ""
+    operator_instance_id: str = ""
+    input_edge_id: str = ""
+    chunk_id: str = ""
+    #: `"frozen"` 表示来自冻结执行元数据；`"fallback"` 表示没有可复现上下文。
+    source: str = "frozen"
+
+    @property
+    def replayable(self) -> bool:
+        return self.source == "frozen" and self.seed_hex is not None and self.clock_ms is not None
+
+    @classmethod
+    def from_frozen(cls, payload: Any, **identity: str) -> "EvalExecution":
+        """从冻结执行元数据造上下文；不合法就退回 `fallback`，**绝不补造 seed**（`:712`）。"""
+        if not isinstance(payload, dict):
+            return cls(source="fallback", **identity)
+        clock_ms = payload.get("clock_ms")
+        if (
+            payload.get("version") != 1
+            or payload.get("rng_algorithm") != RNG_ALGORITHM
+            or not _is_seed_hex(payload.get("seed_hex"))
+            or isinstance(clock_ms, bool)
+            or not isinstance(clock_ms, int)
+        ):
+            return cls(source="fallback", **identity)
+        return cls(seed_hex=str(payload["seed_hex"]), clock_ms=int(clock_ms), source="frozen", **identity)
+
+    def with_operator(self, operator_instance_id: str, input_edge_id: str = "") -> "EvalExecution":
+        """补算子/入边标识（链上每个算子是不同实例）；已有值不覆盖。"""
+        return EvalExecution(
+            seed_hex=self.seed_hex,
+            clock_ms=self.clock_ms,
+            step_id=self.step_id,
+            operator_instance_id=self.operator_instance_id or str(operator_instance_id),
+            input_edge_id=self.input_edge_id or str(input_edge_id),
+            chunk_id=self.chunk_id,
+            source=self.source,
+        )
+
+    def identity(
+        self,
+        *,
+        row_ordinal: int | str,
+        field_id: str,
+        call_path: tuple[str, ...] = (),
+    ) -> list[Any]:
+        """`:714` 的 8 段身份数组（JCS 数组的第 4~8 段由调用点给）。"""
+        return [
+            EVAL_CONTEXT_VERSION,
+            str(self.step_id),
+            str(self.operator_instance_id),
+            str(self.input_edge_id),
+            str(self.chunk_id),
+            str(row_ordinal),
+            str(field_id),
+            [str(part) for part in call_path],
+        ]
+
+    def context_kwargs(
+        self,
+        *,
+        row_ordinal: int | str,
+        field_id: str,
+        call_path: tuple[str, ...] = (),
+    ) -> dict[str, Any]:
+        """展开成 `Expression.eval` 的注入参数；`fallback` 时什么都不注入。"""
+        if not self.replayable:
+            return {}
+        return {
+            "seed_hex": self.seed_hex,
+            "clock": self.clock_ms,
+            "eval_identity": self.identity(row_ordinal=row_ordinal, field_id=field_id)[:7],
+            "call_path": tuple(call_path),
+        }
+
+
 @dataclass
 class EvalContext:
     """一次求值的上下文。`schema` 是编译期冻结的虚拟表，运行期只读。"""
@@ -779,6 +910,20 @@ class EvalContext:
     lookup: Callable[[Any, Any, Any], Any] | None = None
     #: 函数字面量的形参绑定（`{$v: ...}`）；只有闭包会填，顶层求值恒为 `None`。
     scope: dict[str, Any] | None = None
+    #: 注入时钟（`now_ms()` 或 epoch 毫秒）；`None` 时 `$now`/`$millis` 走真实时间。
+    #: O09：非确定函数要能按执行上下文复现，注入点必须从顶层一路传到闭包子作用域。
+    clock: Any = None
+    #: 注入随机源（`random()`/`shuffle()` 协议）；`None` 时按行内容派生种子。
+    rng: Any = None
+    #: 冻结执行上下文的 CSPRNG 种子（设计 `:712`，64 位小写十六进制）。有它才走
+    #: `hmac-sha256-counter-v1` 派生；`None` 表示没有可复现上下文（非重放默认）。
+    seed_hex: str | None = None
+    #: 求值身份的前 7 段（`EvalExecution.identity`），`call_path` 由嵌套层追加。
+    eval_identity: list[Any] | None = None
+    #: 本次调用的 `call_path` 段（`:714` 第 8 段）。
+    call_path: tuple[str, ...] = ()
+    #: 闭包调用序号（`call_path` 的缺省来源）：同一行内按调用顺序递增，重放同序。
+    call_seq: list[int] | None = None
 
 
 class Expression:
@@ -801,8 +946,33 @@ class Expression:
     def fields(self) -> list[str]:
         return self.root.fields()
 
-    def eval(self, row: dict[str, Any], schema: Any, *, lenient: bool = True, lookup: Any = None) -> Any:
-        return self.root.eval(EvalContext(row=row, schema=schema, lenient=lenient, lookup=lookup))
+    def eval(
+        self,
+        row: dict[str, Any],
+        schema: Any,
+        *,
+        lenient: bool = True,
+        lookup: Any = None,
+        clock: Any = None,
+        rng: Any = None,
+        seed_hex: str | None = None,
+        eval_identity: list[Any] | None = None,
+        call_path: tuple[str, ...] = (),
+    ) -> Any:
+        """求值。`clock`/`rng`/`seed_hex` 是执行级注入（O09），会一路传到函数字面量的子作用域。"""
+        return self.root.eval(
+            EvalContext(
+                row=row,
+                schema=schema,
+                lenient=lenient,
+                lookup=lookup,
+                clock=clock,
+                rng=rng,
+                seed_hex=seed_hex,
+                eval_identity=eval_identity,
+                call_path=call_path,
+            )
+        )
 
     def __repr__(self) -> str:  # pragma: no cover
         return f"Expression({self.text!r})"

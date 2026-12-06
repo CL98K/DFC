@@ -524,6 +524,30 @@ async def confirm_source_chunk(
     return confirmed is not None
 
 
+async def source_chunk_state(
+    db: Any,
+    *,
+    plan_id: str,
+    partition_id: str,
+    chunk_id: str,
+) -> str | None:
+    """某一块在源块账本里的状态（`PREPARED`/`PUBLISHED`）；没有这一行返回 `None`。
+
+    `confirm_source_chunk` 返回 False 有两种含义（已经确认过 / 根本没 prepare 过），
+    调用方要区分它们才能不把「重试时重复确认」误报成发布事实不一致（R13）。
+    """
+    facade = _remote_facade(db)
+    if facade is not None:
+        return await facade.source_chunk_state(db, **_rpc_args(locals()))
+
+    value = await db.fetch_value(
+        "SELECT state FROM dfc_source_chunk"
+        " WHERE plan_id = %s AND partition_id = %s AND chunk_id = %s",
+        (plan_id, partition_id, chunk_id),
+    )
+    return None if value is None else str(value)
+
+
 async def source_publish_checkpoint(db: Any, *, plan_id: str) -> dict[str, Any]:
     """本计划的**连续确认前缀**（checkpoint）与仍未确认的块号（§8.9、A05）。
 
@@ -586,6 +610,8 @@ async def read_frozen_inputs(
 
     - 本执行没有上游源计划（纯 sink step）→ `upstream_step_id=None`，调用方按空输入处理；
     - 上游源计划存在却一块也没有 → 报错：宁可这一步失败，也不让源变化溜进本次批次；
+    - 只认已发布（`state='PUBLISHED'`）的块与 EOF：`PREPARED` 的块还在等 PubAck，
+      读走它等于绕过「首次发布之后才允许下游读」的边界（R12）；
     - 块要封口（存在 `kind='EOF'` 的结束标记）才算完整，未封口同样报错。
 
     `spool=True` 时块字节落 `spool/<execution_id>/<step_id>/<chunk_id>.bin`，帧里只带
@@ -621,19 +647,24 @@ async def read_frozen_inputs(
         )
     plan_id = plan_ids[0]
 
+    # 只有 `PUBLISHED` 的块才算冻结输入：`PREPARED` 表示「已落库、还没拿到 PubAck」
+    # （`confirm_source_chunk` 的发送链），此时下游读走它就等于绕过了「首次发布之后
+    # 才允许下游读」的边界（R12）。EOF 同理——PREPARED 的 EOF 不能把上游判成封口。
     sealed = bool(
         await db.fetch_value(
-            "SELECT 1 FROM dfc_source_chunk WHERE plan_id = %s AND kind = 'EOF' LIMIT 1",
-            (plan_id,),
+            "SELECT 1 FROM dfc_source_chunk"
+            " WHERE plan_id = %s AND kind = 'EOF' AND state = %s LIMIT 1",
+            (plan_id, STAGE_PUBLISHED),
         )
     )
     rows = await db.fetch_all(
         "SELECT chunk_id, partition_id, kind, ordinal, record_range, source_version,"
         "       encoding_version, payload_sha256, payload_bytes, row_count, payload"
         "  FROM dfc_source_chunk"
-        " WHERE plan_id = %s AND kind = 'DATA' AND (partition_id, ordinal) > (%s, %s)"
+        " WHERE plan_id = %s AND kind = 'DATA' AND state = %s"
+        "   AND (partition_id, ordinal) > (%s, %s)"
         " ORDER BY partition_id, ordinal LIMIT %s",
-        (plan_id, after_partition, int(after_ordinal), int(limit)),
+        (plan_id, STAGE_PUBLISHED, after_partition, int(after_ordinal), int(limit)),
     )
     if not rows and after_ordinal < 0 and not sealed:
         raise ValueError(

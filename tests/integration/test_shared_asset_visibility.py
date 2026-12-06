@@ -43,7 +43,7 @@ SHARED_MODEL_KEYS = {
     "contract_hash",
 }
 
-#: 成员列表的既有 DTO（14 键），非成员路径不能改变它。
+#: 成员列表的既有 DTO（15 键，2026-12-06 恢复 created_at），非成员路径不能改变它。
 MEMBER_LIST_KEYS = {
     "id",
     "name",
@@ -59,6 +59,7 @@ MEMBER_LIST_KEYS = {
     "category_id",
     "category_name",
     "revision",
+    "created_at",
 }
 
 #: 成员版本历史既有 DTO（12 键）。
@@ -492,7 +493,7 @@ async def _scenario_model_shared(api: support.Api, dsn: str) -> None:
     )
 
     admin = await api.ready_token()
-    # 成员行为不变：管理员（super）看到 14 键列表 + 画布详情 + 完整版本历史。
+    # 成员行为不变：管理员（super）看到 15 键列表 + 画布详情 + 完整版本历史。
     member_list = await _list_ids(api, admin)
     assert member_list["mdl_shared"]["status"] == "published"
     assert set(member_list["mdl_shared"]) == MEMBER_LIST_KEYS, member_list["mdl_shared"]
@@ -516,7 +517,7 @@ async def _scenario_model_shared(api: support.Api, dsn: str) -> None:
     hidden_versions = await api.get("/models/mdl_shared/versions", token=outsider)
     assert hidden_versions.status == 404 and hidden_versions.err == "model.not_found"
 
-    # 2) 成员（空间 active 成员）在 shared=false 时照旧：14 键 + 画布。
+    # 2) 成员（空间 active 成员）在 shared=false 时照旧：15 键 + 画布。
     member_sees = await _list_ids(api, member)
     assert set(member_sees["mdl_shared"]) == MEMBER_LIST_KEYS
     member_canvas = await api.get("/models/mdl_shared", token=member)

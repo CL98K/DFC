@@ -1014,24 +1014,60 @@ def test_same_platform_only_matches_the_local_platform(monkeypatch):
 
 
 def test_run_local_falls_back_to_a_thread_when_subprocess_is_unavailable(monkeypatch):
-    """Selector 事件循环上不能建子进程时，兜到线程 + 同步 subprocess。"""
+    """Selector 事件循环上不能建子进程时，兜到线程 + 同步 subprocess。
+
+    兜底路径同样要执行前绑定（§5.3-14）：用 `Popen` 才拿得到 pid 去挂作业树，
+    所以这里替换的是 `Popen`，并注入假的隔离 binding。
+    """
 
     def _no_subprocess(*args: Any, **kwargs: Any) -> Any:
         raise NotImplementedError("SelectorEventLoop does not support subprocesses")
 
     class _Completed:
         returncode = 0
-        stdout = b'{"installed": true}'
-        stderr = b""
+        pid = 4321
+
+        def communicate(self, timeout: float | None = None) -> tuple[bytes, bytes]:
+            return b'{"installed": true}', b""
+
+        def kill(self) -> None:  # pragma: no cover - 只在超时分支被调用
+            self.returncode = -9
+
+        def wait(self) -> int:  # pragma: no cover
+            return self.returncode
 
     calls: list[list[str]] = []
 
-    def _run(argv: list[str], **kwargs: Any) -> _Completed:
+    def _spawn(argv: list[str], **kwargs: Any) -> _Completed:
         calls.append(list(argv))
         return _Completed()
 
+    class _Tree:
+        def __init__(self, pid: int) -> None:
+            self.pid = pid
+            self.closed = 0
+
+        def kill_tree(self) -> list[int]:
+            return [self.pid]
+
+        def close(self) -> None:
+            self.closed += 1
+
+    class _Binding:
+        mechanism = "test"
+        creationflags = 0
+        preexec_fn = None
+        handle_ref = "test"
+
+        def attach(self, pid: int) -> _Tree:
+            return _Tree(pid)
+
+        def abort(self) -> None:  # pragma: no cover
+            return None
+
     monkeypatch.setattr(executor.asyncio, "create_subprocess_exec", _no_subprocess)
-    monkeypatch.setattr(executor.subprocess, "run", _run)
+    monkeypatch.setattr(executor.subprocess, "Popen", _spawn)
+    monkeypatch.setattr(executor.executor_isolation, "prepare", lambda **kwargs: _Binding())
     command = executor.step_command("connect_verify", "/opt/dfc/node")
 
     outcome = asyncio.run(executor.run_local(argv=tuple(command.split(" ")), timeout=5.0))

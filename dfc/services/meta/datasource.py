@@ -39,7 +39,7 @@ MAX_REMARK_LENGTH = 500
 
 _COLUMNS = (
     "id, name, type, type_label, host, db_name, db_user, cred_cipher, status,"
-    " table_count, last_probe, remark, source_class, config, created_by,"
+    " table_count, last_probe, created_at, remark, source_class, config, created_by,"
     " workspace_id, category_id, revision"
 )
 
@@ -59,20 +59,48 @@ def _ts(value: Any) -> str | None:
     return None if value is None else fmt(value)
 
 
-def _row_object(row: dict[str, Any], category_names: dict[str, str] | None = None) -> dict[str, Any]:
-    """列表/详情共用的数据源对象。
+#: 驱动未登记时的「能力未知」形状：六键齐全，但一律不报可用（契约 §9.2
+#: 「能力未知不能报 true」）。列表不能因为库里某行存着已下线/未知的类型就整页 400。
+_UNKNOWN_CAPABILITIES: dict[str, Any] = {
+    "can_read": False,
+    "can_write": False,
+    "stable_order": False,
+    "checkpoint_kind": None,
+    "block_atomic": False,
+    "driver_installed": False,
+}
 
-    契约 §9.2 的 12 个键照旧；末尾追加 `workspace_id` / `category_id` /
-    `category_name` / `revision`：`category_id` 是该数据源所属的**业务分类**，
-    `revision` 即 `POST /assets/move` 的 `expected_revision` 取值。
+
+def _row_object(row: dict[str, Any], category_names: dict[str, str] | None = None) -> dict[str, Any]:
+    """列表/详情/创建更新回显**共用**的数据源对象（契约 §9.2 第 803-830 行）。
+
+    契约要求列表、详情、创建/更新回显共用同一目标形状：`type/type_label/source_class`
+    由已登记驱动派生、`config` 是当前类别的**脱敏**配置、`capabilities` 固定六键
+    （能力未知不能报 true）。契约第 822 行点名「列表不含 config/capabilities、详情缺
+    source_class」是实现与合同的差异，故三者都在这里统一给出，不再只挂在详情上。
+    末尾追加 `workspace_id` / `category_id` / `category_name` / `revision`：
+    `category_id` 是该数据源所属的**业务分类**，`revision` 即 `POST /assets/move` 的
+    `expected_revision` 取值。
+
+    `host/port/db_name/user` 是**过渡期兼容字段**（前端列表仍读它们，web 由另一批次
+    改造）：契约「列表不退回顶层 host/port/db_name/user」的最终形态是只留 `config`，
+    删字段要等前端切到 `config` 后单独一批做，这里不提前拆。
     """
     host, port = drivers.split_target(row["host"])
     category_id = row["category_id"]
+    try:
+        spec = drivers.spec_of(row["type"])
+    except ApiError:
+        # 库里存着已下线/未知类型（登记改过、或历史数据）：只降级这一行的派生字段，
+        # 不让整页列表变成 400。类别照库里原样给，不回退去猜。
+        spec = None
     return {
         "id": row["id"],
         "name": row["name"],
         "type": row["type"],
         "type_label": row["type_label"],
+        # 契约：类别来自驱动登记，不从旧 SQL 字段猜；库里为空时用同一份登记回填。
+        "source_class": row.get("source_class") or (spec.source_class if spec else None),
         "host": host,
         "port": port,
         "db_name": row["db_name"] or "",
@@ -80,7 +108,11 @@ def _row_object(row: dict[str, Any], category_names: dict[str, str] | None = Non
         "status": row["status"],
         "table_count": int(row["table_count"] or 0),
         "last_probe": _ts(row["last_probe"]),
+        # 列清单「创建时间」：与 last_probe 同样输出墙钟串；老数据 NULL 原样保留。
+        "created_at": _ts(row["created_at"]),
         "remark": row["remark"] or "",
+        "config": drivers.desensitize_config(row.get("config")),
+        "capabilities": drivers.capabilities(spec.key) if spec else dict(_UNKNOWN_CAPABILITIES),
         "workspace_id": row["workspace_id"],
         "category_id": category_id,
         "category_name": (category_names or {}).get(str(category_id), ""),
@@ -89,12 +121,9 @@ def _row_object(row: dict[str, Any], category_names: dict[str, str] | None = Non
 
 
 async def _row_payload(db: Any, row: dict[str, Any]) -> dict[str, Any]:
-    """详情/创建/更新回显：数据源对象 + 脱敏 config + 能力。"""
+    """详情/创建/更新回显：共用对象 + 该行所属业务分类的展示名。"""
     names = await asset_category.names_of(db, [row["category_id"]])
-    payload = _row_object(row, names)
-    payload["config"] = drivers.desensitize_config(row["config"])
-    payload["capabilities"] = drivers.capabilities(row["type"])
-    return payload
+    return _row_object(row, names)
 
 
 # --------------------------------------------------------------------------- #

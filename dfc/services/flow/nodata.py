@@ -433,6 +433,8 @@ class NoDataPlan:
     table: str
     datasource_type: str | None
     alert: dict[str, Any]
+    #: 冻结的读取模式（`continuous` / `bounded` …）；未冻结时为 None（按适配器默认）。
+    read_mode: str | None = None
 
 
 def plans_from_snapshot(snapshot: Mapping[str, Any], *, strict: bool = False) -> list[NoDataPlan]:
@@ -485,6 +487,381 @@ def plans_from_snapshot(snapshot: Mapping[str, Any], *, strict: bool = False) ->
             )
         )
     return plans
+
+
+# --- 运行期冻结资格门禁（W-SOURCE-IDLE-GATE / 架构 §5.3.1） -----------------
+#
+# 台账第 79 条：`plans_from_snapshot` 只按形状筛，历史 `postgresql` 源仍被纳入监测
+# → 观测恒为 unknown（永久「未知」）。运行期必须再核**执行冻结**的资格，并把
+# 拒绝原因留在结构化字段里，而不是静默跳过或按当前数据源类型修复旧快照。
+
+#: 冻结源类型 → 可信空轮询（idle / empty poll）能力。这是**适配器静态能力表**，
+#: 不是当前数据源的状态：运行期只按冻结类型判资格，不回查 `dfc_datasource`。
+IDLE_CAPABILITY_BY_TYPE: Mapping[str, bool] = {"kafka": True}
+
+#: 视为「持续读取」的冻结读取模式。
+#: 各源类型的**读取模式**（发布期冻结用）：continuous 常驻读；其余按有限批处理。
+READ_MODE_BY_TYPE: Mapping[str, str] = {"kafka": "continuous"}
+CONTINUOUS_READ_MODES: tuple[str, ...] = ("continuous",)
+
+#: 有限批读取模式：读到头就结束，即使适配器有 idle 能力也不得监测。
+FINITE_READ_MODES: tuple[str, ...] = (
+    "bounded",
+    "batch",
+    "finite",
+    "snapshot",
+    "scheduled",
+    "once",
+)
+
+#: 冻结材料里 `idle_capability` / `idle_capable` 的可接受取值（布尔值也接受）。
+IDLE_CAPABILITY_TRUE: tuple[str, ...] = (
+    "idle",
+    "empty_poll",
+    "trusted_empty_poll",
+    "yes",
+    "true",
+)
+IDLE_CAPABILITY_FALSE: tuple[str, ...] = ("none", "no", "false", "finite", "unsupported")
+
+#: 拒绝原因：不产计划，但**必须**带安全原因（不静默跳过，也不制造永久 unknown）。
+REJECT_ALERT_INVALID = "frozen_alert_invalid"
+REJECT_MATERIAL_MISSING = "frozen_material_missing"
+REJECT_MATERIAL_CONFLICT = "frozen_material_conflict"
+REJECT_ILLEGAL_ENABLE = "frozen_illegal_enable"
+REJECT_AUTHORIZATION_REVOKED = "authorization_revoked"
+
+#: 合法的零计划原因：未启用监测（与「暂时观测未知」「被拒绝」严格区分）。
+SKIP_DISABLED = "alert_disabled"
+
+#: 属于「拒绝」的原因集合；其余原因（`SKIP_*`）是合法的零计划。
+REFUSAL_REASONS: frozenset[str] = frozenset(
+    {
+        REJECT_ALERT_INVALID,
+        REJECT_MATERIAL_MISSING,
+        REJECT_MATERIAL_CONFLICT,
+        REJECT_ILLEGAL_ENABLE,
+        REJECT_AUTHORIZATION_REVOKED,
+    }
+)
+
+
+@dataclass(frozen=True)
+class NoDataPlanNote:
+    """一条**不产监测计划**的冻结 source 及其原因。
+
+    `refused=True` 的是必须留安全原因的拒绝（材料缺失/矛盾、历史非法启用、配置非法、
+    授权已撤销）；`refused=False` 的是合法零计划（未启用、已知不支持的 SQL/有限批源）。
+    两者都不产生 `source.no_data` 计划，因此不会退化成「永久 unknown」的合法监测。
+    """
+
+    resource_id: str
+    step_id: str
+    reason: str
+    detail: str
+    datasource_type: str | None = None
+    read_mode: str | None = None
+
+    @property
+    def refused(self) -> bool:
+        return self.reason in REFUSAL_REASONS
+
+    def as_dict(self) -> dict[str, Any]:
+        """审计/日志用：稳定的扁平结构（键名不含 secret，不含观测数据）。"""
+        return {
+            "resource_id": self.resource_id,
+            "step_id": self.step_id,
+            "reason": self.reason,
+            "detail": self.detail,
+            "datasource_type": self.datasource_type,
+            "read_mode": self.read_mode,
+            "refused": self.refused,
+        }
+
+
+@dataclass(frozen=True)
+class NoDataPlanSet:
+    """一次冻结快照的门禁结果：可监测的计划 + 每条不产计划的冻结原因。"""
+
+    plans: tuple[NoDataPlan, ...] = ()
+    notes: tuple[NoDataPlanNote, ...] = ()
+
+    @property
+    def refusals(self) -> tuple[NoDataPlanNote, ...]:
+        return tuple(note for note in self.notes if note.refused)
+
+    @property
+    def skipped(self) -> tuple[NoDataPlanNote, ...]:
+        return tuple(note for note in self.notes if not note.refused)
+
+
+def frozen_plan_set(
+    snapshot: Mapping[str, Any],
+    *,
+    strict: bool = False,
+    revoked_datasources: Iterable[str] = (),
+    revoked_resources: Iterable[str] = (),
+) -> NoDataPlanSet:
+    """运行期唯一入口：按**执行冻结**的源类型/读取模式/可信空轮询能力出监测计划。
+
+    与 :func:`plans_from_snapshot` 的分工：后者只按形状筛，供发布期使用；本函数再核
+    冻结资格（架构 `:944`）：
+
+    * 资格只看快照里冻结的 `datasource_type` / `read_mode` / `idle_capability`，
+      **绝不回查当前数据源类型**——当前源被编辑不改旧执行的资格；
+    * 冻结材料缺失或自相矛盾 → 拒绝该计划并留下原因（`REJECT_MATERIAL_*`），
+      不猜 Kafka、不用当前类型修复旧快照；
+    * 历史非法启用（冻结类型/模式本不支持却 `enabled=true`）→ 拒绝并留原因；
+    * 合法冻结的 SQL / 有限批源若未启用 → 零计划（`SKIP_DISABLED`）；若历史非法启用
+      （`enabled=true`）→ 拒绝（`REJECT_ILLEGAL_ENABLE`），不产生「永久 unknown」的监测；
+    * `revoked_datasources` / `revoked_resources` 是调用方给出的**当前授权事实**
+      （跨空间引用已撤销）；撤销优先于冻结资格，命中即拒绝（`authorization_revoked`）。
+
+    `strict=True` 时拒绝改为抛 :class:`NoDataAlertError`（发布期/自检用）。
+    """
+    nodes = snapshot.get("nodes")
+    if not isinstance(nodes, list):
+        return NoDataPlanSet()
+    revoked_ds = {text for text in map(_optional_text, revoked_datasources) if text}
+    revoked_res = {text for text in map(_optional_text, revoked_resources) if text}
+    plans: list[NoDataPlan] = []
+    notes: list[NoDataPlanNote] = []
+    for node in nodes:
+        if not isinstance(node, dict):
+            continue
+        read = node.get("read")
+        if not isinstance(read, dict):
+            read = node.get("read_json")
+        if not isinstance(read, dict) or NO_DATA_KEY not in read:
+            continue
+        step_id = str(node.get("step_id") or node.get("id") or "")
+        resource_id = str(node.get("resource_id") or node.get("source_id") or step_id)
+        ds_id = str(read.get("ds_id") or "")
+        try:
+            alert = normalize_no_data_alert(step_id or resource_id, read.get(NO_DATA_KEY))
+        except NoDataAlertError as exc:
+            if strict:
+                # 拒绝原因必须随异常一起走，不能只剩一句字段校验错误（审计要能定位口径）。
+                raise NoDataAlertError(
+                    f"{resource_id}.read.{NO_DATA_KEY} 被拒绝"
+                    f"（{REJECT_ALERT_INVALID}）：{exc}"
+                ) from exc
+            notes.append(
+                NoDataPlanNote(
+                    resource_id=resource_id,
+                    step_id=step_id,
+                    reason=REJECT_ALERT_INVALID,
+                    detail=str(exc),
+                )
+            )
+            continue
+        if not step_id:
+            detail = "冻结节点缺 step_id，无法定位无数据预警的源"
+            if strict:
+                raise NoDataAlertError(
+                    f"{resource_id}.read.{NO_DATA_KEY} 被拒绝（{REJECT_MATERIAL_MISSING}）：{detail}"
+                )
+            notes.append(
+                NoDataPlanNote(
+                    resource_id=resource_id,
+                    step_id="",
+                    reason=REJECT_MATERIAL_MISSING,
+                    detail=detail,
+                )
+            )
+            continue
+        if not alert or not alert.get("enabled"):
+            notes.append(
+                NoDataPlanNote(
+                    resource_id=resource_id,
+                    step_id=step_id,
+                    reason=SKIP_DISABLED,
+                    detail="未启用无数据预警（enabled=false）",
+                )
+            )
+            continue
+        note, datasource_type, read_mode = _frozen_eligibility(
+            node,
+            read,
+            resource_id=resource_id,
+            step_id=step_id,
+            ds_id=ds_id,
+            revoked_datasources=revoked_ds,
+            revoked_resources=revoked_res,
+        )
+        if note is not None:
+            if strict and note.refused:
+                raise NoDataAlertError(
+                    f"{resource_id}.read.{NO_DATA_KEY} 被拒绝（{note.reason}）：{note.detail}"
+                )
+            notes.append(note)
+            continue
+        expanded = node.get("step_ids")
+        step_ids = (
+            tuple(str(item) for item in expanded)
+            if isinstance(expanded, (list, tuple)) and expanded
+            else (step_id,)
+        )
+        plans.append(
+            NoDataPlan(
+                resource_id=resource_id,
+                step_ids=step_ids,
+                ds_id=ds_id,
+                table=str(read.get("table") or ""),
+                datasource_type=datasource_type,
+                alert=alert,
+                read_mode=read_mode,
+            )
+        )
+    return NoDataPlanSet(plans=tuple(plans), notes=tuple(notes))
+
+
+def frozen_source_material(datasource_type: str | None) -> dict[str, Any]:
+    """发布期冻结用的源资格材料：`datasource_type` + `read_mode` + `idle_capability`。
+
+    只在**发布建快照**时调用（此时读 `dfc_datasource.type` 是合法的「当时的类型」）；
+    运行期一律读这份冻结值，绝不回查当前数据源（架构 §5.3.1）。类型未知/为空 → 空
+    字典：宁可让运行期按「材料缺失」明确拒绝，也不在这里替它猜成 Kafka。
+    """
+    kind = _optional_text(datasource_type)
+    if not kind:
+        return {}
+    kind = kind.lower()
+    capable = IDLE_CAPABILITY_BY_TYPE.get(kind)
+    return {
+        "datasource_type": kind,
+        "read_mode": READ_MODE_BY_TYPE.get(kind, "bounded"),
+        "idle_capability": bool(capable),
+    }
+
+
+def _frozen_eligibility(
+    node: Mapping[str, Any],
+    read: Mapping[str, Any],
+    *,
+    resource_id: str,
+    step_id: str,
+    ds_id: str,
+    revoked_datasources: Iterable[str],
+    revoked_resources: Iterable[str],
+) -> tuple[NoDataPlanNote | None, str | None, str | None]:
+    """核一条冻结 source 的监测资格：返回 (不产计划的原因 | None, 源类型, 读取模式)。"""
+    datasource_type, type_conflict = _frozen_field(node, read, "datasource_type")
+    read_mode, mode_conflict = _frozen_field(node, read, "read_mode")
+    capability, capability_conflict = _frozen_capability(node, read)
+
+    def _note(reason: str, detail: str) -> tuple[NoDataPlanNote | None, str | None, str | None]:
+        return (
+            NoDataPlanNote(
+                resource_id=resource_id,
+                step_id=step_id,
+                reason=reason,
+                detail=detail,
+                datasource_type=datasource_type,
+                read_mode=read_mode,
+            ),
+            datasource_type,
+            read_mode,
+        )
+
+    for detail in (type_conflict, mode_conflict, capability_conflict):
+        if detail:
+            return _note(REJECT_MATERIAL_CONFLICT, detail)
+    if not datasource_type:
+        return _note(
+            REJECT_MATERIAL_MISSING,
+            "冻结快照缺 datasource_type：不回查当前数据源类型、不按 Kafka 猜测",
+        )
+    if resource_id in revoked_resources or (ds_id and ds_id in revoked_datasources):
+        return _note(
+            REJECT_AUTHORIZATION_REVOKED,
+            "当前授权已撤销（跨空间引用 state=revoked）：不得据此新建无数据监测计划",
+        )
+    capable = IDLE_CAPABILITY_BY_TYPE.get(datasource_type)
+    if capable is None:
+        return _note(
+            REJECT_ILLEGAL_ENABLE,
+            f"冻结源类型 {datasource_type} 不是 continuous 源（无可信空轮询能力），"
+            "不得启用无数据预警；合法冻结的 SQL/有限批源不产生监测计划",
+        )
+    if capability is False:
+        return _note(
+            REJECT_MATERIAL_CONFLICT,
+            f"冻结材料矛盾：类型 {datasource_type} 具备可信空轮询能力，"
+            "但冻结 idle_capability=false",
+        )
+    if read_mode is not None and read_mode not in CONTINUOUS_READ_MODES:
+        if read_mode in FINITE_READ_MODES:
+            return _note(
+                REJECT_ILLEGAL_ENABLE,
+                f"冻结读取模式 {read_mode} 属有限批读取（读到头即结束），"
+                "不得启用无数据预警",
+            )
+        return _note(
+            REJECT_MATERIAL_CONFLICT,
+            f"冻结读取模式 {read_mode!r} 无法识别（支持 continuous 与 "
+            f"{'/'.join(FINITE_READ_MODES)}）",
+        )
+    return None, datasource_type, read_mode
+
+
+def _frozen_field(
+    node: Mapping[str, Any], read: Mapping[str, Any], key: str
+) -> tuple[str | None, str | None]:
+    """取一个冻结资格字段：`read.<key>` 与 node 级 `<key>` 都支持；矛盾时返回原因。"""
+    seen: list[tuple[str, str]] = []
+    for where, block in (("read", read), ("node", node)):
+        if key not in block:
+            continue
+        value = _optional_text(block.get(key))
+        if value is None:
+            continue
+        seen.append((where, value.lower()))
+    if not seen:
+        return None, None
+    if len({value for _, value in seen}) > 1:
+        shown = "、".join(f"{where}.{key}={value!r}" for where, value in seen)
+        return None, f"冻结材料矛盾：{shown}"
+    return seen[0][1], None
+
+
+def _frozen_capability(
+    node: Mapping[str, Any], read: Mapping[str, Any]
+) -> tuple[bool | None, str | None]:
+    """取冻结的可信空轮询能力；未冻结返回 (None, None)（按适配器静态能力表）。"""
+    seen: list[tuple[str, bool]] = []
+    problems: list[str] = []
+    for where, block in (("read", read), ("node", node)):
+        for key in ("idle_capability", "idle_capable"):
+            if key not in block:
+                continue
+            value, problem = _capability_value(block.get(key))
+            if problem:
+                problems.append(f"{where}.{key} {problem}")
+            elif value is not None:
+                seen.append((where, value))
+    if problems:
+        return None, "冻结材料矛盾：" + "；".join(problems)
+    if not seen:
+        return None, None
+    if len({value for _, value in seen}) > 1:
+        shown = "、".join(f"{where}.idle_capability={value}" for where, value in seen)
+        return None, f"冻结材料矛盾：{shown}"
+    return seen[0][1], None
+
+
+def _capability_value(value: Any) -> tuple[bool | None, str | None]:
+    if isinstance(value, bool):
+        return value, None
+    text = _optional_text(value)
+    if text is None:
+        return None, None
+    lowered = text.lower()
+    if lowered in IDLE_CAPABILITY_TRUE:
+        return True, None
+    if lowered in IDLE_CAPABILITY_FALSE:
+        return False, None
+    return None, f"取值 {value!r} 无法识别"
 
 
 def evaluate_plans(
@@ -557,10 +934,15 @@ __all__ = [
     "ALERT_TYPE",
     "CONDITION_ACTIVE",
     "CONDITION_RESOLVED",
+    "CONTINUOUS_READ_MODES",
     "CONTINUOUS_SOURCE_TYPES",
     "DEFAULT_SEVERITY",
     "DEFAULT_STARTUP_GRACE_SEC",
     "DEFAULT_TIMEOUT_SEC",
+    "FINITE_READ_MODES",
+    "IDLE_CAPABILITY_BY_TYPE",
+    "IDLE_CAPABILITY_FALSE",
+    "IDLE_CAPABILITY_TRUE",
     "MAX_GRACE_SEC",
     "MAX_TIMEOUT_SEC",
     "MIN_GRACE_SEC",
@@ -569,9 +951,19 @@ __all__ = [
     "NoDataAlertError",
     "NoDataDecision",
     "NoDataPlan",
+    "NoDataPlanNote",
+    "NoDataPlanSet",
     "NoDataTiming",
+    "READ_MODE_BY_TYPE",
+    "REFUSAL_REASONS",
+    "REJECT_ALERT_INVALID",
+    "REJECT_AUTHORIZATION_REVOKED",
+    "REJECT_ILLEGAL_ENABLE",
+    "REJECT_MATERIAL_CONFLICT",
+    "REJECT_MATERIAL_MISSING",
     "RESOURCE_KIND",
     "SEVERITIES",
+    "SKIP_DISABLED",
     "ShardObservation",
     "SourceObservation",
     "alert_identity",
@@ -582,6 +974,8 @@ __all__ = [
     "decision_fact",
     "evaluate_no_data",
     "evaluate_plans",
+    "frozen_plan_set",
+    "frozen_source_material",
     "normalize_no_data_alert",
     "plans_from_snapshot",
     "validate_read_no_data_alert",
