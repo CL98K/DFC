@@ -1,0 +1,20 @@
+# task39b Windows 执行隔离：真实主机探测（2026-12-07）
+
+## 1. 隔离单测实跑（Windows 主机，python 3.13）
+```
+$ python -m pytest tests/unit/test_b5_exec_isolation.py -o addopts= -q -rs
+...............                                                          [100%]
+15 passed in 36.25s
+```
+
+## 2. 直接探测 executor_isolation.prepare() / attach()
+```
+$ python - <<PY ... prepare(); Popen(sys.executable -c "time.sleep(5)"); attach(pid) ... PY
+prepare ok: creationflags= 4
+REFUSED: code= os.isolation_unproven reason= assign_failed msg= AssignProcessToJobObject(93744) 失败（WinError 5）
+```
+
+## 3. 结论
+- 本机（会话进程已属外来 job）走的是 **fail-closed** 分支：拒绝执行，而不是「跑了但没隔离」，符合设计。
+- 因此 **containment 证明在本机不成立**：`windows_job_object` + `descendants_contained=true` + `kill_tree()` 后 `members()==[]` 需要在非作业进程 / 独立 Windows 主机上复跑。
+- 台账该条目仍记 UNRUN；本条提供的是「拒绝路径已被真机验证」的证据，不等于隔离已生效。

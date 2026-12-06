@@ -36,13 +36,15 @@
 | 6 | `python -m dfc.cli.servicectl unregister --root "<Root>"` | 退出码 0；`Get-Service dfc-*` 抛「找不到服务」；端口 4222/8899 不再监听 |
 | 7 | 中途失败时 `python -m dfc.cli.servicectl rollback --root "<Root>"` | 已注册服务全部移除，无残留 `dfc-*` |
 
-## 3. Job Object / cgroup 隔离（独立一轮，需非作业进程启动）
+## 3. Job Object / cgroup 隔离（Windows 需非作业进程；Linux 需可建 cgroup 的权限）
+
+> 已实测的边界（2026-12-07，本机）：Windows 侧 `dfc/services/node/executor_isolation.py` 在本会话（进程已属外来 job）正确 **fail-closed**（`reason=assign_failed`，`AssignProcessToJobObject` WinError 5）；Linux/WSL 侧非 root 无 cgroup 委派（`mkdir /sys/fs/cgroup/dfc-probe-*` → `Permission denied`），root 下 `memory.max=64M` 可观测到 `memory.events max=1196`，但未置 `memory.swap.max=0` 时 256MiB 申请仍成功（换页而非 OOM），故「超限被杀」必须以 `memory.swap.max=0` 复跑才能作数。
 
 | 平台 | 步骤 | 通过判据 |
 |---|---|---|
-| Windows | 在独立 `cmd.exe`（非本会话作业内）运行 `python -m pytest tests/integration/test_node_isolation.py -o addopts= -q` | 子进程被放进新 Job；`JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE` 生效；父进程被杀后子进程在 5s 内消失 |
-| Windows | `python deploy/scripts/node_isolation_probe.py --expect enforced` | 输出 `state=enforced`（当前本机为 `unknown`，即未服务化，见 task38） |
-| Linux | `python -m pytest tests/integration/test_node_isolation.py -k cgroup` | cgroup v2 下 `memory.max`/`pids.max` 生效；超限被杀 |
+| Windows | 在独立 `cmd.exe`（非本会话作业内）运行 `python -m pytest tests/unit/test_b5_exec_isolation.py -o addopts= -q`，重点看 `test_real_host_binding_either_proves_containment_or_refuses` | 该用例只有两条合法结局：`tree.proof.mechanism == "windows_job_object"` 且 `descendants_contained is True`、`kill_tree()` 后 `members()==[]`；或 fail-closed 抛 `IsolationUnproven`（`reason ∈ {assign_failed, open_process_failed, verify_failed}` 且消息非空）。本机实测为后者（`assign_failed`/WinError 5），见 `task39b-windows-isolation-probe-20261207.txt` |
+| Windows | `python deploy/scripts/node_isolation_probe.py --api-base http://127.0.0.1:8899`（有 token 时 `--token-env <ENV名>`；已抓取样可 `--from-file`） | 输出 `state=enforced`；`unknown` 一律 FAIL（本机未服务化时为 `unknown`，见 task38） |
+| Linux | cgroup v2 手工探针（见 `task39b-linux-cgroup-probe-20261207.txt`）+ `python -m pytest tests/unit/test_b5_exec_isolation.py -q` | 独立 cgroup 下 `memory.max` 触发回收（`memory.events max>0`）、`memory.swap.max=0` 时超限被 OOM 杀；`pids.max` 触顶后 `pids.events max>0` 且 fork 失败；`cgroup.kill` 后 `cgroup.procs` 为空 |
 | 两平台 | 强杀父进程后观察 | 无孤儿进程（`Get-Process python` / `ps -ef` 无残留） |
 
 ## 4. 证据归档要求

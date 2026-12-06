@@ -1,0 +1,46 @@
+# task39b Linux cgroup v2 隔离能力探针（2026-12-07，WSL2）
+
+主机：`6.6.87.1-microsoft-standard-WSL2`；`/sys/fs/cgroup/cgroup.controllers = cpuset cpu io memory hugetlb pids rdma`（统一层级）；探针以 root（`sudo`）在 `/sys/fs/cgroup/dfc-probe-*` 下执行，结束后 `rmdir` 清理。
+
+## 0. 非 root 无委派（先证边界）
+```
+$ mkdir /sys/fs/cgroup/dfc-probe-test
+mkdir: cannot create directory '/sys/fs/cgroup/dfc-probe-test': Permission denied   (uid=1000)
+```
+⇒ 普通用户无法自建 cgroup；生产上要么预先委派 `cgroup.subtree_control`，要么以服务身份（root/systemd 单元）运行。
+
+## 1. memory.max + memory.swap.max=0 ⇒ 超限被 OOM 杀（PASS）
+```
+memory.max=67108864           # 64MiB
+memory.swap.max=0
+python3: 64 次 4MiB 追加 → Killed（shell 报 50779 Killed）
+alloc_child_exit=137
+memory.events: low 0 high 0 max 35 oom 1 oom_kill 1 oom_group_kill 0
+memory.peak=67108864
+```
+对照（同一探针首轮，只设 `memory.max=64M`，未设 `memory.swap.max=0`）：256MiB 申请 **alloc_child_exit=0 / ALLOC_DONE**，`memory.events max 1196 oom_kill 0` ⇒ 仅换页、不杀。**结论：判定「超限被杀」必须显式 `memory.swap.max=0`，否则会误判。**
+
+## 2. pids.max=8 ⇒ fork 被拒（PASS）
+```
+i=5  current=8 events=max 0
+dfc_pids_child2.sh: fork: retry: Resource temporarily unavailable
+i=6  current=3 events=max 2
+...
+i=11 current=8 events=max 2
+dfc_pids_child2.sh: fork: retry: Resource temporarily unavailable
+i=18 current=3 events=max 6
+after: pids.events=max 6
+```
+注意：bash 对 `cmd &` 内部重试后仍返回 0，**不能用 `$?` 计数**；判据是内核 `fork: retry` 消息 + `pids.events.max > 0`。首轮探针把 `$$`（子 shell 里不变）写进 `cgroup.procs` 导致进程未归属、20 次 fork 全成功（`pids.events max 0`）——属探针错误，上表是修正后的结果。
+
+## 3. 成员归属与 cgroup.kill
+```
+write_procs_rc=0
+pids.current=1  memory.current=0
+/proc/<pid>/cgroup: 0::/dfc-probe-mem
+cgroup.kill 后 procs_after_kill=0，rmdir_ok
+```
+
+## 4. 与 DFC 实现的关系（未接线验证）
+- 实现：`dfc/services/node/executor_isolation.py`（`cgroup v2` 绑定 + `cgroup.kill` 整树回收；Windows 走 Job Object），单测 `tests/unit/test_b5_exec_isolation.py` 本机 **15 passed in 36.25s**（mock 层；真实 Job 绑定在本机 fail-closed，见 `task39b-windows-isolation-probe-20261207.txt`）。
+- **本证据只证明内核能力可用**，未证明 `dfc_node` 在 Linux 上实际以 cgroup 绑定执行（WSL 里缺 psycopg，无法起完整 worker）；该项在台账仍为 UNRUN，需在目标 Linux 主机上以服务身份复跑 `pytest tests/unit/test_b5_exec_isolation.py` + 业务执行路径。
