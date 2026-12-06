@@ -6,7 +6,7 @@
 #   4. 给了口令时：admin 登录 -> /api/v1/readiness ready=true 且 blocked_reasons 空、
 #      roles 全部 active；/api/v1/system-status/services 五项 liveness=alive/readiness=ready
 # 口令来源：-Password 或环境变量 DFC_HEALTHCHECK_PASSWORD（不写命令行、不回显）。
-# 退出码：0 全过；1 有 FAIL；2 参数/连接错误。
+# 退出码：0 全 PASS、1 有 FAIL、2 用法/参数错误、3 未完成（未鉴权：未提供口令时 readiness/services 未校验，不得当作通过）
 param(
     [string]$BaseUrl = "http://127.0.0.1:8899",
     [string]$NatsVarz = "http://127.0.0.1:8222/varz",
@@ -15,6 +15,7 @@ param(
 )
 $ErrorActionPreference = "Stop"
 $script:failed = 0
+$script:skipped = $false  # 未鉴权时只报 SKIP，退出码 3（审计 D08）
 function Pass([string]$msg) { Write-Output ("PASS  " + $msg) }
 function Fail([string]$msg) { Write-Output ("FAIL  " + $msg); $script:failed++ }
 
@@ -63,18 +64,34 @@ if ($Password) {
             else { Fail ("readiness ready={0} blocked={1}" -f $d.ready, (($d.blocked_reasons) -join ",")) }
         }
         if ($readyOk) {
-            $inactive = @($d.roles | Where-Object { $_.state -ne "active" })
-            if ($inactive.Count -eq 0) { Pass ("roles 全部 active: " + (($d.roles | ForEach-Object { $_.role }) -join ",")) }
+            $roleList = @($d.roles)
+            $inactive = @($roleList | Where-Object { $_.state -ne "active" })
+            if ($roleList.Count -eq 0) {
+                Fail "readiness 未返回任何 roles（无法证明有活跃角色，审计 D08）"
+            } elseif ($inactive.Count -eq 0) { Pass ("roles 全部 active: " + (($roleList | ForEach-Object { $_.role }) -join ",")) }
             else { Fail ("roles 非 active: " + (($inactive | ForEach-Object { "$($_.role)=$($_.state)" }) -join ",")) }
         }
         $sv = Invoke-RestMethod -Uri "$BaseUrl/api/v1/system-status/services" -Headers $hdr -TimeoutSec 10
-        $bad = @($sv.data.items | Where-Object { $_.liveness -ne "alive" -or $_.readiness -ne "ready" -or $_.stale -eq $true })
-        if ($bad.Count -eq 0) { Pass ("services 五项 alive/ready 且不 stale: " + (($sv.data.items | ForEach-Object { $_.component }) -join ",")) }
+        $items = @($sv.data.items)
+        $bad = @($items | Where-Object { $_.liveness -ne "alive" -or $_.readiness -ne "ready" -or $_.stale -eq $true })
+        if ($items.Count -eq 0) {
+            Fail "system-status/services 未返回任何组件（无法证明各组件 alive/ready，审计 D08）"
+        } elseif ($bad.Count -eq 0) { Pass ("services 全部 alive/ready 且非 stale: " + (($items | ForEach-Object { $_.component }) -join ",")) }
         else { Fail ("services 异常: " + (($bad | ForEach-Object { "$($_.component)=$($_.liveness)/$($_.readiness)/stale=$($_.stale)" }) -join ";")) }
     } catch { Fail "鉴权检查失败: $($_.Exception.Message)" }
 } else {
     Write-Output "SKIP  未提供 DFC_HEALTHCHECK_PASSWORD，跳过 readiness/services 深度检查"
+    $script:skipped = $true
 }
 
-if ($script:failed -gt 0) { Write-Host ("RESULT: FAIL ({0} 项)" -f $script:failed) -ForegroundColor Red; exit 1 }
+if ($script:failed -gt 0) {
+    Write-Host ("RESULT: FAIL ({0} 项)" -f $script:failed) -ForegroundColor Red
+    exit 1
+}
+if ($script:skipped) {
+    # 未鉴权=readiness/services 未校验，不能对外宣称通过（审计 D08）
+    Write-Output "RESULT: SKIP (未鉴权：readiness/services 未校验，不得据此宣称通过)"
+    exit 3
+}
 Write-Output "RESULT: PASS"
+exit 0

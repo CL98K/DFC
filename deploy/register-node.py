@@ -39,16 +39,23 @@ def load_env_file(path: Path) -> None:
         os.environ.setdefault(k.strip(), v.strip().strip('"').strip("'"))
 
 
-def parse_args() -> argparse.Namespace:
+def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     p = argparse.ArgumentParser(description="登记本机为 DFC 节点（凭据只走环境变量）")
     p.add_argument("--env-file", default=r"C:\ProgramData\dfc\etc\dfc-node.env")
-    p.add_argument("--name", default=os.environ.get("DFC_NODE_ID") or socket.gethostname())
-    p.add_argument("--ip", default=os.environ.get("DFC_NODE_IP", ""))
+    # name/ip 的默认值不能在这里求：env file 还没加载（审计 D12）。留 None，由 resolve_identity 补。
+    p.add_argument("--name", default=None, help="节点名；缺省用 DFC_NODE_ID，再缺省用主机名（均可由 --env-file 提供）")
+    p.add_argument("--ip", default=None, help="节点 IP；缺省用 DFC_NODE_IP（可由 --env-file 提供）")
     p.add_argument("--os", default=platform.system() or None)
     p.add_argument("--arch", default=platform.machine() or None)
     p.add_argument("--install-dir", default=r"C:\ProgramData\dfc\node")
     p.add_argument("--ssh-port", type=int, default=22)
-    return p.parse_args()
+    return p.parse_args(argv)
+
+
+def resolve_identity(args: argparse.Namespace) -> None:
+    """env file 已进 os.environ 之后再定 name/ip：CLI > 进程环境 > env file > 兜底（审计 D12）。"""
+    args.name = args.name or os.environ.get("DFC_NODE_ID") or socket.gethostname()
+    args.ip = args.ip or os.environ.get("DFC_NODE_IP", "")
 
 
 async def run(args: argparse.Namespace) -> int:
@@ -96,15 +103,16 @@ async def run(args: argparse.Namespace) -> int:
     return 0
 
 
-def main() -> int:
-    args = parse_args()
+def main(argv: list[str] | None = None) -> int:
+    args = parse_args(argv)
     env_file = Path(args.env_file)
     if env_file.exists():
         load_env_file(env_file)
-        args.name = args.name or os.environ.get("DFC_NODE_ID") or socket.gethostname()
     else:
         print(f"ERROR: env file not found: {env_file}")
         return 2
+    # env file 进 os.environ 之后才解析 name/ip 默认值（审计 D12）
+    resolve_identity(args)
     if not os.environ.get("DFC_NODE_OS_USERNAME") or not os.environ.get("DFC_NODE_OS_PASSWORD"):
         print(
             "SKIP: no OS maintenance credentials (DFC_NODE_OS_USERNAME / DFC_NODE_OS_PASSWORD); registration skipped.\n"

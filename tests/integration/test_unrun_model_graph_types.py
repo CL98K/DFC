@@ -48,7 +48,7 @@ def _nodes(*, output_type: str) -> list[dict[str, Any]]:
             "y": 80,
             "w": 120,
             "h": 60,
-            "spec": {"fields": [dict(item) for item in canvas.FIELDS]},
+            "spec": {"structure": support.io_structure([dict(item) for item in canvas.FIELDS]), "mapping": support.io_mapping([dict(item) for item in canvas.FIELDS])},
         },
         {
             "id": "g_vtable",
@@ -75,12 +75,13 @@ def _nodes(*, output_type: str) -> list[dict[str, Any]]:
             "y": 80,
             "w": 120,
             "h": 60,
-            "spec": {
-                "fields": [
+            "spec": {"structure": support.io_structure([
                     {"name": "order_id", "business_name": "订单号", "type": "string"},
                     {"name": "amount", "business_name": "金额", "type": output_type},
-                ]
-            },
+                ]), "mapping": support.io_mapping([
+                    {"name": "order_id", "business_name": "订单号", "type": "string"},
+                    {"name": "amount", "business_name": "金额", "type": output_type},
+                ])},
         },
         {
             "id": "g_end",
@@ -136,20 +137,17 @@ async def _scenario(api: support.Api, dsn: str) -> None:
     assert detail.status == 200, detail.raw
     detail_body = detail.data.get("data", detail.data)
     sink = [n for n in detail_body["nodes"] if n["id"] == "g_sink"][0]
-    types = {f["name"]: f["type"] for f in sink["spec"]["fields"]}
+    types = {f["name"]: f["type"] for f in sink["spec"]["structure"]["fields"]}
     assert types == {"order_id": "string", "amount": "float"}, types
 
     revision = int(detail_body.get("draft_revision") or 1)
     # 仅改名也要按合并后整图复核：先把坏类型图写进历史草稿，再只改名提交。
     await canvas._execute(
         dsn,
-        "UPDATE dfc_model_node SET spec_json = jsonb_set(spec_json::jsonb, '{fields}', %s::jsonb)::text"
+        "UPDATE dfc_model_node SET spec_json = jsonb_set(spec_json::jsonb,"
+        " '{structure,fields,1,type}', '\"int\"'::jsonb)::text"
         " WHERE model_id = %s AND node_id = 'g_sink'",
-        (
-            '[{"name":"order_id","business_name":"订单号","type":"string"},'
-            '{"name":"amount","business_name":"金额","type":"int"}]',
-            model_id,
-        ),
+        (model_id,),
     )
     renamed = await api.put(
         f"/models/{model_id}",

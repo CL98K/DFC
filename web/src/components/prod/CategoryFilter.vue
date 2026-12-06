@@ -18,6 +18,10 @@
     <div v-if="unavailable" class="cat-hint warn">
       分类接口暂不可用：现在不能按业务分类筛选，列表显示这个空间的全部资产。
     </div>
+    <!-- 403/500/网络：既不是「接口没做」也不是「没有分类」，不能当成空清单（F21） -->
+    <div v-else-if="loadError" class="cat-hint warn">
+      读取业务分类失败：{{ loadError }}。列表仍按空间全量展示，可点「刷新」重试。
+    </div>
     <el-skeleton v-else-if="loading && !items.length" :rows="3" animated />
     <div v-else-if="!items.length" class="cat-hint">
       这个空间还没有业务分类。资产必须落在某个分类里，请到「业务空间 → 业务分类」先建一个。
@@ -61,6 +65,8 @@ const emit = defineEmits(['update:modelValue', 'update:categories'])
 const items = ref([])
 const loading = ref(false)
 const unavailable = ref(false)
+/** 读失败（无权限/服务端错误/网络）：与「这个空间还没有分类」必须分开（F21） */
+const loadError = ref(null)
 
 const active = computed(() => props.workspaceId || '')
 
@@ -72,13 +78,21 @@ async function load() {
   }
   loading.value = true
   unavailable.value = false
+  loadError.value = null
   try {
     const data = await listCategories(active.value)
     items.value = data.items
   } catch (e) {
-    items.value = []
-    // 404/501 = 后端尚未提供分类接口：降级提示，不把页面打成错误页
-    unavailable.value = e && (e.status === 404 || e.status === 501 || e.err === 'common.not_implemented')
+    const code = e && e.status
+    if (code === 404 || code === 501 || (e && e.err === 'common.not_implemented')) {
+      // 后端尚未提供分类接口：降级提示，不把页面打成错误页
+      items.value = []
+      unavailable.value = true
+    } else {
+      // 403 无权限 / 500 / 网络失败：保留上一次成功读到的清单，并把原因说出来；
+      // 旧写法把任何错误都吞成空清单，界面会误报「这个空间还没有业务分类」（F21）
+      loadError.value = code === 403 ? '当前角色没有读取业务分类的权限' : (e && e.message) || '读取业务分类失败'
+    }
   } finally {
     loading.value = false
     emit('update:categories', items.value)

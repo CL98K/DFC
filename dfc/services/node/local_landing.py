@@ -69,21 +69,22 @@ def _copy_stream(source: Path, destination: Path) -> None:
 
 
 def _publish_exclusive(source: Path, target: Path) -> None:
-    """目标文件系统连 `os.link` 都不支持时的最后兜底：O_EXCL 直接建目标再复制。
+    """目标文件系统连 `os.link` 都不支持时的最后兜底：**原子改名**落位（审计 N12）。
 
-    O_EXCL 保证「不覆盖既有文件」；复制或校验失败时删除自己建的目标，绝不留半成品。
+    `source` 是同目录临时文件，内容已复制、fsync 并校验过大小，这里只负责「给它正式名字」。
+
+    旧实现在 O_EXCL 目标上**直接复制**：异常能被 `except` 清掉，但进程被强杀、机器掉电时
+    不跑任何 `except`，正式名字下就留下截断的半文件。改名是原子的——正式名字要么不存在，
+    要么是完整文件。
+
+    不覆盖既有文件：`os.rename` 在 Windows 上本身 no-replace（目标存在即
+    `FileExistsError`）；POSIX 的 `rename(2)` 会覆盖，所以先按存在性判冲突再改名。正常路径
+    的排他性由 `os.link` 的 EEXIST 保证，仅「硬链接完全不可用」的末级兜底退化为
+    「检查—改名」，该窗口已列进审计报告的设计裁决项。
     """
-    flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_BINARY", 0)
-    descriptor = os.open(target, flags, 0o600)
-    try:
-        with os.fdopen(descriptor, "wb") as out, open(source, "rb") as src:
-            shutil.copyfileobj(src, out, _CHUNK_BYTES)
-            out.flush()
-            os.fsync(out.fileno())
-    except BaseException:
-        with contextlib.suppress(OSError):
-            os.unlink(target)
-        raise
+    if os.path.lexists(target):
+        raise FileExistsError(errno.EEXIST, "目标已存在，拒绝覆盖", str(target))
+    os.rename(source, target)
 
 
 def place_local_file(staged: Path, target: Path) -> str:

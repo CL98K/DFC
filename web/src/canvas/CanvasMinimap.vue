@@ -1,6 +1,12 @@
 <template>
-  <div class="mini" :class="{ 'is-readonly': readonly }" :style="{ width: width + 'px', height: height + 'px' }"
-    @pointerdown.stop.prevent="onDown" @contextmenu.prevent.stop>
+  <div
+    ref="el"
+    class="mini"
+    :class="{ 'is-readonly': readonly }"
+    :style="{ width: width + 'px', height: height + 'px' }"
+    @pointerdown.stop.prevent="onDown"
+    @contextmenu.prevent.stop
+  >
     <svg :width="width" :height="height">
       <g :transform="`translate(${tx} ${ty}) scale(${sc})`">
         <rect
@@ -70,6 +76,8 @@ const tx = computed(() => ox.value - (Number(props.originX) || 0) * sc.value)
 const ty = computed(() => oy.value - (Number(props.originY) || 0) * sc.value)
 
 const dragging = ref(false)
+// 根元素必须挂 ref（F15）：window 上的 pointermove 事件里 currentTarget 是 window，
+// 没有 getBoundingClientRect，只能靠 el 兜底换算坐标；原来 el 恒为 null，拖动永远不发 nav
 const el = ref(null)
 
 function toWorld(ev) {

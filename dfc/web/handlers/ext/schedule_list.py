@@ -21,6 +21,7 @@ from typing import Any
 from ..base import ApiHandler
 
 from dfc.services.schedule import schedule as schedule_service
+from dfc.services.workspace import scope as workspace_scope
 
 #: 契约 §9.7 / §8.8：排期列表是纯读，归执行读。
 SCHEDULE_PERM = ("execution_log", "read")
@@ -34,8 +35,14 @@ def _bool(value: Any) -> bool:
         return str(value or "").strip().lower() in ("1", "true", "yes", "on")
 
 
-async def list_schedules(db, *, flow: str | None = None) -> list[dict[str, Any]]:
-    """按流程列出排期（一轮流程一行，排期行缺失时字段留空/默认）。"""
+async def list_schedules(db, user, *, flow: str | None = None) -> list[dict[str, Any]]:
+    """按流程列出排期（一轮流程一行，排期行缺失时字段留空/默认）。
+
+    可见性按契约 §9.9.1 的空间成员口径：全局角色（SUPER / AUDITOR）看所有空间，其他
+    账号只看自己是启用成员的空间——`execution_log/read` 只是模块级门禁，不能替代
+    实体授权（审计 R03）。`deleted_at` 非空的流程（永久删除登记之后）任何角色都不再
+    列出，否则墓碑流程会一直挂在调度页上。
+    """
     sql = (
         "SELECT f.id AS flow_id, f.name AS flow_name, f.status AS flow_status,"
         " f.release, s.enabled, COALESCE(s.cron, f.cron) AS cron, s.timezone,"
@@ -44,9 +51,18 @@ async def list_schedules(db, *, flow: str | None = None) -> list[dict[str, Any]]
         " FROM dfc_flow f LEFT JOIN dfc_schedule s ON s.flow_id = f.id"
     )
     params: list[Any] = []
+    conditions = ["f.deleted_at IS NULL"]
+    visible = await workspace_scope.member_workspace_ids(db, user)
+    if visible is not None:
+        if not visible:
+            # 没有任何启用成员的空间：列表为空比「查一圈再丢」更省，也不会泄露数量。
+            return []
+        conditions.append("f.workspace_id = ANY(%s)")
+        params.append(sorted(visible))
     if flow:
-        sql += " WHERE f.id = %s OR f.name = %s"
+        conditions.append("(f.id = %s OR f.name = %s)")
         params += [flow, flow]
+    sql += " WHERE " + " AND ".join(conditions)
     sql += " ORDER BY (s.enabled IS NULL) ASC, s.enabled DESC NULLS LAST,"
     sql += " f.name ASC, f.id ASC"
     rows = await db.fetch_all(sql, tuple(params))
@@ -81,7 +97,7 @@ class ScheduleHandler(ApiHandler):
 
     async def get(self) -> None:
         flow = (self.get_query_argument("flow", "") or "").strip() or None
-        self.write_json(await list_schedules(self.db, flow=flow))
+        self.write_json(await list_schedules(self.db, self.current_user, flow=flow))
 
 
 #: 路由表（Lead 在 dfc/web/routes.py 里合并）

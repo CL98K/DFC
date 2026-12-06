@@ -77,7 +77,9 @@ const sections = computed(() => (Array.isArray(props.palette) ? props.palette : 
   display: flex;
   flex-direction: column;
   width: 100%;
+  /* 父级 .palette-wrap 是 flex 列容器：取满其高度，才能把 .pa-body 压进剩余空间 */
   flex: 1 1 auto;
+  height: 100%;
   min-width: 0;
   min-height: 0;
   background: #fff;
@@ -114,6 +116,7 @@ const sections = computed(() => (Array.isArray(props.palette) ? props.palette : 
 }
 
 .palette-head {
+  flex: 0 0 auto;
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -147,6 +150,7 @@ const sections = computed(() => (Array.isArray(props.palette) ? props.palette : 
 }
 
 .pa-search {
+  flex: 0 0 auto;
   padding: 8px;
   border-bottom: 1px solid #f1f5f9;
 }
@@ -164,10 +168,44 @@ const sections = computed(() => (Array.isArray(props.palette) ? props.palette : 
 }
 
 .pa-body {
-  flex: 1;
+  flex: 1 1 auto;
   min-height: 0;
   overflow: auto;
+  overscroll-behavior: contain;
   padding: 2px 6px 10px;
+  /* 细滚动条常显（不隐藏、不占 15px 固定宽度，避免挤压内容） */
+  scrollbar-width: thin;
+  scrollbar-color: #cbd5e1 transparent;
+}
+
+.pa-body:hover {
+  scrollbar-color: #94a3b8 transparent;
+}
+
+.pa-body::-webkit-scrollbar {
+  width: 8px;
+  height: 8px;
+}
+
+.pa-body::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+.pa-body::-webkit-scrollbar-thumb {
+  background: #cbd5e1;
+  border-radius: 9999px;
+}
+
+.pa-body::-webkit-scrollbar-thumb:hover {
+  background: #94a3b8;
+}
+
+/* 根分组标题在 .pa-body 内吸顶，滚动时不离开视野（子组件内部结构，故用 :deep） */
+.pa-body :deep(.pbranch.root > .pb-head) {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  background: #fff;
 }
 
 .pa-empty {
