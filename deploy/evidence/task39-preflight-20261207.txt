@@ -1,0 +1,19 @@
+
+Item               State Detail                                                                       
+----               ----- ------                                                                       
+administrator      FAIL  user=LAPTOP-VRCP42O5\black elevated=False                                    
+root               FAIL  目录不存在：C:\Program Files\DFC                                                   
+winsw:nats         FAIL  exe=False xml=False path=C:\Program Files\DFC\windows\services\dfc-nats.exe  
+winsw:worker       FAIL  exe=False xml=False path=C:\Program Files\DFC\windows\services\dfc-worker.exe
+winsw:report       FAIL  exe=False xml=False path=C:\Program Files\DFC\windows\services\dfc-report.exe
+python             PASS  C:\Users\black\Desktop\WorkerSpace\DFC\dfc\__init__.py 3.13.3                
+port:4222          WARN  listeners=1                                                                  
+port:8899          WARN  listeners=1                                                                  
+service:dfc-nats   PASS  不存在（符合首次安装预期）                                                                
+service:dfc-worker PASS  不存在（符合首次安装预期）                                                                
+service:dfc-report PASS  不存在（符合首次安装预期）                                                                
+process            PASS  pid=78176 name=powershell.exe                                                
+
+
+
+SUMMARY fail=5 warn=2 total=12
