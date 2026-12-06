@@ -88,7 +88,7 @@ import zipfile
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path, PurePosixPath, PureWindowsPath
-from typing import Any, Callable, Iterable, Sequence
+from typing import Any, Callable, Iterable, NamedTuple, Sequence
 
 # --------------------------------------------------------------------------- #
 # 常量：工具身份、动词闭集、退出码、布局
@@ -157,6 +157,17 @@ DEFAULT_START_TIMEOUT = 10.0
 # 租约被占时的有界等待（契约：只对这一原因、≤100s、每 5s 探测）
 LEASE_WAIT_SECONDS = 100.0
 LEASE_PROBE_INTERVAL = 5.0
+
+#: 角色侧「租约被占用」的退出码，等于 `dfc.cli.common.EXIT_LEASE`（node/worker/resource/
+#: scheduler/backup 都按它退出）。角色用它表示「稍后可以」，不是失败也不是成功/HA/standby；
+#: servicectl 只**读**这个码来决定是否再等一轮。
+#: 注意：它与本工具的 `EXIT_ARTIFACT = 4` 同值不同义（工件校验失败），两者绝不可互推——
+#: 工件错误立刻失败，不进租约重试。
+LEASE_HELD_EXIT = 4
+
+#: 租约重试的次数硬上限，与 `LEASE_WAIT_SECONDS` 的时间上界同时生效：每一轮都要重新起
+#: 进程，只靠时间上界可能被「时钟不前进 / sleep 被吞」拖成无限重启，不许拿无限重启冒充可用性。
+LEASE_MAX_RETRIES = int(LEASE_WAIT_SECONDS // LEASE_PROBE_INTERVAL) + 2
 
 #: `stop` 的等待上限（秒）；环境变量仅供真机调参
 DEFAULT_STOP_TIMEOUT = 30.0
@@ -391,6 +402,9 @@ class Config:
     root_source: str = ROOT_SOURCE_ARGUMENT
     #: `install --print`：只生成并打印自举注册描述，不建目录、不写文件、不注册（D-174 ②）
     print_only: bool = False
+    #: 服务命令执行器（注册/持久启用/启动/反注册）。默认真的调 sc/systemctl/WinSW；
+    #: 测试注入假实现，让「按退出码判定注册真假」可被断言而不触碰本机服务。
+    service_ops: Any = None
 
 
 def build_config(
@@ -969,6 +983,8 @@ def start_component(
     # worker 崩溃后，租约要等 TTL（90s）过期才能被新实例接管。这不是「失败」而
     # 是「稍后可以」，所以只在**租约被占**这一种原因上做有界等待；其它错误立即失败。
     lease_until = now() + LEASE_WAIT_SECONDS
+    lease_attempts = 0
+    lease_waited = 0.0
     while True:
         lock = acquire_lock(lock_path)
         if lock is None:
@@ -1013,10 +1029,24 @@ def start_component(
             sleep(0.1)
         if code is not None:
             tail = _log_tail(log_path)
-            if _lease_held_detail(tail) and now() < lease_until:
-                # 租约 TTL 未到：组件本身在跑（它持锁），这里绝不抢占，只等
-                sleep(min(LEASE_PROBE_INTERVAL, max(0.1, lease_until - now())))
-                continue
+            if _retryable_lease_exit(code) or _lease_held_detail(tail):
+                # 租约 TTL 未到：组件本身在跑（它持锁），这里绝不抢占，只在双上限内等
+                decision = _lease_retry_decision(
+                    attempts=lease_attempts,
+                    waited=lease_waited,
+                    now=now(),
+                    lease_until=lease_until,
+                )
+                if decision.retry:
+                    pause = min(LEASE_PROBE_INTERVAL, max(0.1, lease_until - now()))
+                    lease_attempts += 1
+                    lease_waited += pause
+                    sleep(pause)
+                    continue
+                raise Failure(
+                    EXIT_FAILED,
+                    _lease_failure_message(component, code, tail, decision),
+                )
             raise Failure(
                 EXIT_FAILED,
                 f"{component} 启动后立即退出（退出码 {code}）：{tail}",
@@ -1036,6 +1066,43 @@ _LEASE_HELD = re.compile(r"不抢租|租约.{0,60}持有")
 def _lease_held_detail(detail: str) -> bool:
     """启动失败是否因为「另一个实例正持有该组件的租约」（唯一允许有界等待的原因）。"""
     return bool(_LEASE_HELD.search(detail))
+
+
+class LeaseDecision(NamedTuple):
+    """是否再等一轮租约：``retry`` 与给人看的原因。"""
+
+    retry: bool
+    reason: str
+
+
+def _retryable_lease_exit(code: int | None) -> bool:
+    """子进程退出码是否就是「租约被占」（角色合同里的 ``EXIT_LEASE``）。
+
+    这是首选证据：日志可能还没落盘、被轮转或换了文件，而退出码是角色自己给出的结论。
+    """
+    return code is not None and int(code) == LEASE_HELD_EXIT
+
+
+def _lease_retry_decision(
+    *, attempts: int, waited: float, now: float, lease_until: float
+) -> LeaseDecision:
+    """是否再等一轮：次数上限与时间上限任一达标就收口，宁可报失败也不无限重启。"""
+    if attempts >= LEASE_MAX_RETRIES:
+        return LeaseDecision(False, f"已重试 {attempts} 次，达到次数上限 {LEASE_MAX_RETRIES} 次")
+    if now >= lease_until:
+        return LeaseDecision(
+            False, f"已等待 {waited:g} 秒，达到等待上限 {LEASE_WAIT_SECONDS:g} 秒"
+        )
+    return LeaseDecision(True, "")
+
+
+def _lease_failure_message(component: str, code: int, tail: str, decision: LeaseDecision) -> str:
+    """租约占用收口时的错误：写清「不是成功」+ 持有者事实 + 日志尾，便于运维判因。"""
+    return (
+        f"{component} 启动失败：角色以退出码 {code}（租约被占用，非成功）退出，"
+        f"持有者事实：{decision.reason}；"
+        f"最后一次日志尾：{tail or '（空）'}"
+    )
 
 
 def _log_tail(path: Path, limit: int = 500) -> str:
@@ -1486,9 +1553,11 @@ def _linux_service_definitions(root: str) -> dict[str, str]:
     logs = _svc_path(root, "linux", "logs")
 
     header = (
-        "# 由 dfc-servicectl 生成的服务定义模板：install 只写文件，未注册、未启动。\n"
-        "# 需要开机自启时由运维确认后执行：sudo cp 本文件 /etc/systemd/system/ && "
-        "sudo systemctl daemon-reload && sudo systemctl enable --now <unit>\n"
+        "# 由 dfc-servicectl 生成的服务定义（§5.3-21：Linux 全生命周期 = 三个独立 systemd unit，\n"
+        "# 不是整组自举脚本）。install 逐个 install -m 0644 落盘后 daemon-reload、enable、start，\n"
+        "# 任一步失败整体回滚；uninstall 按相反顺序 stop → disable → 删 unit。\n"
+        "# 开机自启由 install 的 systemctl enable 写入，卸载时 systemctl disable 撤销。\n"
+        "# 进程退出由本文件的 Restart= 策略重拉，没有外部 watchdog。\n"
     )
     nats = header + f"""
 [Unit]
@@ -1581,10 +1650,12 @@ def _windows_service_definitions(root: str) -> dict[str, str]:
     logs = _svc_path(root, "windows", "logs")
 
     comment = (
-        "  <!-- 由 dfc-servicectl 生成：install 只写文件，未注册、未启动。\n"
-        "       需要服务化时把 WinSW.exe 复制成同名 exe 放在本文件旁，再执行 "
-        "<同名exe> install / start。\n"
-        "       startmode=Manual 即不自动拉起；需要自启改为 Automatic 并人工确认。 -->\n"
+        "  <!-- 由 dfc-servicectl 生成（§5.3-21：Windows 全生命周期 = 三个独立 WinSW 服务，\n"
+        "       不是整组计划任务）。install 逐个注册、显式持久启用并启动，任一步失败整体回滚；\n"
+        "       uninstall 按相反顺序 stop → 撤启用 → 反注册。\n"
+        "       startmode 保持 Manual（部署与运维.md:55：只写文件不自动拉起），开机自启由\n"
+        "       install 的 sc.exe config start= auto 显式写入，卸载时改回 demand。\n"
+        "       进程退出由本文件的 onfailure/resetfailure 重拉，没有外部 watchdog。 -->\n"
     )
     nats = f"""<?xml version="1.0" encoding="utf-8"?>
 <service>
@@ -1597,6 +1668,9 @@ def _windows_service_definitions(root: str) -> dict[str, str]:
   <logpath>{logs}</logpath>
   <log mode="roll"/>
   <stoptimeout>40sec</stoptimeout>
+  <onfailure action="restart" delay="10 sec"/>
+  <onfailure action="restart" delay="30 sec"/>
+  <resetfailure>1 hour</resetfailure>
   <startmode>Manual</startmode>
 </service>
 """
@@ -1606,11 +1680,15 @@ def _windows_service_definitions(root: str) -> dict[str, str]:
   <name>DFC Node Worker</name>
   <description>DFC Node Worker (数织云 节点执行进程)</description>
   <executable>{bin_worker}</executable>
+  <depend>dfc-nats</depend>
   <env name="PYTHONIOENCODING" value="utf-8"/>
   <workingdirectory>{root}</workingdirectory>
   <logpath>{logs}</logpath>
   <log mode="roll"/>
   <stoptimeout>60sec</stoptimeout>
+  <onfailure action="restart" delay="10 sec"/>
+  <onfailure action="restart" delay="30 sec"/>
+  <resetfailure>1 hour</resetfailure>
   <startmode>Manual</startmode>
 </service>
 """
@@ -1629,6 +1707,9 @@ def _windows_service_definitions(root: str) -> dict[str, str]:
   <logpath>{logs}</logpath>
   <log mode="roll"/>
   <stoptimeout>30sec</stoptimeout>
+  <onfailure action="restart" delay="10 sec"/>
+  <onfailure action="restart" delay="30 sec"/>
+  <resetfailure>1 hour</resetfailure>
   <startmode>Manual</startmode>
 </service>
 """
@@ -1680,12 +1761,15 @@ LIFECYCLE_ENTRIES: dict[str, tuple[str, ...]] = {
 #: Windows 入口 `.cmd` 只是参数翻译层，逻辑在同目录 `dfc_node.ps1`：必须一起落位。
 LIFECYCLE_SUPPORT: dict[str, tuple[str, ...]] = {"windows": ("dfc_node.ps1",)}
 
-#: Windows 计划任务名（开机触发 + 崩溃重拉）；§9.43 的周期执行归属复用它这套命名。
-BOOT_TASK_NAME = "DFC Node Boot"
+#: 服务依赖（= 启动顺序，与 START_ORDER 同源；WinSW 定义里写成 <depend>）。
+WINSW_SERVICE_DEPENDENCIES: dict[str, tuple[str, ...]] = {
+    "nats": (),
+    "worker": ("dfc-nats",),
+    "report": (),
+}
 
-#: 崩溃重拉节流：1 分钟一次、最多 3 次，之后留给人工（不无限重拉）。
-BOOT_RESTART_INTERVAL = "PT1M"
-BOOT_RESTART_COUNT = 3
+#: 崩溃重拉策略（与 _windows_service_definitions 的 onfailure/resetfailure 同源）。
+WINSW_RESTART_POLICY = "onfailure restart 10s→30s，resetfailure 1h"
 
 
 def _under(path: str, root: str) -> bool:
@@ -1701,63 +1785,6 @@ def _under(path: str, root: str) -> bool:
 
     candidate, base = norm(path), norm(root)
     return candidate == base or candidate.startswith(base + "/")
-
-
-def render_boot_task_xml(root: str) -> str:
-    """Windows 计划任务定义：开机触发 + 崩溃重拉 + 重复启动拒绝。
-
-    为什么是计划任务而不是常驻服务：随包的 Windows 固定入口 `start.cmd` →
-    `dfc_node.ps1` 自己就是**全寿命监管进程**（排他锁 + 有界退避重启三组件），
-    不需要也不允许再加一个外部 watchdog（设计禁止 WinSW/外部 watchdog 自举）。
-    OS 侧只需要两件事：开机拉起一次、监管进程异常退出时按节流重拉。
-    """
-    from xml.sax.saxutils import escape
-
-    install = escape(str(root))
-    entry = escape(_entry_path(str(root), "start.cmd", "windows"))
-    return (
-        '<?xml version="1.0" encoding="UTF-8"?>\n'
-        '<!-- 由 dfc-servicectl 生成：只描述「OS 侧怎么拉起固定入口」，install 不执行它。\n'
-        "     schtasks /xml 期望 UTF-16；用本文件前先转码（见 deploy/servicectl/README.md）。 -->\n"
-        '<Task version="1.2" xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task">\n'
-        "  <RegistrationInfo>\n"
-        "    <Author>dfc-servicectl</Author>\n"
-        "    <Description>DFC 节点单机自举：开机调用固定入口 start.cmd，监管进程非零退出后按节流重拉</Description>\n"
-        "  </RegistrationInfo>\n"
-        "  <Triggers>\n"
-        "    <BootTrigger>\n"
-        "      <Enabled>true</Enabled>\n"
-        f"      <Delay>{BOOT_RESTART_INTERVAL}</Delay>\n"
-        "    </BootTrigger>\n"
-        "  </Triggers>\n"
-        "  <Principals>\n"
-        '    <Principal id="Author">\n'
-        "      <UserId>S-1-5-18</UserId>\n"
-        "      <RunLevel>HighestAvailable</RunLevel>\n"
-        "    </Principal>\n"
-        "  </Principals>\n"
-        "  <Settings>\n"
-        "    <MultipleInstancesPolicy>IgnoreNew</MultipleInstancesPolicy>\n"
-        "    <DisallowStartIfOnBatteries>false</DisallowStartIfOnBatteries>\n"
-        "    <StopIfGoingOnBatteries>false</StopIfGoingOnBatteries>\n"
-        "    <AllowHardTerminate>true</AllowHardTerminate>\n"
-        "    <StartWhenAvailable>true</StartWhenAvailable>\n"
-        "    <RestartOnFailure>\n"
-        f"      <Interval>{BOOT_RESTART_INTERVAL}</Interval>\n"
-        f"      <Count>{BOOT_RESTART_COUNT}</Count>\n"
-        "    </RestartOnFailure>\n"
-        "    <ExecutionTimeLimit>PT0S</ExecutionTimeLimit>\n"
-        "    <Enabled>true</Enabled>\n"
-        "  </Settings>\n"
-        '  <Actions Context="Author">\n'
-        "    <Exec>\n"
-        f"      <Command>{entry}</Command>\n"
-        f'      <Arguments>--install-dir &quot;{install}&quot;</Arguments>\n'
-        f"      <WorkingDirectory>{install}</WorkingDirectory>\n"
-        "    </Exec>\n"
-        "  </Actions>\n"
-        "</Task>\n"
-    )
 
 
 def _entry_path(root: str, name: str, os_name: str) -> str:
@@ -1778,6 +1805,195 @@ def _linux_restart_policy(root: str) -> dict[str, str]:
     return policy
 
 
+def winsw_exe_path(root: str, component: str) -> str:
+    """WinSW 2.x 约定：可执行文件与同组件 XML 同名、同目录。"""
+    return _svc_path(root, "windows", "services", f"{SERVICE_NAMES[component]}.exe")
+
+
+def service_commands(root: str, os_name: str) -> dict[str, list[list[str]]]:
+    """注册三组件的原子步骤（argv 逐条，不拼 shell）。
+
+    Windows：``<id>.exe install`` → ``sc.exe config <id> start= auto``（持久启用）→
+    ``<id>.exe start`` → ``<id>.exe status``（服务真在跑才算这一步成功）。
+    Linux：unit 落 /etc/systemd/system → ``daemon-reload`` → ``enable`` → ``start`` →
+    ``is-active --quiet``。
+    """
+    root = str(root)
+    commands: dict[str, list[list[str]]] = {}
+    if os_name == "windows":
+        for name in START_ORDER:
+            sid = SERVICE_NAMES[name]
+            exe = winsw_exe_path(root, name)
+            commands[name] = [
+                [exe, "install"],
+                ["sc.exe", "config", sid, "start=", "auto"],
+                [exe, "start"],
+                [exe, "status"],
+            ]
+    else:
+        for name in START_ORDER:
+            unit = f"{SERVICE_NAMES[name]}.service"
+            commands[name] = [
+                [
+                    "install",
+                    "-m",
+                    "0644",
+                    _svc_path(root, "linux", "services", unit),
+                    f"/etc/systemd/system/{unit}",
+                ],
+                ["systemctl", "daemon-reload"],
+                ["systemctl", "enable", unit],
+                ["systemctl", "start", unit],
+                ["systemctl", "is-active", "--quiet", unit],
+            ]
+    return commands
+
+
+def unregistration_commands(root: str, os_name: str) -> dict[str, list[list[str]]]:
+    """卸载 = 注册的反向原子步骤（按相反顺序，逐组件 stop → 撤启用 → 反注册）。"""
+    root = str(root)
+    commands: dict[str, list[list[str]]] = {}
+    for name in reversed(list(START_ORDER)):
+        if os_name == "windows":
+            sid = SERVICE_NAMES[name]
+            exe = winsw_exe_path(root, name)
+            commands[name] = [
+                [exe, "stop"],
+                ["sc.exe", "config", sid, "start=", "demand"],
+                [exe, "uninstall"],
+            ]
+        else:
+            unit = f"{SERVICE_NAMES[name]}.service"
+            commands[name] = [
+                ["systemctl", "stop", unit],
+                ["systemctl", "disable", unit],
+                ["rm", "-f", f"/etc/systemd/system/{unit}"],
+            ]
+    return commands
+
+
+@dataclass(frozen=True)
+class ServiceStep:
+    component: str
+    argv: tuple[str, ...]
+
+    @property
+    def text(self) -> str:
+        return " ".join(self.argv)
+
+
+class CommandServiceOps:
+    """默认实现：真的执行 sc / systemctl / WinSW；argv 逐条交给 OS，不给 shell。
+
+    走模块内的 ``_run_command``（每次调用按模块全局解析），因此
+    ``monkeypatch.setattr(servicectl, "_run_command", ...)`` 能拦住所有平台命令。
+    """
+
+    def __init__(self, timeout: float = 120.0) -> None:
+        self.timeout = timeout
+
+    def run(self, argv: Sequence[str]) -> tuple[int, str, str]:
+        result = _run_command(list(argv), timeout=self.timeout)
+        return result.code, result.out, result.err
+
+
+def default_service_ops() -> Any:
+    """没有注入执行器时用的真实实现（唯一一处真正动本机服务的地方）。"""
+    return CommandServiceOps()
+
+
+def _steps(commands: dict[str, list[list[str]]]) -> list[ServiceStep]:
+    return [
+        ServiceStep(component, tuple(argv))
+        for component in commands
+        for argv in commands[component]
+    ]
+
+
+def _missing_winsw(root: Path) -> list[str]:
+    return [
+        winsw_exe_path(str(root), name)
+        for name in START_ORDER
+        if not Path(winsw_exe_path(str(root), name)).is_file()
+    ]
+
+
+def _apply(
+    steps: Sequence[ServiceStep], *, ops: Any, purpose: str
+) -> tuple[list[ServiceStep], list[str]]:
+    """逐条执行；任一失败立刻抛 Failure（附已完成的步骤与失败原文）。"""
+    done: list[ServiceStep] = []
+    for step in steps:
+        code, out, err = ops.run(step.argv)
+        tail = (err or out or "").strip().splitlines()[-1:] or [""]
+        print(f"  {purpose} {step.component}：{step.text} → 退出码 {code}")
+        if code != 0:
+            raise Failure(
+                EXIT_FAILED,
+                f"{purpose} 失败：{step.component} 的 `{step.text}` 退出码 {code}"
+                + (f"（{tail[0]}）" if tail[0] else "")
+                + f"；已完成的步骤：{'、'.join(item.text for item in done) or '无'}",
+            )
+        done.append(step)
+    return done, [step.text for step in done]
+
+
+def register_services(root: Path, os_name: str, *, ops: Any = None) -> dict[str, Any]:
+    """注册 + 持久启用 + 启动三组件；失败时反向回滚已注册项，再抛 Failure。"""
+    ops = default_service_ops() if ops is None else ops
+    if os_name == "windows":
+        missing = _missing_winsw(root)
+        if missing:
+            # fail closed：缺 WinSW 可执行文件就不注册，绝不退回计划任务
+            raise Failure(
+                EXIT_FAILED,
+                "缺少 WinSW 可执行文件，拒绝注册（§5.3-21 只有三个独立 WinSW 服务这一条路）："
+                + "、".join(missing),
+            )
+    steps = _steps(service_commands(root, os_name))
+    try:
+        done, executed = _apply(steps, ops=ops, purpose="注册")
+    except Failure as exc:
+        # 任一步失败：按相反顺序回滚已注册项，失败原因里带上「实际撤掉了什么」
+        rolled = rollback_services(root, os_name, ops=ops)
+        raise Failure(
+            exc.code,
+            f"{exc.message}；已按相反顺序回滚：{'、'.join(rolled) or '无可回滚项'}",
+        ) from exc
+    return {"executed": executed, "components": list(START_ORDER), "rolled_back": [], "ok": True}
+
+
+def rollback_services(root: Path, os_name: str, *, ops: Any = None) -> list[str]:
+    """反向回滚（忽略单步失败，把实际结果回给调用方）。"""
+    ops = default_service_ops() if ops is None else ops
+    if os_name == "windows" and _missing_winsw(root):
+        return []
+    executed: list[str] = []
+    for step in _steps(unregistration_commands(root, os_name)):
+        code, out, err = ops.run(step.argv)
+        executed.append(f"{step.text} → 退出码 {code}")
+    return executed
+
+
+def unregister_services(root: Path, os_name: str, *, ops: Any = None) -> dict[str, Any]:
+    """uninstall 的反向：停 → 撤启用 → 反注册；失败抛 Failure（不静默留半撤状态）。"""
+    ops = default_service_ops() if ops is None else ops
+    if os_name == "windows" and _missing_winsw(root):
+        return {"executed": [], "skipped": "缺少 WinSW 可执行文件：本安装从未注册过服务"}
+    steps = _steps(unregistration_commands(root, os_name))
+    executed: list[str] = []
+    for step in steps:
+        code, out, err = ops.run(step.argv)
+        executed.append(f"{step.text} → 退出码 {code}")
+        if code != 0:
+            raise Failure(
+                EXIT_FAILED,
+                f"撤服务失败：{step.component} 的 `{step.text}` 退出码 {code}；"
+                f"已完成：{'、'.join(executed)}",
+            )
+    return {"executed": executed, "skipped": None}
+
+
 def render_bootstrap_plan(root: str, os_name: str) -> dict[str, Any]:
     """生成「L1 自举注册描述」：开机触发、失败重试节流、日志落地、重复启动策略。
 
@@ -1792,24 +2008,33 @@ def render_bootstrap_plan(root: str, os_name: str) -> dict[str, Any]:
     }
     logs = _svc_path(root, os_name, "logs")
     if os_name == "windows":
-        definition = _svc_path(root, "windows", "services", "dfc-node-boot.xml")
+        services = [
+            {
+                "component": name,
+                "id": SERVICE_NAMES[name],
+                "definition": _svc_path(root, "windows", "services", f"{SERVICE_NAMES[name]}.xml"),
+                "winsw_exe": winsw_exe_path(root, name),
+                "depends": list(WINSW_SERVICE_DEPENDENCIES[name]),
+                "startmode": "Manual（模板）+ install 显式 sc.exe config start= auto（持久启用）",
+                "log_dir": logs,
+                "restart": WINSW_RESTART_POLICY,
+            }
+            for name in START_ORDER
+        ]
+        commands = service_commands(root, "windows")
         registration = {
-            "mode": "task_scheduler",
-            "definition": definition,
+            "mode": "winsw_services",
+            "definition": services[0]["definition"],
+            "services": services,
             "commands": [
-                f'schtasks /create /tn "{BOOT_TASK_NAME}" /xml "{definition}" /f',
-                f'schtasks /query /tn "{BOOT_TASK_NAME}" /fo LIST /v',
-            ],
-            "alternates": [
-                _svc_path(root, "windows", "services", f"{SERVICE_NAMES[name]}.xml")
-                for name in COMPONENTS
+                " ".join(argv) for name in START_ORDER for argv in commands[name]
             ],
         }
         self_heal = {
-            "mechanism": "windows_task_scheduler",
-            "boot_trigger": f"BootTrigger（开机后延迟 {BOOT_RESTART_INTERVAL} 拉起一次固定入口）",
-            "restart": {"interval": BOOT_RESTART_INTERVAL, "count": BOOT_RESTART_COUNT},
-            "duplicates": "IgnoreNew（已有实例时不再启动第二个）+ 入口自身的全寿命排他锁",
+            "mechanism": "winsw",
+            "boot_trigger": "sc.exe config <id> start= auto（三个 WinSW 服务开机自启；不使用计划任务）",
+            "restart": {SERVICE_NAMES[name]: WINSW_RESTART_POLICY for name in START_ORDER},
+            "duplicates": "服务 id 单实例：重复 install 幂等，第二个实例由 SCM 拒绝",
             "systemd_units": {},
         }
     else:
@@ -1847,8 +2072,8 @@ def render_bootstrap_plan(root: str, os_name: str) -> dict[str, Any]:
         "self_heal": self_heal,
         "entry_lock": _svc_path(root, os_name, "run", "node.lock"),
         "note": (
-            "本描述只用于审计与人工执行：install 不注册、不启动，"
-            "也不调用 sc / schtasks / systemctl"
+            "本描述就是 install 的执行口径：注册、持久启用、启动按 registration.commands "
+            "逐条执行并以退出码判定成败；本文件本身不执行命令"
         ),
     }
 
@@ -1894,18 +2119,45 @@ def bootstrap_problems(plan: dict[str, Any]) -> list[str]:
             if not _under(absolute, root) and not absolute.startswith("/etc/systemd/system/"):
                 problems.append(f"注册命令引用了安装目录外的绝对路径：{absolute}（{command}）")
     if platform == "windows":
-        if not _under(str(registration.get("definition") or ""), root):
-            problems.append(f"计划任务定义不在安装目录内：{registration.get('definition')!r}")
-        if not any("schtasks /create" in command for command in commands):
-            problems.append("Windows 注册描述缺少 schtasks /create（开机触发未登记）")
+        if registration.get("mode") != "winsw_services":
+            problems.append(
+                "Windows 注册描述必须是三个独立 WinSW 服务（mode=winsw_services），"
+                f"不接受 {registration.get('mode')!r}"
+            )
+        services = registration.get("services") or []
+        if [item.get("component") for item in services] != list(START_ORDER):
+            problems.append(f"Windows 服务清单必须是 {list(START_ORDER)}")
+        for item in services:
+            definition = str(item.get("definition") or "")
+            if not _under(definition, root):
+                problems.append(f"服务定义不在安装目录内：{definition!r}")
+            if not _under(str(item.get("winsw_exe") or ""), root):
+                problems.append(f"WinSW 可执行文件不在安装目录内：{item.get('winsw_exe')!r}")
+        joined = "\n".join(commands)
+        for banned in ("schtasks", "BootTrigger", "dfc-node-boot"):
+            if banned in joined:
+                problems.append(f"Windows 注册描述仍保留计划任务口径 {banned!r}（§5.3-21 零兼容）")
+        for name in START_ORDER:
+            sid = SERVICE_NAMES[name]
+            exe = SERVICE_NAMES[name] + ".exe"
+            if not any(command.rstrip() == f"{exe} install" or command.rstrip().endswith(f"{exe} install") for command in commands):
+                problems.append(f"{sid} 缺少 install 步骤（服务未注册）")
+            if not any(f"sc.exe config {sid} start= auto" in command for command in commands):
+                problems.append(f"{sid} 缺少持久启用（sc.exe config {sid} start= auto）")
+            if not any(command.rstrip().endswith(f"{exe} start") for command in commands):
+                problems.append(f"{sid} 缺少 start 步骤（注册后未启动）")
         self_heal = plan.get("self_heal") or {}
-        if "IgnoreNew" not in str(self_heal.get("duplicates") or ""):
-            problems.append("Windows 自愈缺少 IgnoreNew：重复启动必须拒绝第二个实例")
+        if self_heal.get("mechanism") != "winsw":
+            problems.append(
+                f"Windows 自愈必须由 WinSW 的 onfailure 策略承担（mechanism={self_heal.get('mechanism')!r}）"
+            )
         restart = self_heal.get("restart") or {}
-        if not restart.get("interval") or not restart.get("count"):
-            problems.append("Windows 自愈缺少崩溃重拉节流（interval/count）")
-        if not str(self_heal.get("boot_trigger") or "").startswith("BootTrigger"):
-            problems.append("Windows 自愈缺少开机触发（BootTrigger）")
+        for name in START_ORDER:
+            sid = SERVICE_NAMES[name]
+            if not restart.get(sid):
+                problems.append(f"{sid} 缺少崩溃重拉策略（onfailure/resetfailure）")
+        if "start= auto" not in str(self_heal.get("boot_trigger") or ""):
+            problems.append("Windows 开机自启必须写进 sc.exe config start= auto（不能用计划任务）")
     else:
         if not any("systemctl enable" in command for command in commands):
             problems.append("Linux 注册描述缺少 systemctl enable（开机不会自举）")
@@ -1939,9 +2191,14 @@ def format_bootstrap_plan(plan: dict[str, Any]) -> list[str]:
         lines.append(f"  固定入口·{label}：{plan['entries'][key]}")
     lines.append(f"  日志落地：{plan['log_dir']}（入口把组件输出重定向到这里）")
     lines.append(f"  开机触发：{self_heal['boot_trigger']}")
-    lines.append(f"  失败重试节流：{self_heal['restart']}")
+    restart = self_heal['restart']
+    if isinstance(restart, dict) and restart:
+        lines.append("  失败重试节流：")
+        lines.extend(f"    {key}：{value}" for key, value in restart.items())
+    else:
+        lines.append(f"  失败重试节流：{restart}")
     lines.append(f"  重复启动：{self_heal['duplicates']}")
-    lines.append("  注册命令（只描述，未执行）：")
+    lines.append("  注册命令（install 按此顺序逐条执行，按退出码判定成败）：")
     lines.extend(f"    {command}" for command in registration["commands"])
     lines.append(f"  {plan['note']}")
     return lines
@@ -1952,9 +2209,8 @@ def write_bootstrap_description(root: Path, os_name: str, plan: dict[str, Any]) 
     directory = Path(root) / "services"
     directory.mkdir(parents=True, exist_ok=True)
     written: list[str] = []
-    if os_name == "windows":
-        _atomic_write_text(directory / "dfc-node-boot.xml", render_boot_task_xml(str(root)), mode=0o644)
-        written.append("services/dfc-node-boot.xml")
+    # §5.3-21 零兼容：Windows 只留服务定义（services/dfc-*.xml）与 bootstrap.json，
+    # 不再生成计划任务 XML，也不保留任何计划任务回落。
     _atomic_write_text(
         directory / "bootstrap.json",
         json.dumps(plan, ensure_ascii=False, indent=2) + "\n",
@@ -1962,6 +2218,32 @@ def write_bootstrap_description(root: Path, os_name: str, plan: dict[str, Any]) 
     )
     written.append("services/bootstrap.json")
     return written
+
+
+def install_budget_module(source_dir: Path, root: Path) -> list[str]:
+    """把随包的 `dfc_budget.py` 落到 `<root>/py/`，返回写进归属记录的相对路径。
+
+    该模块自己的 docstring 写明「随源包下发到 `<root>/py/dfc_budget.py`」，`_load_budget_module`
+    也只认这个位置：缺了它 install/start/stop 的 `installed`/`registered`/`enabled` 意图永远
+    落不了账，「注册/启用」就只能退回「看进程在不在」。所以与两个随包入口一样 fail closed：
+    源包缺文件说明制品不完整，装了也记不了账，不能假装成功。
+    """
+    root = Path(root)
+    source = Path(source_dir) / BUDGET_SOURCE
+    payload = source.read_bytes() if source.is_file() else None
+    if not payload:  # 摊平目录里没有：回源包原包找
+        payload = _bundle_member_bytes(source_dir, BUDGET_SOURCE)
+    if not payload:
+        raise Failure(
+            EXIT_ARTIFACT,
+            f"制品包不完整：{source} 不存在或是空文件，源包里也没有 {BUDGET_SOURCE}"
+            "（§5.3-12/§5.3-21 要求随包下发意图预算模块）；请用 deploy/node-source/"
+            "gen_manifest.py 重新生成源包后再安装",
+        )
+    py_dir = root / PY_DIR
+    py_dir.mkdir(parents=True, exist_ok=True)
+    _atomic_write_bytes(py_dir / BUDGET_SOURCE, payload, mode=0o644)
+    return [f"{PY_DIR}/{BUDGET_SOURCE}"]
 
 
 def install_lifecycle_entries(
@@ -2397,13 +2679,19 @@ def render_status_text(payload: dict[str, Any]) -> str:
         if intent is None and not payload["installed"]:
             intent = {"intent_state": "not_installed"}
         lines.append(f"  {name}：{text}；{_intent_text(intent or {})}")
+    if payload["installed"]:
+        lines.extend(format_acceptance(status_acceptance(payload)))
+    else:
+        lines.append(
+            "装好判定：partial missing=installed,registered,enabled,running,first_report,ready"
+        )
     lines.append("受保护数据：install/uninstall 都不会删除 conf 与 data（含 NATS store）")
     return "\n".join(lines)
 
 
 def _intent_text(item: dict[str, Any]) -> str:
     """逐组件意图的一句话：未注册 / 已注册未启用 / 已启用 / 意图未知。"""
-    state = item.get("intent_state") or INTENT_UNMANAGED
+    state = item.get("state") or item.get("intent_state") or INTENT_UNMANAGED
     if state == "not_installed":
         return "意图：未安装"
     if state == INTENT_UNMANAGED:
@@ -2455,6 +2743,9 @@ def cmd_install(cfg: Config) -> int:
     placed = install_bundle_programs(
         check.nats_root, cfg.root, cfg.os_name, interpreter=interpreter
     )
+    # §5.3-12/§5.3-21：意图预算模块必须随包落位，否则 installed/registered/enabled
+    # 永远落不了账（`_load_budget_module` 只认 <root>/py/dfc_budget.py）。
+    placed += install_budget_module(check.nats_root, cfg.root)
     # D-174 ②：随包的固定生命周期入口必须落到安装根；只落文件，不注册
     entries_placed, entries_missing = install_lifecycle_entries(
         check.nats_root, cfg.root, cfg.os_name
@@ -2484,15 +2775,36 @@ def cmd_install(cfg: Config) -> int:
     )
     _write_record(cfg.root, record)
 
-    # 安装只落「归属」与「未注册、未启用」的意图：写 unit 文件不等于注册，更不等于已启动。
+    # §5.3-21 / §88-3：install = 注册服务 + 持久启用 + 启动，任一步失败整体回滚。
+    # 意图按实际结果落账（注册/启用的真假由 OS 命令的退出码决定，不由「写了文件」推定）。
     revision = intent_revision_for("install")
+    registration: dict[str, Any] = {"executed": [], "components": [], "skipped": None}
+    if entries_missing:
+        # fail closed：随包入口没落位就注册，只会得到一个起不来的服务
+        registration["skipped"] = "固定入口缺失：" + "、".join(entries_missing)
+    else:
+        try:
+            registration = register_services(cfg.root, cfg.os_name, ops=cfg.service_ops)
+        except Failure as exc:
+            for name in COMPONENTS:
+                record_component_intent(
+                    cfg.root,
+                    name,
+                    installed=True,
+                    registered=False,
+                    enabled=False,
+                    intent_revision=f"{revision}/{name}",
+                )
+            print(f"服务注册失败（已回滚）：{exc.message}")
+            raise
+    registered = bool(registration.get("components"))
     intents = {
         name: record_component_intent(
             cfg.root,
             name,
             installed=True,
-            registered=False,
-            enabled=False,
+            registered=registered,
+            enabled=registered,
             intent_revision=f"{revision}/{name}",
         )
         for name in COMPONENTS
@@ -2507,7 +2819,16 @@ def cmd_install(cfg: Config) -> int:
         f"bin/{_program_name('report', cfg.os_name)}；OS 开机不依赖 PATH 与 DFC_NODE_PYTHON）"
     )
     print(f"  配置：{conf_path}（{'已写入，server_name 请按机器改' if conf_written else '已存在，保持不变'}）")
-    print(f"  服务定义：{len(service_files)} 个 → {', '.join(service_files)}（只写文件，未注册、未启动）")
+    print(f"  服务定义：{len(service_files)} 个 → {', '.join(service_files)}")
+    if registration.get("skipped"):
+        print(f"  服务注册：未注册（{registration['skipped']}）")
+    else:
+        print(
+            f"  服务注册：已注册并启动 {len(registration.get('components') or [])} 个组件"
+            f"（{'、'.join(SERVICE_NAMES[name] for name in START_ORDER)}）"
+        )
+    for line in registration.get("executed") or []:
+        print(f"    · {line}")
     print(
         "  固定入口："
         + (f"{', '.join(entries_placed)}（已落位到安装根，未注册）" if entries_placed else "（源包未带任何入口）")
@@ -2519,17 +2840,23 @@ def cmd_install(cfg: Config) -> int:
         )
     if all(intents.get(name) is not None for name in COMPONENTS):
         print(
-            f"  逐组件意图：已落账（installed=true、registered=false、enabled=false；"
-            f"意图修订 {revision}）——调用方据此判定「未注册 / 未启动」"
+            f"  逐组件意图：已落账（installed=true、registered={str(registered).lower()}、"
+            f"enabled={str(registered).lower()}；意图修订 {revision}）"
+            "——注册与启用以服务命令退出码为准"
         )
     else:
         print("  逐组件意图：未落账（本包缺少 py/dfc_budget.py，无法记录注册与启用意图）")
     print(f"  受保护数据：{cfg.root / 'data'}（install/uninstall 都不删除）")
     print(f"  归属记录：{ownership_path(cfg.root)}")
+    for line in format_acceptance(install_acceptance(cfg)):
+        print(line)
     for line in format_bootstrap_plan(plan):
         print(line)
-    print("下一步需人工核验上面的注册描述后执行注册（本工具只生成描述，不执行注册/启动）；"
-          "手工注册口径见 deploy/servicectl/README.md")
+    print(
+        "服务由 OS 监管：三个独立 WinSW 服务（dfc-nats / dfc-worker / dfc-report），"
+        "开机自启与崩溃重拉写进服务配置；stop 顺序 "
+        f"{' → '.join(COMPONENTS)}，uninstall 反向撤注册"
+    )
     return EXIT_OK
 
 
@@ -2537,8 +2864,8 @@ def _install_print(cfg: Config) -> int:
     """`install --print`：只生成并打印自举注册描述，落盘零副作用。
 
     设计（部署与运维.md:97）要求 install 在一次原操作里完成「固定入口落位 → 注册 →
-    启动」，而真实注册是 OS 侧动作；测试与评审不能真的执行 `schtasks /create`，
-    所以把那份描述以确定性形式交出来，并在打印前逐项自检。
+    启动」，而真实注册是 OS 侧动作；测试与评审不能真的注册服务，所以把那份描述以
+    确定性形式交出来（Windows 附带三份 WinSW 服务定义全文），并在打印前逐项自检。
     """
     plan = render_bootstrap_plan(str(cfg.root), cfg.os_name)
     validate_bootstrap_plan(plan)
@@ -2550,16 +2877,17 @@ def _install_print(cfg: Config) -> int:
     )
     print(f"  待落位固定入口：{', '.join(names)}（源取随包 node-source，install 时落到安装根）")
     if cfg.os_name == "windows":
-        print("  计划任务定义全文：")
-        for line in render_boot_task_xml(str(cfg.root)).splitlines():
-            print(f"    {line}")
+        definitions = render_service_definitions(str(cfg.root), "windows")
+        for name in START_ORDER:
+            service = SERVICE_NAMES[name]
+            print(f"  WinSW 服务定义全文：services/{service}.xml")
+            for line in definitions[f"{service}.xml"].splitlines():
+                print(f"    {line}")
     print(
         "干跑：未校验制品、未建目录、未写任何文件、未注册、未启动"
-        "（不含任何 sc / schtasks / systemctl 调用）"
+        "（不含任何 sc / systemctl / WinSW 调用）"
     )
     return EXIT_OK
-
-
 def cmd_stop(cfg: Config, component: str | None = None) -> int:
     components: tuple[str, ...] = (component,) if component else STOP_ORDER
     record = load_ownership(cfg.root)
@@ -2707,6 +3035,102 @@ def read_component_intent(root: Path, component: str) -> dict[str, Any] | None:
         return None
 
 
+#: 「装好」判定项（交接表 §5.3-12：注册、启用、真实进程身份、preflight、首次被接收的
+#: 报告/心跳及 ready 缺一不可）。本工具只能给出本机事实；控制面事实一律 ``None``，
+#: 表示 unknown——unknown 绝不等于 PASS。
+ACCEPTANCE_STEPS: tuple[str, ...] = (
+    "installed",
+    "registered",
+    "enabled",
+    "running",
+    "first_report",
+    "ready",
+)
+
+
+def _acceptance_row(steps: dict[str, Any], *, intent_recorded: bool, component: str) -> dict[str, Any]:
+    missing = [step for step in ACCEPTANCE_STEPS if steps.get(step) is not True]
+    return {
+        "component": component,
+        "steps": steps,
+        "missing": missing,
+        "complete": not missing,
+        "intent_recorded": intent_recorded,
+    }
+
+
+def component_acceptance(root: Path, component: str, os_name: str) -> dict[str, Any]:
+    """单个组件的装好判定：能观测的给事实，观测不到的给 ``None``（不猜、不 PASS）。"""
+    view = read_component_intent(root, component) or {}
+    state = probe_component(root, component, os_name)
+    pids = _component_process_pids(root, component) if os_name != "windows" else []
+    steps: dict[str, Any] = {
+        "installed": bool(view.get("installed")) and state.program_present,
+        "registered": bool(view.get("registered")),
+        "enabled": bool(view.get("enabled")),
+        "running": bool(state.lock_held or state.pid is not None or pids),
+        # 首份被接收的报告/心跳与 ready 是控制面（准入、组件状态）的事实，本机看不到
+        "first_report": None,
+        "ready": None,
+    }
+    return _acceptance_row(steps, intent_recorded=bool(view), component=component)
+
+
+def status_acceptance(payload: dict[str, Any]) -> dict[str, Any]:
+    """从 ``status --json`` 的同一份事实算判定（人读视图用，不另做一次采集）。"""
+    components: dict[str, Any] = {}
+    for name in COMPONENTS:
+        item = payload["components"][name]
+        view = (payload.get("intents") or {}).get(name)
+        known = view is not None and view.get("state") != INTENT_UNMANAGED
+        steps = {
+            "installed": bool(payload["installed"]) and bool(item["program_present"]),
+            "registered": bool(known and view.get("registered")),
+            "enabled": bool(known and view.get("enabled")),
+            "running": bool(item["lock_held"] or item["pid"] is not None),
+            "first_report": None,
+            "ready": None,
+        }
+        components[name] = _acceptance_row(steps, intent_recorded=bool(known), component=name)
+    missing = sorted({step for row in components.values() for step in row["missing"]})
+    return {
+        "components": components,
+        "missing": missing,
+        "complete": all(row["complete"] for row in components.values()),
+    }
+
+
+def install_acceptance(cfg: Config) -> dict[str, Any]:
+    """逐组件汇总装好判定（``install``/``start`` 用；``status`` 用 status_acceptance）。"""
+    components = {name: component_acceptance(cfg.root, name, cfg.os_name) for name in COMPONENTS}
+    missing = sorted({step for row in components.values() for step in row["missing"]})
+    return {
+        "components": components,
+        "missing": missing,
+        "complete": all(row["complete"] for row in components.values()),
+    }
+
+
+def format_acceptance(verdict: dict[str, Any], *, names: Sequence[str] | None = None) -> list[str]:
+    """把判定渲染成可 grep 的行：``装好判定：partial missing=...``。"""
+    selected = list(names or COMPONENTS)
+    missing = sorted({step for name in selected for step in verdict["components"][name]["missing"]})
+    lines = [f"装好判定：{'complete' if not missing else 'partial'} missing={','.join(missing) or '-'}"]
+    for name in selected:
+        row = verdict["components"][name]
+        detail = "完整" if row["complete"] else "缺 " + (",".join(row["missing"]) or "-")
+        note = "" if row["intent_recorded"] else "（意图未落账：py/dfc_budget.py 缺失或不可用）"
+        lines.append(f"  {name}：{detail}{note}")
+    if not missing:
+        return lines
+    lines.append(
+        "  退出码 0 只说明本工具动作成功（文件落位 + 归属记录 + 意图落账），不等于装好，"
+        "也不代替组件注册/启用/运行/ready 的整体验收；missing 里 running 之后的各项由"
+        "OS 与控制面核验（首份被接收的报告/心跳、ready 需控制面证据），unknown 不判 PASS"
+    )
+    return lines
+
+
 def _recovery_verification(cfg: Config, component: str) -> dict[str, Any]:
     """人工 recover 之前的本机核验事实（契约要求：先核验归属与旧进程树，再建代次）。
 
@@ -2779,6 +3203,14 @@ def cmd_start(cfg: Config, component: str) -> int:
         budget_missing = budget is None
         if budget is not None:
             verdict = budget.check(Path(cfg.root), component)
+            if verdict.get("corrupted"):
+                # 状态文件坏了就等于不知道这一组件是否锁存/是否停用：未知先对账，
+                # 不带原操作的 start 不能踩着一个空状态把组件拉起来（审计 D04）。
+                raise Failure(
+                    EXIT_FAILED,
+                    f"{component} 的故障预算状态文件不可信（已隔离）：无法判定是否锁存、是否停用，"
+                    "请先人工核对真实实例并处理隔离文件，本次未启动任何实例",
+                )
             if verdict.get("decision") == "disabled":
                 raise Failure(
                     EXIT_FAILED,
@@ -2852,6 +3284,8 @@ def cmd_start(cfg: Config, component: str) -> int:
             "OS 侧核验：本次由 dfc-servicectl 直接拉起进程（不是 systemd 单元），"
             "组件目标状态记 os.target_unverified"
         )
+    for line in format_acceptance(install_acceptance(cfg), names=(component,)):
+        print(line)
     return EXIT_OK
 
 
@@ -2986,6 +3420,17 @@ def cmd_uninstall(cfg: Config) -> int:
     record = require_ownership(cfg)
     _refuse_if_running(cfg, "卸载")
 
+    # §88-3：uninstall 是 install 的反向——先停服务、撤持久启用、反注册，再删文件。
+    # 只有「意图记录说已注册」才撤；否则跳过（幂等，不因从未注册而失败）。
+    registered_any = any(
+        (read_component_intent(cfg.root, name) or {}).get("registered") for name in COMPONENTS
+    )
+    withdrawal = (
+        unregister_services(cfg.root, cfg.os_name, ops=cfg.service_ops)
+        if registered_any
+        else {"executed": [], "skipped": "意图记录里没有 registered=true 的组件"}
+    )
+
     rel_entries: list[str] = []
     for key in _REMOVABLE_KEYS:
         value = record.get(key)
@@ -2996,6 +3441,18 @@ def cmd_uninstall(cfg: Config) -> int:
         rel_entries.extend(item for item in value if isinstance(item, str))
 
     # 先整体校验路径，全部合法才开始删：避免删到一半因为坏条目停下
+    # 审计 N10：记录被改/损坏时 removable 里写一条 conf/node.token 就能删掉节点凭据。
+    # conf / data 是受保护内容，任何情况下都不由本工具删除；门槛用常量 PROTECTED_CONTENTS，
+    # 不读记录里的 protected_contents——那一项本身就能被改。
+    for rel in rel_entries:
+        parts = PurePosixPath(rel.replace("\\", "/")).parts
+        if parts and parts[0].lower() in PROTECTED_CONTENTS:
+            raise Failure(
+                EXIT_FAILED,
+                f"安装记录把受保护内容 {rel} 列成了可删条目；conf / data 下的东西"
+                "（含 node.token 与 NATS store）任何情况下都不由本工具删除，"
+                "请人工核对归属记录来源后再处理",
+            )
     targets = [_safe_child(cfg.root, rel) for rel in rel_entries]
 
     removed: list[str] = []

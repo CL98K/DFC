@@ -39,6 +39,7 @@ import ssl
 import importlib
 import json
 import logging
+import math
 import os
 import platform
 import re
@@ -51,13 +52,15 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
+import uuid
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 
 from datetime import datetime, timedelta, timezone
 
 from dfc.cli import bus_samples
 from dfc.common import timeutil
+from dfc.services.node import heartbeat_wire
 
 
 def _package_version() -> str:
@@ -549,6 +552,144 @@ def _step_child_role(info: dict[str, Any]) -> str | None:
     return None
 
 
+#: §9.6 CPU 唯一口径：**单逻辑核等价百分比**。100 = 占满一个逻辑核，多线程进程可以超过 100；
+#: 不按逻辑核数归一、不截顶 100、也不靠 `100*cpu_count` 截断（台账第 80 条的平台不对称正出在这里）。
+PROCESS_CPU_PERCENT_PER_CORE = 100.0
+
+#: 相邻两次有效采样的最大间隔（秒）。间隔非正或超过它 = 时间窗口无效，本轮整份 unknown。
+PROCESS_CPU_MAX_INTERVAL_S = 180.0
+
+
+class _ProcessCpuSampler:
+    """按 §9.6 把「进程累计 CPU 秒」换算成单逻辑核等价百分比（两个 OS 同一份减法）。
+
+    口径（`接口契约.md` §9.6 :1350，`测试与验收.md` W-NODE-PROCESS-QUALITY）：
+
+    1. 只用**同一采集器实例 + 同一 boot + 同一进程身份（pid + OS 启动标识）**的相邻两次
+       有效采样：`100 * Δ(user + kernel 累计 CPU 秒) / Δ(monotonic 秒)`；
+    2. 两个平台都取**累计差值**：Linux 取 `/proc/<pid>/stat` 的 `utime + stime`（USER_HZ），
+       Windows 取 `GetProcessTimes` 的内核 + 用户累计时间（100ns）——换算成秒后是同一条公式；
+    3. 首样、新进程、PID 复用（启动标识变了）、采集器重启、boot 变化、计数回退、非有限数、
+       间隔非正或超过 180 秒 → **整份快照无效**：不填 0、不沿用旧值，由调用方报
+       `quality=unknown` + 明确 reason；
+    4. 无效轮次仍然把本轮累计值记成下一轮的基线（"首样可建立内部基线，下一轮才可形成有效
+       差分"），所以只有采集器启动后的第一轮、进程刚出现的当轮、以及身份/窗口异常的那一轮
+       是 unknown，下一轮就恢复有效——不会因为一次抖动永久失明。
+
+    绝不混用「进程存活期平均」「墙钟差」「子进程累计」：这里唯一的输入就是父进程自己的
+    累计 CPU 秒与本进程读取时刻的 `time.monotonic()`。
+    """
+
+    def __init__(self, clock: Callable[[], float] | None = None) -> None:
+        #: 单调时钟（秒）。默认 `time.monotonic`；单测注入假时钟，避免真的等时间
+        self._clock: Callable[[], float] = clock or time.monotonic
+        #: 采集器实例标识：本进程重启即变（与报告里的 `boot_id` 是两个不同的东西）
+        self.instance_id = secrets.token_hex(8)
+        self._boot_id: str | None = None
+        #: pid -> (OS 启动标识, 累计 CPU 秒, 采样时刻 monotonic 秒)
+        self._last: dict[int, tuple[float, float, float]] = {}
+
+    def reset(self) -> None:
+        """丢掉全部基线（boot 变化时内部会调用；单测也用它隔离用例）。"""
+        self._last.clear()
+        self._boot_id = None
+
+    def observe(
+        self,
+        samples: dict[int, tuple[float, float]],
+        *,
+        boot_id: str | None,
+        monotonic: float | None = None,
+    ) -> tuple[dict[int, float] | None, str | None]:
+        """记录本轮采样，返回 `(pid -> 单逻辑核等价百分比 | None, reason | None)`。
+
+        `samples` 是 `pid -> (OS 启动标识, 累计 CPU 秒)`：Linux 的启动标识是
+        `starttime/USER_HZ`（开机以来的秒数），Windows 是 FILETIME 转换出的进程创建时刻。
+        任一条没有可信前值就返回 `(None, reason)`——宁缺勿错，绝不拿 0 或旧值凑数。
+        """
+        if monotonic is None:
+            monotonic = self._clock()
+        if boot_id != self._boot_id:
+            # boot 变了（含采集器首次采样）：跨 boot 的累计值没有可比性，旧基线全部作废
+            self._last.clear()
+            self._boot_id = boot_id
+        previous = self._last
+        # 非有限数不能作为下一轮基线：NaN/inf 一旦留在 `_last` 里，之后每轮的差值
+        # 都是 NaN，会从「一次抖动」变成永久 unknown（审查 R06）。其余本轮值仍按
+        # 类 docstring 第 4 条更新基线；非有限数的 pid 保留上一次有效基线不动。
+        new_last: dict[int, tuple[float, float, float]] = {}
+        for pid, item in samples.items():
+            if math.isfinite(item[0]) and math.isfinite(item[1]):
+                new_last[pid] = (item[0], item[1], monotonic)
+            elif pid in previous:
+                new_last[pid] = previous[pid]
+        self._last = new_last
+        if not samples:  # 受管范围确实为空：没有进程就没有要算的百分比，空是合法结论
+            return {}, None
+
+        percentages: dict[int, float] = {}
+        for pid in sorted(samples):
+            start_id, cpu_seconds = samples[pid]
+            if not (math.isfinite(start_id) and math.isfinite(cpu_seconds)):
+                return None, "cpu_sample_not_finite"
+            prior = previous.get(pid)
+            if prior is None:
+                # 首样 / 进程刚出现：这一次只建基线，不编一个百分比出来
+                return None, "cpu_first_sample"
+            if start_id != prior[0]:
+                # 同 pid 不同启动标识 = PID 被复用：旧进程的累计值绝不能算到新进程头上
+                return None, "cpu_identity_changed"
+            interval = monotonic - prior[2]
+            if not math.isfinite(interval) or interval <= 0.0:
+                return None, "cpu_interval_invalid"
+            if interval > PROCESS_CPU_MAX_INTERVAL_S:
+                # 窗口太长（休眠、采集器被挂起）：这段时间的差值不再代表当前负载
+                return None, "cpu_interval_invalid"
+            delta_seconds = cpu_seconds - prior[1]
+            if delta_seconds < 0.0:
+                # 计数器回退：要么是换了进程，要么是内核/平台口径变化，都不许硬算
+                return None, "cpu_counter_regressed"
+            percentages[pid] = PROCESS_CPU_PERCENT_PER_CORE * delta_seconds / interval
+        return percentages, None
+
+
+#: 进程 CPU 的跨次采样基线（模块级：与 `--interval` 的周期上报一一对应）
+_PROCESS_CPU_SAMPLER = _ProcessCpuSampler()
+
+
+def _linux_boot_id(root: Path) -> str | None:
+    """内核 boot 标识（`/proc/sys/kernel/random/boot_id`，老内核退回 `/proc/stat` 的 `btime`）。
+
+    取不到就返回 None：调用方按「未知」与上一次比对（None == None 不会误判成换 boot）。
+    """
+    try:
+        return _read_proc_file(root / "sys" / "kernel" / "random" / "boot_id").strip() or None
+    except (FileNotFoundError, _SnapshotUnavailable):
+        pass
+    try:
+        raw = _read_proc_file(root / "stat")
+    except (FileNotFoundError, _SnapshotUnavailable):
+        return None
+    for line in raw.splitlines():
+        if line.startswith("btime "):
+            parts = line.split()
+            if len(parts) >= 2:
+                return f"btime:{parts[1]}"
+    return None
+
+
+def _win_boot_id() -> str | None:  # pragma: no cover - Windows
+    """Windows 的 boot 标识：`GetTickCount64` 反推开机时刻（同一 boot 内稳定）。
+
+    与 Linux 的 boot_id 用途相同（判定采集器是否换了 boot），不是安全标识。
+    """
+    try:
+        ticks_ms = int(ctypes.windll.kernel32.GetTickCount64())
+    except Exception:  # noqa: BLE001 - 取不到就按未知处理，不阻止采集
+        return None
+    return f"boot:{int(time.time() - ticks_ms / 1000.0)}"
+
+
 def collect_snapshot(
     *, proc_root: str = "/proc", max_processes: int = MAX_SNAPSHOT_PROCESSES
 ) -> tuple[list[dict[str, Any]] | None, str, str | None]:
@@ -561,6 +702,11 @@ def collect_snapshot(
     - 读不到（没有 `/proc`、权限不足）→ `(None, "unknown", reason)`，不刷新任何时间。
     - 条数超 `max_processes` → 整份拒绝（`too_many_processes`），不截断。
     - 只有**本轮采集有效且确实为空**时才返回 `([] , "good", None)`——`[]` 是结论，不是兜底。
+    - `cpu_pct` 走 §9.6 唯一口径（`_ProcessCpuSampler`）：同一个 boot 内、同一进程身份
+      （pid + OS 启动标识）的相邻两次有效采样的累计 CPU 秒差 / 单调时间差 × 100，单位是
+      **单逻辑核等价百分比**（多线程可 >100，不按核数归一、不截顶）。采集器启动后的第一轮、
+      进程刚出现的那一轮、PID 复用、计数回退、间隔非正/超 180 秒、非有限数都**不给数**：
+      整份快照 `(None, "unknown", <cpu 原因>)`，不填 0、不沿用旧值；下一轮用本轮基线恢复。
 
     行内字段严格对齐接收端 `_store_processes` 的 INSERT 列：`pid`、`component`、`step_id`、
     `execution_id`、`cpu_pct`、`mem_mb`、`uptime_s`；`component` 是落库口径的短名
@@ -589,6 +735,8 @@ def _collect_snapshot(
     hz = _clock_ticks() or 100
     page_mb = max(_page_size(), 1) / (1024 * 1024)
     own_pid = os.getpid()
+    # §9.6：本轮采样时刻（单调时钟）与 boot 标识。两者都只参与「同一个 boot 内的相邻有效采样」
+    boot_id = _linux_boot_id(root)
 
     infos: dict[int, dict[str, Any]] = {}
     for entry in entries:
@@ -625,6 +773,25 @@ def _collect_snapshot(
             if role is not None:
                 selected[pid] = (role, info)
 
+    # §9.6：先用「累计 CPU 秒」的相邻差分算百分比，再拼行；拿不到有效差分的轮次整份 unknown
+    samples: dict[int, tuple[float, float]] = {}
+    for pid, (_, info) in selected.items():
+        stat = info["stat"]
+        samples[pid] = (
+            stat["starttime"] / hz,  # OS 启动标识：PID 被复用时会换成另一个值
+            (stat["utime"] + stat["stime"]) / hz,  # 用户 + 内核的**累计** CPU 秒
+        )
+    if len(samples) > max_processes:
+        # 超上限整份拒绝：不截断、不部分成功（契约 D-118）
+        log.warning("受管进程 %s 条超过上限 %s，整份快照丢弃（记 unknown）", len(samples), max_processes)
+        return None, "unknown", "too_many_processes"
+    percentages, cpu_reason = _PROCESS_CPU_SAMPLER.observe(
+        samples, boot_id=boot_id
+    )
+    if cpu_reason is not None:
+        log.warning("进程 CPU 口径本轮无效（%s），整份快照记 unknown", cpu_reason)
+        return None, "unknown", cpu_reason
+
     rows: list[dict[str, Any]] = []
     for pid, (role, info) in selected.items():
         stat = info["stat"]
@@ -634,7 +801,8 @@ def _collect_snapshot(
             "pid": pid,
             "component": COMPONENT_BY_ROLE[role],
             "name": role,
-            "cpu_pct": int(round(100.0 * (stat["utime"] + stat["stime"]) / hz / max(alive_s, 0.01))),
+            # 单逻辑核等价百分比：100 = 占满一个核，多线程可以超过 100（不归一、不截顶）
+            "cpu_pct": round(percentages[pid], 1),
             "mem_mb": int(stat["rss_pages"] * page_mb),
             "uptime_s": int(alive_s),
         }
@@ -684,6 +852,8 @@ def _collect_snapshot_windows(
         return None, "unknown", "process_cmdline_unavailable"
 
     now = time.time()
+    # §9.6：Windows 也用单调时钟做分母（采样器默认 time.monotonic）；boot 标识来自 GetTickCount64
+    boot_id = _win_boot_id()
     own_pid = os.getpid()
     infos = {item["pid"]: item for item in table}
 
@@ -726,6 +896,29 @@ def _collect_snapshot_windows(
         elif _is_python(name) and any(marker in joined for marker in MP_SPAWN_MARKERS):
             selected[pid] = "step"
 
+    # §9.6：Windows 与 Linux 走同一套减法——`GetProcessTimes` 的「用户 + 内核累计秒」相邻差分
+    candidates: dict[int, tuple[float, float]] = {}
+    for pid in selected:
+        info = infos[pid]
+        started = float(info.get("started") or 0.0)
+        if started <= 0.0:  # 拿不到创建时间：没有进程身份，不猜
+            continue
+        candidates[pid] = (started, float(info.get("cpu_seconds") or 0.0))
+    if len(candidates) > max_processes:
+        # 超上限整份拒绝：不截断、不部分成功（契约 D-118）
+        log.warning(
+            "受管进程 %s 条超过上限 %s，整份快照丢弃（记 unknown）",
+            len(candidates),
+            max_processes,
+        )
+        return None, "unknown", "too_many_processes"
+    percentages, cpu_reason = _PROCESS_CPU_SAMPLER.observe(
+        candidates, boot_id=boot_id
+    )
+    if cpu_reason is not None:
+        log.warning("进程 CPU 口径本轮无效（%s），整份快照记 unknown", cpu_reason)
+        return None, "unknown", cpu_reason
+
     rows: list[dict[str, Any]] = []
     for pid, role in selected.items():
         info = infos[pid]
@@ -733,16 +926,12 @@ def _collect_snapshot_windows(
         if started <= 0.0:  # 拿不到创建时间就不编 uptime
             continue
         alive_s = max(now - started, 0.0)
-        # FILETIME 精度 100ns，创建瞬间可能读到 0 秒；除数至少 1 秒
-        cpu_base_s = max(alive_s, 1.0)
         row: dict[str, Any] = {
             "pid": pid,
             "component": COMPONENT_BY_ROLE[role],
             "name": role,
-            "cpu_pct": min(
-                int(round(100.0 * float(info.get("cpu_seconds") or 0.0) / cpu_base_s)),
-                100 * max(_win_cpu_count(), 1),
-            ),
+            # 单逻辑核等价百分比：100 = 占满一个核，多线程可以超过 100（不归一、不截顶）
+            "cpu_pct": round(percentages[pid], 1),
             "mem_mb": int(round(int(info.get("rss") or 0) / (1024 * 1024))),
             "uptime_s": int(alive_s),
         }
@@ -918,10 +1107,6 @@ def _split_windows_cmdline(line: str) -> list[str]:  # pragma: no cover - Window
         return shlex.split(line, posix=False)
     except ValueError:
         return [line]
-
-
-def _win_cpu_count() -> int:  # pragma: no cover - Windows
-    return int(os.cpu_count() or 1)
 
 
 def _collect_for_report() -> tuple[list[dict[str, Any]] | None, str, str | None]:
@@ -1228,6 +1413,255 @@ def _positive_float(value: Any) -> float | None:
 
 def reports_url(api_url: str, node_id: str) -> str:
     return f"{api_url.rstrip('/')}/api/v1/internal/nodes/{node_id}/reports"
+
+
+# --------------------------------------------------------------------------- #
+# 独立节点心跳（契约 `docs/design/接口契约.md` §9.13.0；定稿 83）
+# --------------------------------------------------------------------------- #
+#
+# 为什么另开一条链路：上报循环里串着进程探测、驱动查询与总线采样，任何一项卡住都会让
+# 「节点还活着」这件事停摆——此前在线判据只由上报表推进（`identity.py::_advance_node_sample`
+# 写 `heartbeat_at`），于是「采集卡住」与「进程已死」在库里长得一样，运维只能看见节点失联。
+# 定稿 83 因此规定心跳是独立端点、独立游标、封闭字段，且「普通 reports 永不推进
+# `heartbeat_at` 或续租」。反过来，心跳也不携带指标/进程/探活结论，它的存活**不**证明
+# worker、NATS 或任务健康。
+#
+# 失败处理只降级不退出：网络结果未知时**原样重发同一份 body**（服务端按内容摘要判重放，
+# 换 nonce 会被判 `node.report_conflict`）；409 → 序号 +1、新 nonce；400 `clock_skew` →
+# 本序号没被接受，序号不变、换新 nonce 与新 sent_at。
+
+#: 心跳周期环境变量与内置默认值（契约 §9.13.0：默认 60s，服务端按 missing_times=3 判失联）
+HEARTBEAT_INTERVAL_ENV = "DFC_HEARTBEAT_INTERVAL"
+DEFAULT_HEARTBEAT_INTERVAL = 60.0
+#: 心跳游标文件名（与日志水位同目录；只存 boot_id 与已确认序号，不含令牌）
+HEARTBEAT_STATE_FILE = "heartbeat_state.json"
+#: 单次心跳的最大尝试次数
+HEARTBEAT_ATTEMPTS = 3
+#: 服务端把 409 当「本序号未被接受」：换序号重发；400 只换 nonce/sent_at（序号保留）
+HEARTBEAT_CONFLICT_STATUS = 409
+HEARTBEAT_REJECTED_STATUS = 400
+
+
+def _resolve_heartbeat_interval(explicit: Any) -> float:
+    """解析心跳周期：显式 → `DFC_HEARTBEAT_INTERVAL` → `DEFAULT_HEARTBEAT_INTERVAL`。
+
+    与 `_resolve_interval` 同一套顺序与口径（非法值如实记 warning 并回落默认，不静默纠正）。
+    """
+    if explicit is not None:
+        value = _positive_float(explicit)
+        if value is not None:
+            return value
+        log.warning(
+            "心跳周期不是正数（%r），改用 %s 秒", explicit, DEFAULT_HEARTBEAT_INTERVAL
+        )
+        return float(DEFAULT_HEARTBEAT_INTERVAL)
+    raw = (os.environ.get(HEARTBEAT_INTERVAL_ENV) or "").strip()
+    if raw:
+        value = _positive_float(raw)
+        if value is not None:
+            return value
+        log.warning(
+            "%s 不是正数（%r），改用 %s 秒", HEARTBEAT_INTERVAL_ENV, raw, DEFAULT_HEARTBEAT_INTERVAL
+        )
+    return float(DEFAULT_HEARTBEAT_INTERVAL)
+
+
+def _default_state_dir() -> Path:
+    """心跳游标目录：与运行志水位同一个状态目录（`DFC_REPORT_STATE_DIR` 或日志目录下）。"""
+    explicit = _state_dir_env()
+    if explicit:
+        return Path(explicit)
+    return _default_log_dir() / LOG_STATE_DIR_NAME
+
+
+class HeartbeatLoop:
+    """独立心跳发送循环：自己的线程、自己的游标文件、自己的失败计数。
+
+    边界（契约 §9.13.0）：心跳不读取、不携带任何指标/进程/任务信息，因此它**不能**被当作
+    worker/NATS/任务健康的证据；反过来它也不允许等采集完成才发。
+    """
+
+    #: 单次发送的握手状态：只有这两个算「服务端已受理」
+    ACCEPTED_STATUS = (200, 202)
+
+    def __init__(
+        self,
+        *,
+        api_url: str,
+        node_id: str,
+        token: str,
+        boot_id: str,
+        interval: float = DEFAULT_HEARTBEAT_INTERVAL,
+        timeout: float = DEFAULT_TIMEOUT,
+        state_dir: Any = None,
+        post: Any = None,
+    ) -> None:
+        self.api_url = api_url
+        self.node_id = node_id
+        self.token = token
+        self.boot_id = boot_id
+        self.interval = max(0.001, float(interval))
+        self.timeout = float(timeout)
+        self.state_dir = Path(state_dir) if state_dir is not None else _default_state_dir()
+        self.url = heartbeat_wire.heartbeat_url(api_url, node_id)
+        self._post = post or _post
+        self._lock = threading.Lock()
+        self._stop = threading.Event()
+        self._thread: Any = None
+        self._accepted_seq = self._load_state()
+        #: 上一次未被服务端确认的 body（网络结果未知/400 时原样重发；确认后清空）
+        self._pending: Any = None
+        #: 最近一次被确认的 body（游标文件写它的 nonce/sent_at，便于现场排障）
+        self._last_accepted: Any = None
+        #: 连续发送失败次数（成功一次即清零）；只用于日志与自检，不做退避计算
+        self.failures = 0
+        self.last_status = 0
+        #: 下一次该发的时刻（monotonic 秒）。进程启动时上报主循环已先同步发过一跳，
+        #: 线程不得紧接着再发一跳——否则每次启动都会连发两个序号。
+        self._next_due = time.monotonic()
+
+    # -- 游标 ------------------------------------------------------------- #
+    @property
+    def state_path(self) -> Path:
+        return self.state_dir / HEARTBEAT_STATE_FILE
+
+    def _load_state(self) -> int:
+        """读回本 boot 已确认的序号；换 boot（或文件损坏）一律从 1 重新开始。
+
+        损坏就重来是安全的：服务端对「未登记 boot 的旧序号」判 409 `out_of_order`，
+        客户端下一跳换序号即可，不会伪造在线。
+        """
+        try:
+            data = json.loads(self.state_path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return 0
+        if not isinstance(data, dict) or data.get("boot_id") != self.boot_id:
+            return 0
+        seq = data.get("last_seq")
+        if isinstance(seq, bool) or not isinstance(seq, int) or seq < 0:
+            return 0
+        return seq
+
+    def _persist(self) -> None:
+        """原子写游标（临时文件 + `os.replace`）：半截 JSON 会让重启后退回序号 1 → 409。"""
+        last = self._last_accepted or {}
+        record = {
+            "boot_id": self.boot_id,
+            "last_seq": self._accepted_seq,
+            "nonce": last.get("nonce"),
+            "sent_at": last.get("sent_at"),
+        }
+        try:
+            self.state_dir.mkdir(parents=True, exist_ok=True)
+            target = self.state_path
+            tmp = target.with_name(target.name + ".tmp")
+            tmp.write_text(
+                json.dumps(record, ensure_ascii=False, sort_keys=True), encoding="utf-8"
+            )
+            os.replace(tmp, target)
+        except OSError as err:  # 状态目录不可写：继续发，只是重启后序号会重来
+            log.warning("心跳游标落盘失败（%s）：重启后序号将从 1 重新开始", err)
+
+    # -- 发送 ------------------------------------------------------------- #
+    def _body(self, seq: int, *, nonce: Any = None, sent_at: Any = None) -> dict[str, Any]:
+        return heartbeat_wire.build_body(
+            boot_id=self.boot_id, seq=seq, nonce=nonce, sent_at=sent_at
+        )
+
+    def send_once(self) -> int:
+        """发一跳；返回服务端状态码（0 = 传输层失败）。
+
+        绝不抛异常：心跳失败只告警，不能把上报进程带走（节点仍在工作，只是心跳链路坏了，
+        这种情况要留在日志里看，而不是让上一级 supervisor 反复重启）。
+        """
+        with self._lock:
+            self._next_due = time.monotonic() + self.interval
+            seq = self._accepted_seq + 1
+            # 上一跳若留下未被确认的 body（网络结果未知、400 被拒），原样重发它：
+            # 服务端按内容摘要判 200 重放；换 nonce 反而会被判 409 冲突。
+            payload = self._pending or self._body(seq)
+            self._pending = payload
+            self.last_status = 0
+            for attempt in range(1, HEARTBEAT_ATTEMPTS + 1):
+                try:
+                    status, receipt = self._post(self.url, self.token, payload, self.timeout)
+                except Exception as exc:  # noqa: BLE001 - 心跳链路故障不得影响上报
+                    log.warning("心跳发送异常（第 %s 次）：%s", attempt, exc)
+                    status, receipt = 0, {"code": "transport"}
+                self.last_status = int(status or 0)
+                if status in self.ACCEPTED_STATUS:
+                    self._accepted_seq = int(payload["heartbeat_seq"])
+                    self._pending = None
+                    self._last_accepted = payload
+                    self.failures = 0
+                    self._persist()
+                    if attempt > 1:
+                        log.info("心跳第 %s 次尝试成功（seq=%s）", attempt, self._accepted_seq)
+                    return status
+                if status in FATAL_STATUS:
+                    log.error(
+                        "心跳被拒绝（第 %s 次）：%s；节点令牌可能已失效或节点已删除，"
+                        "心跳继续按周期尝试",
+                        attempt,
+                        _message(receipt),
+                    )
+                    break
+                if status == HEARTBEAT_CONFLICT_STATUS:
+                    # 409：同序号异体或序号回退。该序号已被服务端判死，换下一个序号发新 body。
+                    log.warning("心跳序号冲突（第 %s 次）：%s", attempt, _message(receipt))
+                    seq = int(payload["heartbeat_seq"]) + 1
+                    payload = self._body(seq)
+                    self._pending = payload
+                elif status == HEARTBEAT_REJECTED_STATUS:
+                    # 400：本序号没被接受（典型是 clock_skew）。序号保留，换新 nonce 与新 sent_at。
+                    log.warning("心跳被拒绝（第 %s 次）：%s", attempt, _message(receipt))
+                    payload = self._body(int(payload["heartbeat_seq"]))
+                    self._pending = payload
+                else:
+                    # 0/5xx：结果未知，原样重发同一份 body（服务端按摘要判重放）
+                    log.warning("心跳未送达（第 %s 次）：%s", attempt, _message(receipt))
+            self.failures += 1
+            if self.failures == 1 or self.failures % 10 == 0:
+                log.warning(
+                    "心跳连续 %s 次未成功（seq=%s）：节点在线判据会停在上一跳，"
+                    "请检查网络与节点令牌",
+                    self.failures,
+                    int(payload["heartbeat_seq"]),
+                )
+            return self.last_status
+
+    # -- 线程 ------------------------------------------------------------- #
+    def start(self) -> None:
+        thread = threading.Thread(target=self._run, name="dfc-heartbeat", daemon=True)
+        self._thread = thread
+        thread.start()
+
+    def _run(self) -> None:
+        while not self._stop.is_set():
+            delay = self._next_due - time.monotonic()
+            if delay > 0:
+                self._stop.wait(delay)
+                if self._stop.is_set():
+                    return
+            self.send_once()
+
+    def close(self, *, wait: float | None = None) -> None:
+        self._stop.set()
+        thread = self._thread
+        if thread is not None and wait:
+            thread.join(wait)
+
+    def is_alive(self) -> bool:
+        return bool(self._thread is not None and self._thread.is_alive())
+
+    def __enter__(self) -> "HeartbeatLoop":
+        self.start()
+        return self
+
+    def __exit__(self, *exc_info: Any) -> None:
+        self.close(wait=5.0)
+
+
 # --------------------------------------------------------------------------- #
 # 服务运行日志：固定目录 JSONL 采集 → 有界批次 → 报告身份上送（契约 §9.17）
 # --------------------------------------------------------------------------- #
@@ -1287,6 +1721,8 @@ LOG_GAP_REASONS: tuple[str, ...] = ("capacity", "expired", "source_truncated")
 
 #: 状态文件版本；格式变化必须同时改 ``_load_state`` 的校验
 LOG_STATE_VERSION = 1
+# 单次读取窗口的下限：小于它时，尾部窗口可能连一条完整行都容不下。
+MIN_READ_WINDOW = 8 * 1024 * 1024
 
 #: 状态文件字段（写盘顺序无关，读取时按键名取）
 LOG_STATE_FIELDS: tuple[str, ...] = (
@@ -1298,6 +1734,7 @@ LOG_STATE_FIELDS: tuple[str, ...] = (
     "next_sequence",
     "gaps",
     "pending_close",
+    "pending_fallback_ts",
     "stopped",
     "file_dev",
     "file_ino",
@@ -1314,11 +1751,41 @@ LOG_TRUNCATION_MARK = "…<truncated>"
 #: 目录与 TLS 配置来源（节点侧只读环境变量，不访问数据库）
 LOG_DIR_ENV = "DFC_REPORT_LOG_DIR"
 LOG_STATE_ENV = "DFC_REPORT_STATE_DIR"
+#: 台账/既有文档里出现过的拼写别名（多了一个 ``-ER``）。两个都认、:data:`LOG_STATE_ENV` 优先：
+#: 台账 68 按别名配置时旧代码静默落到 ``<log_dir>/.reporter-state``，运维看不出配错了。
+LOG_STATE_ENV_ALIAS = "DFC_REPORTER_STATE_DIR"
 LOG_CA_ENV = "DFC_REPORT_CA_FILE"
 LOG_STATE_DIR_NAME = ".reporter-state"
 
+#: 状态落盘失败的结构化降级 code（日志、状态文件 ``stopped.code``、告警匹配都用这两个字面量）
+STATE_DISK_FULL_CODE = "reporter.state_disk_full"
+STATE_DIR_UNUSABLE_CODE = "reporter.state_dir_unusable"
+#: 可自愈的降级 code：每轮重新尝试落盘，成功即复位 ``stopped``，不需要人工删状态文件
+STATE_DEGRADED_CODES: tuple[str, ...] = (STATE_DISK_FULL_CODE, STATE_DIR_UNUSABLE_CODE)
+#: 降级 ``stopped.message`` 模板（``%s`` = code）：措辞必须说明「会自愈」，否则读者会当成终态
+STATE_DEGRADED_MESSAGE = (
+    "状态文件无法持久化（%s）：本源已停止上送，水位保持在上次落盘值；"
+    "每轮自动重试落盘，恢复后自动复位并从已确认位置重读"
+)
+
+#: 传输层状态（``LogUploader.status()`` 的机器可判字段；``disabled_reason`` 保留细粒度原因）
+TRANSPORT_ENABLED = "enabled"
+TRANSPORT_DISABLED = "transport_disabled"
+
 #: 自述日志节流：同类问题 60s 内只说一次（避免「上送失败」刷进自己的 spool 形成回环）
 LOG_THROTTLE_SECONDS = 60.0
+
+
+def _state_dir_env() -> str:
+    """状态目录的环境变量取值：``DFC_REPORT_STATE_DIR`` 优先，沿用台账别名兜底。
+
+    两个都设且不同时以正式名为准（别名只为兼容既有台账，不再扩散）。
+    """
+    for name in (LOG_STATE_ENV, LOG_STATE_ENV_ALIAS):
+        value = (os.environ.get(name) or "").strip()
+        if value:
+            return value
+    return ""
 
 
 class LogConfigError(RuntimeError):
@@ -1614,7 +2081,7 @@ class LogUploader:
         self.node_id = node_id
         self.token = token
         self.log_dir = Path(log_dir) if log_dir else _default_log_dir()
-        explicit_state = (os.environ.get(LOG_STATE_ENV) or "").strip()
+        explicit_state = _state_dir_env()  # DFC_REPORT_STATE_DIR 优先，兼容 DFC_REPORTER_STATE_DIR 别名
         if state_dir:
             self.state_dir = Path(state_dir)
         elif explicit_state:
@@ -1636,10 +2103,24 @@ class LogUploader:
         self._clock = clock or time.time
         self._transport = transport
         self._tls_context: Any = None
+        # ``disabled_reason`` 是细粒度原因（tls_required / tls_ca_unavailable），
+        # ``transport_status`` 给出机器可判的结论：链路是否可用（不再靠「日志里没说话」推断）
+        self.transport_status = TRANSPORT_ENABLED
         self.disabled_reason: str | None = None
         self.disabled_detail: str = ""
         if transport is None:
             self._prepare_transport()
+
+    def status(self) -> dict[str, Any]:
+        """自检/告警用的结构化状态（不参与上送载荷，也不含令牌）。"""
+        return {
+            "transport": self.transport_status,
+            "transport_reason": self.disabled_reason,
+            "transport_detail": self.disabled_detail,
+            "state_dir": str(self.state_dir),
+            "log_dir": str(self.log_dir),
+            "sources": list(self.sources),
+        }
 
     # ------------------------------------------------------------------ #
     # 传输前置：TLS 配置（缺配置 = 安全失败，不降级明文）
@@ -1647,12 +2128,14 @@ class LogUploader:
     def _prepare_transport(self) -> None:
         scheme = urllib.parse.urlsplit(self.api_url).scheme.lower()
         if scheme != "https":
+            self.transport_status = TRANSPORT_DISABLED
             self.disabled_reason = "tls_required"
             self.disabled_detail = "控制面地址不是 https，明文上送运行日志被禁止"
             return
         try:
             self._tls_context = self._build_tls_context()
         except LogConfigError as err:
+            self.transport_status = TRANSPORT_DISABLED
             self.disabled_reason = "tls_ca_unavailable"
             self.disabled_detail = str(err)
 
@@ -1721,6 +2204,7 @@ class LogUploader:
             "next_sequence": 1,
             "gaps": [],
             "pending_close": False,
+            "pending_fallback_ts": None,
             "stopped": None,
             "file_dev": None,
             "file_ino": None,
@@ -1754,8 +2238,14 @@ class LogUploader:
             raise ValueError("状态文件字段 gaps/pending_close 非法")
         return state
 
-    def _save_state(self, source: str, state: dict[str, Any]) -> None:
-        """原子写：临时文件 + fsync + ``os.replace``，崩溃时不会留下半个状态。"""
+    def _save_state(self, source: str, state: dict[str, Any]) -> bool:
+        """原子写：临时文件 + fsync + ``os.replace``，崩溃时不会留下半个状态。
+
+        返回**是否真的落盘**。状态目录不可建、磁盘满、配额不足都属于「状态可观测地
+        不可持久化」，这些不抛异常，而是按结构化 code（``reporter.state_disk_full`` /
+        ``reporter.state_dir_unusable``）降级并返回 ``False``：调用方据此不再按未落盘的
+        水位推进，也不再继续往服务端发送（否则恢复后重放会撞序号冲突）。
+        """
         path = self._log_path(source)
         try:
             stat_result = path.stat()
@@ -1772,10 +2262,19 @@ class LogUploader:
                 state["acked_tail_sha256"] = self._tail_fingerprint(path, offset)
             elif offset == 0:
                 state["acked_tail_sha256"] = None
-        self.state_dir.mkdir(parents=True, exist_ok=True)
         target = self._state_path(source)
+        try:
+            # mkdir 与写盘是同一件事（状态目录建不出来 = 状态落不下去），必须进同一个
+            # 降级分支：放在 try 外面时，目录不可建会冒泡成「本轮本地 IO 失败」，
+            # 既不写结构化 code，也不给运行期一个明确的降级状态。
+            self.state_dir.mkdir(parents=True, exist_ok=True)
+        except OSError as exc:
+            self._degrade_state_write(
+                source, state, self._degrade_code(exc, default=STATE_DIR_UNUSABLE_CODE), exc
+            )
+            return False
         blob = json.dumps(
-            {key: state[key] for key in LOG_STATE_FIELDS},
+            {key: state.get(key) for key in LOG_STATE_FIELDS},
             ensure_ascii=False,
             sort_keys=True,
         ).encode("utf-8")
@@ -1785,22 +2284,66 @@ class LogUploader:
             if exc.errno not in (errno.ENOSPC, getattr(errno, "EDQUOT", errno.ENOSPC)):
                 raise
             # 磁盘满：不能把水位落盘，也不能继续按未落盘的水位推进——先停本源上送，
-            # 水位保持在上次成功落盘的位置。本地日志一行不改写；磁盘恢复（或人工清理、
-            # 删除状态文件重试）后从该位置重读，重投同序同内容由服务端幂等接受。
-            # 这里不声明 gap：没有丢弃任何编号或本地日志，伪造 gap 等于谎报数据缺口。
-            if not state.get("stopped"):
-                state["stopped"] = {
-                    "code": "reporter.state_disk_full",
-                    "message": "状态文件所在磁盘已满，本源已停止上送且未推进水位；释放空间后重启采集",
-                    "at": _now_iso(),
-                }
-            _throttled(
-                logging.ERROR,
-                f"state-disk-full:{source}",
-                "源 %s 的状态文件写入失败（磁盘满），已停止该源上送并保持水位在 %s；不伪造 gap，恢复后从已确认位置重读",
-                source,
-                int(state.get("acked_offset") or 0),
-            )
+            # 水位保持在上次成功落盘的位置。
+            self._degrade_state_write(source, state, STATE_DISK_FULL_CODE, exc)
+            return False
+        return True
+
+    @staticmethod
+    def _degraded_stopped(state: dict[str, Any]) -> bool:
+        """本轮是否已因「状态落不了盘」进入降级：此时内存水位不可信，不能再往前走。"""
+        stopped = state.get("stopped")
+        if not isinstance(stopped, dict):
+            return False
+        return str(stopped.get("code") or "") in STATE_DEGRADED_CODES
+
+    @staticmethod
+    def _degrade_code(exc: OSError, *, default: str) -> str:
+        """errno → 降级 code：满盘/超配额一律算 disk_full，其余交给调用方给的默认值。"""
+        if exc.errno in (errno.ENOSPC, getattr(errno, "EDQUOT", errno.ENOSPC)):
+            return STATE_DISK_FULL_CODE
+        return default
+
+    def _degrade_state_write(
+        self, source: str, state: dict[str, Any], code: str, exc: OSError
+    ) -> None:
+        """状态落不了盘：只留内存标记 + 一条含 code 的结构化 ERROR，绝不推进水位。
+
+        日志同时给出**磁盘上真实的 acked_offset**（上次成功落盘的值）与本轮已推进的
+        内存值——两者不同正是「水位没落地」的证据，只看内存值会让读者以为已经持久化。
+        不声明 gap：没有丢弃任何编号或本地日志，伪造 gap 等于谎报数据缺口。
+        这里也是自愈的起点：标记可被下一轮成功的 ``_save_state`` 清除。
+        """
+        persisted = self._persisted_acked_offset(source)
+        memory = int(state.get("acked_offset") or 0)
+        if not state.get("stopped"):
+            state["stopped"] = {
+                "code": code,
+                "message": STATE_DEGRADED_MESSAGE % code,
+                "at": _now_iso(),
+            }
+        _throttled(
+            logging.ERROR,
+            f"state-degraded:{source}:{code}",
+            "code=%s 源 %s 的状态文件写入失败（%s），已停止该源本轮上送：磁盘上已确认水位 %s，"
+            "内存已推进至 %s（未落盘）；不伪造 gap，恢复后下一轮自动复位并从已确认位置重读",
+            code,
+            source,
+            type(exc).__name__,
+            persisted,
+            memory,
+        )
+
+    def _persisted_acked_offset(self, source: str) -> int:
+        """磁盘上真实落盘的 ``acked_offset``；读不到就算 0（绝不把内存值当成已持久化）。"""
+        try:
+            data = json.loads(self._state_path(source).read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return 0
+        value = data.get("acked_offset") if isinstance(data, dict) else None
+        if isinstance(value, bool) or not isinstance(value, int) or value < 0:
+            return 0
+        return value
 
     @staticmethod
     def _write_state(target: Path, blob: bytes) -> None:
@@ -1831,6 +2374,30 @@ class LogUploader:
         except OSError:
             return None
         return hashlib.sha256(chunk).hexdigest()
+
+    @staticmethod
+    def _next_newline(path: Path, start: int) -> int | None:
+        """返回 ``start`` 之后第一个换行的下一字节偏移；64 KiB 内没有换行则 None。"""
+        with path.open("rb") as handle:
+            handle.seek(start)
+            head = handle.read(64 * 1024)
+        index = head.find(b"\n")
+        return start + index + 1 if index >= 0 else None
+
+    @staticmethod
+    def _count_lines(path: Path, start: int, end: int) -> int:
+        """流式数 ``[start, end)`` 内的换行数，内存上限 1 MiB。"""
+        total = 0
+        remaining = max(0, end - start)
+        with path.open("rb") as handle:
+            handle.seek(start)
+            while remaining > 0:
+                chunk = handle.read(min(1024 * 1024, remaining))
+                if not chunk:
+                    break
+                total += chunk.count(b"\n")
+                remaining -= len(chunk)
+        return total
 
     # ------------------------------------------------------------------ #
     # 序号与 gap 记账
@@ -1909,8 +2476,8 @@ class LogUploader:
             upper,
         )
 
-    def _finish_close(self, source: str, state: dict[str, Any]) -> None:
-        """gap 已被确认：开新代际，从头开始读新文件。"""
+    def _finish_close(self, source: str, state: dict[str, Any]) -> bool:
+        """gap 已被确认：开新代际，从头开始读新文件。返回「代际切换是否已落盘」。"""
         state["generation"] = int(state["generation"]) + 1
         state["accepted_through"] = 0
         state["acked_offset"] = 0
@@ -1920,7 +2487,10 @@ class LogUploader:
         state["file_dev"] = None
         state["file_ino"] = None
         state["acked_tail_sha256"] = None
-        self._save_state(source, state)
+        if not self._save_state(source, state):
+            # 新代际没落盘：磁盘上还是旧代际，不能按内存里的新代际继续读盘（否则恢复后
+            # 会用错误的 generation 重发整份文件）。
+            return False
         _throttled(
             logging.INFO,
             f"closed:{source}",
@@ -1928,6 +2498,7 @@ class LogUploader:
             source,
             state["generation"],
         )
+        return True
 
     def _trim_front(
         self, source: str, state: dict[str, Any], path: Path, want_bytes: int
@@ -1971,6 +2542,20 @@ class LogUploader:
             state["next_sequence"] = self._base_sequence(state)
             self._save_state(source, state)
             return []
+        # 长期离线后 backlog 可能是 GB 级：先按窗口把「确定要丢的前缀」流式数
+        # 出来并记 capacity gap，再只读窗口内字节。整份 read 会先 OOM 再谈预算。
+        window = max(int(self.source_budget) * 2, MIN_READ_WINDOW)
+        if size - offset > window:
+            start = size - window
+            try:
+                newline = self._next_newline(path, start)
+                skipped = self._count_lines(path, offset, newline) if newline is not None else 0
+            except OSError:
+                return []
+            if newline is not None and newline > offset:
+                offset = newline
+                state["acked_offset"] = offset
+                self._record_gap(state, skipped, "capacity")
         try:
             with path.open("rb") as handle:
                 handle.seek(offset)
@@ -2037,7 +2622,17 @@ class LogUploader:
                 reason,
             )
 
-        fallback = _rfc3339(datetime.now(timezone.utc))
+        # 无 ts 的行走「批次回退时间」：它必须跨重试稳定，否则同一 raw/sequence
+        # 两次发送的 payload 不同，服务端会判 sequence/payload 冲突。首次读这批行
+        # 时生成并落盘（只多记一个时间戳，不推进任何水位），确认推进后才清除。
+        fallback = state.get("pending_fallback_ts")
+        if not fallback:
+            fallback = _rfc3339(datetime.now(timezone.utc))
+            state["pending_fallback_ts"] = fallback
+            # 落盘失败时只能在本进程内沿用该时间戳：本轮照常试发第一批，但确认后
+            # 不再把这轮水位写盘（`_state_dirty`），按降级停手、下轮重投同序同内容。
+            if not self._save_state(source, state):
+                state["_state_dirty"] = True
         sequence = base + total_dropped
         result: list[dict[str, Any]] = []
         malformed = 0
@@ -2220,7 +2815,21 @@ class LogUploader:
         state["gaps"] = [
             gap for gap in state["gaps"] if int(gap["to_sequence"]) > accepted
         ]
-        self._save_state(source, state)
+        # 这批行的「批次回退时间」随确认一起作废：下一批重新取时间，避免把上一批
+        # 的读取时刻继续套给新行。
+        state["pending_fallback_ts"] = None
+        if state.pop("_state_dirty", False):
+            # 本轮开始前「批次回退时间」就没能落盘：服务端虽已确认，但本地水位不可信，
+            # 不能把这一轮写成已持久化；下一轮会重投同序同内容（服务端幂等接受）。
+            stopped = state.get("stopped")
+            code = str(stopped.get("code")) if isinstance(stopped, dict) else STATE_DISK_FULL_CODE
+            return False, code
+        if not self._save_state(source, state):
+            # 服务端已确认，但本地记不下来：内存水位不能当已持久化用，本轮必须停手
+            # （继续发下一批会让「已确认」与「已落盘」越差越远，恢复后重放必撞冲突）。
+            stopped = state.get("stopped")
+            code = str(stopped.get("code")) if isinstance(stopped, dict) else STATE_DISK_FULL_CODE
+            return False, code
         return True, ""
 
     def _send_units(
@@ -2273,6 +2882,12 @@ class LogUploader:
             if status == 200:
                 ok, reason = self._apply_ack(source, state, batch, response.body)
                 if not ok:
+                    if reason in STATE_DEGRADED_CODES:
+                        # 状态落不了盘（满盘/状态目录不可用）：`_save_state` 已按结构化 code
+                        # 记了 ERROR 并在内存里立了 stopped 标记，本轮不再发下一批；
+                        # 未落盘的水位继续发只会扩大「已确认」与「已持久化」的差，
+                        # 恢复后重放必撞序号冲突。下一轮由自愈分支重试落盘。
+                        return 0
                     return self._stop_source(source, state, reason, "服务端确认与本地不一致")
                 attempts = 0
                 continue
@@ -2335,12 +2950,15 @@ class LogUploader:
     def run_once(self) -> int:
         """跑一轮：0 正常（含「已停止/源不可用」），2 凭据问题，3 配置禁止上送。"""
         if self.disabled_reason:
+            # 不静默：链路被禁也要在日志里给出机器可判的 transport_disabled + 具体原因，
+            # 否则「一行日志都不发」会被读成「没有日志」而不是「链路被禁」。
             _throttled(
                 logging.ERROR,
                 "disabled",
-                "运行日志不上送：%s（%s）；不降级为明文 HTTP",
-                self.disabled_detail or self.disabled_reason,
+                "%s：运行日志链路不可用（reason=%s）；%s；不降级为明文 HTTP，状态报告不受影响",
+                TRANSPORT_DISABLED,
                 self.disabled_reason,
+                self.disabled_detail or self.disabled_reason,
             )
             return 3
         exit_code = 0
@@ -2387,15 +3005,41 @@ class LogUploader:
                     expected,
                 )
         if state.get("stopped"):
-            stopped = state["stopped"] or {}
-            _throttled(
-                logging.WARNING,
-                f"stopped:{source}",
-                "源 %s 已停止上送（%s）",
-                source,
-                stopped.get("code") if isinstance(stopped, dict) else "?",
-            )
-            return 0
+            stopped = state["stopped"] if isinstance(state["stopped"], dict) else {}
+            code = str(stopped.get("code") or "")
+            if code in STATE_DEGRADED_CODES:
+                # 满盘/状态目录不可用是**可恢复**降级，不能像协议错误那样要求人工删状态文件：
+                # stopped 标记本身就是「上次没能落盘」的证据，磁盘一旦可写就该清零并续传。
+                # 复位动作本身就是一次真实落盘尝试：写成功 = 空间回来了（自愈），
+                # 失败则 `_degrade_state_write` 会重新立标记并记结构化 ERROR，留在降级态。
+                state["stopped"] = None
+                if self._save_state(source, state):
+                    _throttled(
+                        logging.WARNING,
+                        f"resumed:{source}",
+                        "源 %s 的降级停止已自动复位（原 code=%s）：状态文件可写，本轮从已确认水位 %s 续传",
+                        source,
+                        code,
+                        int(state["accepted_through"]),
+                    )
+                else:
+                    _throttled(
+                        logging.WARNING,
+                        f"stopped:{source}",
+                        "源 %s 仍处于降级停止（code=%s）：状态文件仍不可写，本轮跳过，恢复后自动复位",
+                        source,
+                        code,
+                    )
+                    return 0
+            else:
+                _throttled(
+                    logging.WARNING,
+                    f"stopped:{source}",
+                    "源 %s 已停止上送（%s）：需人工处理后删除状态文件重试",
+                    source,
+                    code or "?",
+                )
+                return 0
         path = self._log_path(source)
         try:
             stat_result = path.stat()
@@ -2417,6 +3061,11 @@ class LogUploader:
             self._enforce_node_budget(source, state, path)
             entries = self._read_entries(source, state, path, stat_result)
         code = self._send_units(source, state, entries)
+        if self._degraded_stopped(state):
+            # 本轮确认没落盘：不归一 next_sequence（那是给下一次成功落盘用的），更不能
+            # 走 close 分支在内存里把代际/水位推上去——那些推进一旦在恢复后被写盘，
+            # 就会把一次临时的磁盘满变成永久停机。
+            return 0
         if entries:
             highest = max(int(unit["sequence"]) for unit in entries)
             if int(state["accepted_through"]) < highest:
@@ -2427,7 +3076,8 @@ class LogUploader:
         if code:
             return code
         if state["pending_close"] and not state["gaps"]:
-            self._finish_close(source, state)
+            if not self._finish_close(source, state):
+                return 0
             if allow_close:
                 return self._run_source(source, allow_close=False)
         return 0
@@ -2493,9 +3143,12 @@ def run(
     timeout: float = DEFAULT_TIMEOUT,
     once: bool = False,
     stop: Any = None,
+    heartbeat_interval: float = DEFAULT_HEARTBEAT_INTERVAL,
 ) -> int:
     """上报主循环。返回进程退出码：0 正常结束；2 凭据/节点问题（重试无意义）。"""
-    boot_id = secrets.token_hex(16)
+    # 契约 §9.13.0 要求 boot_id 是 UUIDv4：它既是报告游标键，也是心跳游标的 boot 标识，
+    # 两者必须同一个值（心跳与报告同属一个 boot 生命周期）。
+    boot_id = str(uuid.uuid4())
     started = time.monotonic()
     url = reports_url(api_url, node_id)
     components = {"agent": "dfc-report", "worker_version": DFC_VERSION}
@@ -2534,67 +3187,105 @@ def run(
         token=token,
         timeout=LOG_SEND_TIMEOUT,
     )
-    log.info("节点 %s 开始上报：%s，周期 %s 秒", node_id, url, interval)
-    while True:
-        seq += 1
-        processes, quality, reason = _collect_for_report()
-        # 总线两腿采集独立于进程快照：它失败只影响 `broker_observations` 这一块
-        try:
-            broker_observations = bus_samples.collect(interval=interval)
-        except bus_samples.BusSampleError as exc:
-            log.warning("第 %s 轮总线样本不可用（%s）：不带 broker_observations 字段上报", seq, exc)
-            broker_observations = None
-        if quality != "good":
-            # 采集失败/超限/读不到：**不写** processes 键（而不是空数组），并保留本轮的
-            # 原因给日志。服务端据此把进程快照质量记 unknown，且不刷新进程采样时间。
-            log.warning("第 %s 轮进程快照不可用（%s）：不带 processes 字段上报", seq, reason)
-        payload = build_report(
-            boot_id=boot_id,
-            report_seq=seq,
-            monotonic_elapsed_ms=int((time.monotonic() - started) * 1000),
-            components=components,
-            processes=processes,
-            quality=quality,
-            environment=environment,
-            broker_observations=broker_observations,
+    # 链路被禁不是「安静」，启动时就写清 transport=… 与原因，便于现场一眼判断。
+    if log_uploader.disabled_reason:
+        log.error(
+            "运行日志链路不可用：%s（reason=%s）：%s；不降级为明文 HTTP，状态报告照常上送",
+            log_uploader.transport_status,
+            log_uploader.disabled_reason,
+            log_uploader.disabled_detail,
         )
-        # 发送失败（网络抖动、5xx）不确定服务端是否收到，因此**原样重发**同一份 payload：
-        # 服务端按 (boot_id, report_seq, payload_sha256) 判定幂等重放，不会重复记账。
-        for attempt in range(1, 4):
-            status, receipt = _post(url, token, payload, timeout)
-            if status in (200, 202):
-                log.info("第 %s 次上报成功：%s", seq, _message(receipt))
-                break
-            if status in FATAL_STATUS:
-                log.error(
-                    "上报被拒绝（第 %s 次）：%s；请检查节点令牌是否有效、节点是否已被删除",
-                    seq,
-                    _message(receipt),
-                )
-                return 2
-            if status == 0:
-                log.warning("第 %s 次上报失败：%s", seq, _message(receipt))
+    else:
+        log.info(
+            "运行日志链路 %s：状态目录 %s，源 %s",
+            log_uploader.transport_status,
+            log_uploader.state_dir,
+            ", ".join(log_uploader.sources),
+        )
+    # 独立心跳链路：自己的线程、自己的游标文件，**不等**采集（契约 §9.13.0）。
+    # 首跳同步发一次，`--once`/启动自检才能立刻看出心跳通不通；之后按周期在后台发。
+    heartbeat = HeartbeatLoop(
+        api_url=api_url,
+        node_id=node_id,
+        token=token,
+        boot_id=boot_id,
+        interval=heartbeat_interval,
+        timeout=timeout,
+    )
+    heartbeat.send_once()
+    heartbeat.start()
+    log.info(
+        "节点 %s 开始上报：%s，周期 %s 秒；独立心跳 %s，周期 %s 秒",
+        node_id,
+        url,
+        interval,
+        heartbeat.url,
+        heartbeat_interval,
+    )
+    try:
+        while True:
+            seq += 1
+            processes, quality, reason = _collect_for_report()
+            # 总线两腿采集独立于进程快照：它失败只影响 `broker_observations` 这一块
+            try:
+                broker_observations = bus_samples.collect(interval=interval)
+            except bus_samples.BusSampleError as exc:
+                log.warning("第 %s 轮总线样本不可用（%s）：不带 broker_observations 字段上报", seq, exc)
+                broker_observations = None
+            if quality != "good":
+                # 采集失败/超限/读不到：**不写** processes 键（而不是空数组），并保留本轮的
+                # 原因给日志。服务端据此把进程快照质量记 unknown，且不刷新进程采样时间。
+                log.warning("第 %s 轮进程快照不可用（%s）：不带 processes 字段上报", seq, reason)
+            payload = build_report(
+                boot_id=boot_id,
+                report_seq=seq,
+                monotonic_elapsed_ms=int((time.monotonic() - started) * 1000),
+                components=components,
+                processes=processes,
+                quality=quality,
+                environment=environment,
+                broker_observations=broker_observations,
+            )
+            # 发送失败（网络抖动、5xx）不确定服务端是否收到，因此**原样重发**同一份 payload：
+            # 服务端按 (boot_id, report_seq, payload_sha256) 判定幂等重放，不会重复记账。
+            for attempt in range(1, 4):
+                status, receipt = _post(url, token, payload, timeout)
+                if status in (200, 202):
+                    log.info("第 %s 次上报成功：%s", seq, _message(receipt))
+                    break
+                if status in FATAL_STATUS:
+                    log.error(
+                        "上报被拒绝（第 %s 次）：%s；请检查节点令牌是否有效、节点是否已被删除",
+                        seq,
+                        _message(receipt),
+                    )
+                    return 2
+                if status == 0:
+                    log.warning("第 %s 次上报失败：%s", seq, _message(receipt))
+                else:
+                    log.warning(
+                        "第 %s 次上报未通过（服务端理由：%s），稍后重试", seq, _message(receipt)
+                    )
+                if attempt < 3:
+                    time.sleep(min(5 * attempt, 15))
             else:
-                log.warning(
-                    "第 %s 次上报未通过（服务端理由：%s），稍后重试", seq, _message(receipt)
-                )
-            if attempt < 3:
-                time.sleep(min(5 * attempt, 15))
-        else:
-            log.error("第 %s 次上报连续 3 次未成功，跳过本轮", seq)
-        try:
-            log_code = log_uploader.run_once()
-        except Exception:  # noqa: BLE001 - 日志链路故障不能拖垮状态报告
-            log.exception("运行日志上送出现未预期异常，本轮跳过（状态报告不受影响）")
-            log_code = 0
-        if log_code == 2:
-            log.error("运行日志上送被拒绝：请检查节点凭据是否具备 report 角色")
-        if once:
-            return 0
-        if stop is not None and stop.is_set():
-            log.info("收到停止信号，上报结束")
-            return 0
-        time.sleep(interval)
+                log.error("第 %s 次上报连续 3 次未成功，跳过本轮", seq)
+            try:
+                log_code = log_uploader.run_once()
+            except Exception:  # noqa: BLE001 - 日志链路故障不能拖垮状态报告
+                log.exception("运行日志上送出现未预期异常，本轮跳过（状态报告不受影响）")
+                log_code = 0
+            if log_code == 2:
+                log.error("运行日志上送被拒绝：请检查节点凭据是否具备 report 角色")
+            if once:
+                return 0
+            if stop is not None and stop.is_set():
+                log.info("收到停止信号，上报结束")
+                return 0
+            time.sleep(interval)
+    finally:
+        # 任何 return（含 once/FATAL_STATUS）都要先停掉心跳线程，不留孤儿线程
+        heartbeat.close(wait=5.0)
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -2623,6 +3314,15 @@ def build_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument(
         "--timeout", type=float, default=DEFAULT_TIMEOUT, help="单次请求超时（秒）"
+    )
+    parser.add_argument(
+        "--heartbeat-interval",
+        type=float,
+        default=None,
+        help=(
+            f"独立心跳周期（秒），默认 {DEFAULT_HEARTBEAT_INTERVAL}；"
+            f"不传时依次回退到环境变量 {HEARTBEAT_INTERVAL_ENV}、内置默认值"
+        ),
     )
     parser.add_argument("--once", action="store_true", help="只上报一次就退出（用于连通性自检）")
     parser.add_argument(
@@ -2674,6 +3374,14 @@ def main(argv: list[str] | None = None) -> int:
     stop = _install_stop_handlers()
     interval = _resolve_interval(args.interval)
     log.info("上报周期 %s 秒（--interval=%r，%s=%r）", interval, args.interval, INTERVAL_ENV, os.environ.get(INTERVAL_ENV))
+    heartbeat_interval = _resolve_heartbeat_interval(args.heartbeat_interval)
+    log.info(
+        "心跳周期 %s 秒（--heartbeat-interval=%r，%s=%r）",
+        heartbeat_interval,
+        args.heartbeat_interval,
+        HEARTBEAT_INTERVAL_ENV,
+        os.environ.get(HEARTBEAT_INTERVAL_ENV),
+    )
     return run(
         api_url=args.api_url,
         node_id=args.node_id,
@@ -2682,6 +3390,7 @@ def main(argv: list[str] | None = None) -> int:
         timeout=max(1.0, float(args.timeout)),
         once=bool(args.once),
         stop=stop,
+        heartbeat_interval=heartbeat_interval,
     )
 
 

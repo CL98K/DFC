@@ -2884,8 +2884,12 @@ def _file_rows(
         if file_format == "csv":
             headers, matrix = tabular.parse_csv(payload, limit_bytes=FILE_IMPORT_MAX_BYTES)
         else:
+            # 审计 Q02：工作簿必须和「上传建字典」走同一个安全体检（公式/错误单元格/
+            # 宏/外链/合并单元格），否则草稿导入会成为绕过 `inspect_xlsx_security` 的
+            # 后门（`data_only=True` 只会在有缓存值时把公式读成结果）。
+            title = tabular.inspect_xlsx_security(payload, sheet=sheet or None)
             headers, matrix = tabular.parse_xlsx(
-                payload, limit_bytes=FILE_IMPORT_MAX_BYTES, sheet=sheet or None
+                payload, limit_bytes=FILE_IMPORT_MAX_BYTES, sheet=title
             )
         columns = tabular.column_fields(headers, schema, raw_mapping)
     except tabular.TabularError as exc:
@@ -2896,6 +2900,16 @@ def _file_rows(
             f"导入行数超过 {IMPORT_MAX_ROWS} 行上限",
             data={"rows": len(matrix), "max_rows": IMPORT_MAX_ROWS},
         )
+    # 审计 Q04：行宽不齐必须整份拒绝——旧实现给短行补 MISSING、静默丢弃长行多出的
+    # 单元格，客户会以为整行都进了草稿（契约 :1731「不自动改名、补列或丢行」）。
+    width = len(columns)
+    mismatched = [
+        _verr("row_width_mismatch", row_index=index + 2)
+        for index, raw_row in enumerate(matrix)
+        if len(raw_row) != width
+    ]
+    if mismatched:
+        raise _file_error("每行的列数必须与表头一致（不自动补列、不丢整行）", mismatched)
     fields = {
         str(item.get("field_id")): item
         for item in (schema.get("fields") or [])
@@ -3201,6 +3215,15 @@ async def _publish_refresh(
         "schema_digest": schema_digest(schema, key_ids),
         "note": note,
     }
+    # 冻结数据源配置版本（审计 §10 Q06）：`source_revision` 只覆盖源与计划，不覆盖
+    # 数据源的连接/凭据。执行侧要能判「回执开出后有人改了连接或口令」，所以这里连
+    # `dfc_datasource.revision` 一起冻（每次数据源编辑都会 +1，见
+    # `dfc/services/meta/datasource.py` 的 UPDATE … revision = COALESCE(revision,0)+1）。
+    ds_line = await _cur_one(
+        conn, "SELECT revision FROM dfc_datasource WHERE id = %s", (str(found.get("source_ds_id") or ""),)
+    )
+    if ds_line is not None:
+        frozen["datasource_revision"] = int(ds_line.get("revision") or 0)
     if str(found.get("source_kind") or "") == "upload":
         input_id = str((frozen["source"] or {}).get("input_id") or "")
         if input_id:
@@ -3437,16 +3460,26 @@ def _columns_list(raw: Any) -> list[str]:
     return [str(item) for item in parsed] if isinstance(parsed, list) else []
 
 
-async def _version_export_schema(db: Any, rid: str, columns: list[str]) -> dict[str, Any]:
-    """版本行导出用的列定义：按版本的列序，显示名/类型取自当前草稿的同标识字段。
+async def _version_export_schema(
+    db: Any, rid: str, columns: list[str], *, frozen_digest: Any = None
+) -> dict[str, Any]:
+    """版本行导出用的列定义：按版本的列序，整份决定显示名/类型从哪来。
 
-    版本表只冻结列标识（`columns`），不冻结整套 schema；历史版本的字段可能已被删改，
-    所以取不到就按标识原样出列（类型按文本），既不改列序也不臆造显示名。
+    版本表只冻结列标识（`columns`）与 `schema_digest`，不冻结整套 schema。审计 Q04：
+    旧实现对每个列标识各自去当前草稿找同标识字段，找到用草稿显示名、找不到用标识，
+    于是草稿在发布后改名/删字段时，同一份文件里「新名」与「旧标识」混排。
+
+    现行口径：草稿的 `schema_digest` 与版本冻结值一致才整份用草稿的显示名/类型
+    （此时两者是同一份 schema 的两个副本，不是「用当前 draft」）；不一致、或版本没有
+    冻结摘要（0046 之前的历史版本）时整份退回按标识出列，不改列序也不逐列挑拣。
     """
     schema: dict[str, Any] = {}
+    keys: list[str] = []
     try:
-        schema, _keys, _rev = await _draft_state(db, rid)
+        schema, keys, _rev = await _draft_state(db, rid)
     except ApiError:
+        schema = {}
+    if not str(frozen_digest or "") or schema_digest(schema, keys) != str(frozen_digest):
         schema = {}
     fields = [item for item in ((schema or {}).get("fields") or []) if isinstance(item, dict)]
     by_id = {str(item.get("field_id")): item for item in fields}
@@ -3630,7 +3663,9 @@ async def list_version_rows(
                 f" {IMPORT_MAX_ROWS} 行；请改用 JSON 分页导出",
                 data={"rows": len(decoded), "max_rows": IMPORT_MAX_ROWS},
             )
-        schema = await _version_export_schema(db, rid, columns)
+        schema = await _version_export_schema(
+            db, rid, columns, frozen_digest=version.get("schema_digest")
+        )
         try:
             if file_format == "csv":
                 body_bytes = tabular.build_csv(schema, decoded)

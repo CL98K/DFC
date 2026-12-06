@@ -30,6 +30,7 @@ from dfc.common.ids import new_id
 from dfc.services.auth import audit as audit_service
 from dfc.services.auth import perm
 from dfc.services import asset_category
+from dfc.services.model import io_tree
 from dfc.services.model import shared as shared_contract
 from dfc.services.workspace import reference as reference_guard
 from dfc.services.workspace import scope as workspace_scope
@@ -190,11 +191,15 @@ RESOURCE_REFERENCE_KEYS = RESOURCE_SPEC_KEYS + (
 #: `note` 是画布备注（只展示），`params` 只留在开始节点作模型参数声明，都不授运行能力。
 SPEC_KEYS_BY_TYPE: dict[str, tuple[str, ...]] = {
     "start": ("fields", "samples", "params", "note"),
-    "input": ("fields", "samples", "note"),
+    # 模型 I/O 走开放合同（架构 §4.2.1 :557-575、契约 :955-995）：输入收
+    # `{structure,mapping,samples?}`、输出收 `{structure,mapping}`。旧扁平 `fields`
+    # 与旧字段树 `fields[].children` 零兼容（裁决第 88 条第 8 项）：不提升、不双读、
+    # 不回填，闭集直接拒并给定向说明（见 `SPEC_REMOVED_HINTS["fields"]`）。
+    "input": io_tree.INPUT_SPEC_KEYS + ("note",),
     "vtable": ("fields", "columns", "pk_index", "cleaning", "source", "note"),
     "resource": RESOURCE_SPEC_KEYS,
     "operator": ("operator_ref", "param_bindings", "param_values", "branches", "note"),
-    "output": ("fields", "note"),
+    "output": io_tree.OUTPUT_SPEC_KEYS + ("note",),
     "end": ("note",),
 }
 
@@ -215,6 +220,10 @@ SPEC_REMOVED_HINTS = {
     "test_data": "测试样例请改用 samples",
     "sql_filter": "SQL 过滤属于 query 资源，请先把表物化为资源再引用版本",
     "datasource_id": "画布不再直读数据源表，请先把表物化为资源再引用版本",
+    "fields": (
+        "模型输入/输出改用 structure/mapping 声明（架构 §4.2.1）：旧 fields 及 "
+        "fields[].children 不提升、不双读、不回填，请按新合同重建这一端的声明"
+    ),
     "datasource_table": "画布不再直读数据源表，请先把表物化为资源再引用版本",
     "resource_kind": "请只写 resource_id/resource_version_id/sha256/alias",
     "resource_version": "请改用 resource_version_id 指定具体版本",
@@ -288,6 +297,19 @@ def _status_out(row: dict[str, Any]) -> str:
     if status == "published" and not row.get("current_version"):
         return "draft"
     return status
+
+
+def _unsafe_node_id(node_id: str) -> bool:
+    """节点 id 是否会污染产物路径（B15，审计 §13 B15）。
+
+    `dfc/build/compiler.py` 把算子节点 id 当 step_id，再拼成
+    `schema/{step_id}.json` 落进冻结包；只要求「非空」时，带 `/`、反斜杠 或是 `..`
+    的 id 能把文件写到产物根目录之外。这里在建模入口先拦，编译期与落盘期各有一道
+    独立校验（纵深防御，不靠单点）。
+    """
+    if node_id in (".", ".."):
+        return True
+    return any(ch in node_id for ch in ("/", "\\", "\x00"))
 
 
 def _invalid_graph(detail: str) -> NoReturn:
@@ -455,6 +477,7 @@ async def list_models(
             "publication_operation_id": row["publication_operation_id"],
             "status": _status_out(row),
             "owner": row["owner"],
+            "created_at": _dt_text(row["created_at"]),
             "updated_at": _dt_text(row["updated_at"]),
             "desc": row["descr"],
             "workspace_id": row["workspace_id"],
@@ -604,6 +627,11 @@ def _parse_node(index: int, raw: Any) -> dict[str, Any]:
     if not isinstance(node_id, str) or not node_id.strip():
         _invalid_graph(f"第 {index} 个节点缺少 id")
     node_id = node_id.strip()
+    if _unsafe_node_id(node_id):
+        _invalid_graph(
+            f"节点 id {node_id!r} 不能含路径分隔符，也不能是 `.` 或 `..`"
+            "（节点 id 会作为 step 名进入冻结包的产物文件名）"
+        )
     node_type = raw.get("type")
     if node_type not in NODE_TYPES:
         _invalid_graph(f"节点 {node_id} 的 type 不合法：{node_type!r}")
@@ -1587,6 +1615,7 @@ def _node_field_problems(
     spec: dict[str, Any],
     *,
     require_business_name: bool = True,
+    require_declaration: bool = True,
 ) -> list[str]:
     """按节点类型收集字段声明问题（形状与类型，不建唯一/索引约束）。
 
@@ -1611,15 +1640,35 @@ def _node_field_problems(
                 label, spec.get("fields"), require_business_name=require_business_name
             )
         )
-    elif node_type in ("start", "input", "output"):
-        # 源节点（start）、接入节点与写出节点的字段声明共用同一套形状/类型规则
+    elif node_type == "start":
+        # 源节点仍用行内字段声明（`fields` + 样例），它不属于模型开放 I/O 合同
         problems.extend(
             _field_decls_problems(
                 label, spec.get("fields"), require_business_name=require_business_name
             )
         )
+    # 闭集对所有节点类型一律先查：旧扁平 `fields`、旧 `fields[].children` 零兼容
+    # （裁决第 88 条第 8 项），`SPEC_REMOVED_HINTS` 给出「改用 structure/mapping」的说明。
     problems.extend(_spec_key_problems(label, node_type, spec))
-    if node_type in ("start", "input"):
+    if node_type == "input":
+        problems.extend(
+            io_tree.input_spec_problems(
+                spec,
+                node_id=node_id,
+                title=title,
+                require_declaration=require_declaration,
+            )
+        )
+    elif node_type == "output":
+        problems.extend(
+            io_tree.output_spec_problems(
+                spec,
+                node_id=node_id,
+                title=title,
+                require_declaration=require_declaration,
+            )
+        )
+    if node_type == "start":
         problems.extend(_samples_problems(label, spec))
     return problems
 
@@ -1627,8 +1676,14 @@ def _node_field_problems(
 def _check_node_field_decls(
     node_id: str, title: str, node_type: str, spec: dict[str, Any]
 ) -> None:
-    """按节点类型校验本次提交的字段声明：命中即 `bad_param("nodes", ...)`。"""
-    problems = _node_field_problems(node_id, title, node_type, spec)
+    """按节点类型校验本次提交的字段声明：命中即 `bad_param("nodes", ...)`。
+
+    这是**保存**路径（单节点提交/PUT 合并），所以未声明的 I/O 节点照样放过，发布受理
+    的完整性由 `publication.gate` 那一侧要求。
+    """
+    problems = _node_field_problems(
+        node_id, title, node_type, spec, require_declaration=False
+    )
     if problems:
         raise bad_param("nodes", problems[0])
 
@@ -1658,10 +1713,35 @@ def _declared_field_list(raw: Any) -> list[tuple[str, str]]:
     return declared
 
 
+def _normalized_type(value: Any) -> str:
+    """声明里的类型写法 → 九种基础类型之一；认不出就保留原样（空值返回空串）。"""
+    if value in (None, ""):
+        return ""
+    kind = _field_type_of(value)
+    return kind if kind is not None else str(value)
+
+
 def _spec_declared_fields(spec: dict[str, Any]) -> list[tuple[str, str]]:
-    """节点声明的输出字段：先看 `fields`，再看 vtable 的 `columns`（契约 :916）。"""
+    """节点声明的输出字段：先看 `fields`，再看 vtable 的 `columns`（契约 :916）。
+
+    模型输入/输出没有 `fields`：它们的列名在 `mapping.bindings[].column` 里，
+    类型取 `structure` 同名列（table 结构），取不到就是 `any`。
+    """
     fields = _declared_field_list(spec.get("fields"))
-    return fields or _declared_field_list(spec.get("columns"))
+    if fields:
+        return fields
+    columns = _declared_field_list(spec.get("columns"))
+    if columns:
+        return columns
+    structure = spec.get("structure")
+    typed: dict[str, str] = {}
+    if isinstance(structure, dict) and isinstance(structure.get("fields"), list):
+        for item in structure["fields"]:
+            if isinstance(item, dict) and isinstance(item.get("name"), str):
+                typed[item["name"]] = str(item.get("type") or "any")
+    return [
+        (name, typed.get(name, "any")) for name in io_tree.mapping_columns(spec)
+    ]
 
 
 def _declared_fields(raw: Any) -> list[tuple[str, str]]:
@@ -1901,6 +1981,124 @@ def operator_pin(spec: dict[str, Any]) -> tuple[str, int | None] | None:
     整段跳过：既不校验算子是否已发布，也不冻结版本与代码指纹。
     """
     return _operator_pin(spec)
+
+#: 运行期是否已经有 lookup 的维表解析器与真实索引接线（`C.2.4.3` / 架构 :318）。
+#:
+#: 现状（2026-12）：`dfc/runtime/resources/materialize.py:21` 明确「本模块还不构建 lookup
+#: 索引」，生产 dispatch 也没有给 `dfc/runtime/step/runner.py` 的 `lookup_resolver` 传值，
+#: 所以带 lookup 的发布物今天只会在运行期以 `rejected` 失败。按设计「lookup 支持范围不降级」
+#: （`docs/design/数织云DFC架构设计.md:318`），这种状态必须在**发布/受理前**明确拒绝，
+#: 既不能放行到任务中途才暴露，也不能把缺解析器当空表/无匹配。
+#: 接线（真实索引 + resolver 注入）完成后把这里改成 True，门禁逻辑不用改。
+LOOKUP_RESOLVER_WIRED = False
+
+_LOOKUP_KEYS = ("base", "table", "key")
+
+
+def _frozen_resource_names(nodes: Sequence[dict[str, Any]]) -> dict[str, bool]:
+    """画布上资源节点的可引用名（节点编号或 `alias`）→ 是否已冻结到精确版本。"""
+    names: dict[str, bool] = {}
+    for node in nodes or ():
+        if not isinstance(node, dict) or _node_type_of(node) != "resource":
+            continue
+        spec = _node_spec_of(node)
+        frozen = bool(str(spec.get("resource_id") or "").strip()) and bool(
+            str(spec.get("resource_version_id") or "").strip()
+        )
+        node_id = _node_id_of(node)
+        if isinstance(node_id, str) and node_id.strip():
+            names[node_id.strip()] = frozen
+        alias = spec.get("alias")
+        if isinstance(alias, str) and alias.strip():
+            names[alias.strip()] = frozen
+    return names
+
+
+def _strings_in(value: Any) -> list[str]:
+    """深度取一段 spec 里所有字符串（表达式可能藏在 `param_values`/`branches`/`default`）。"""
+    found: list[str] = []
+    stack = [value]
+    while stack:
+        current = stack.pop()
+        if isinstance(current, str):
+            found.append(current)
+        elif isinstance(current, dict):
+            stack.extend(current.values())
+        elif isinstance(current, (list, tuple)):
+            stack.extend(current)
+    return found
+
+
+def _label_of(node: dict[str, Any]) -> str:
+    title = node.get("title") if isinstance(node, dict) else None
+    if isinstance(title, str) and title.strip():
+        return title.strip()
+    return _node_id_of(node) or "未知节点"
+
+
+def lookup_gate_problems(
+    nodes: Sequence[dict[str, Any]], *, resolver_wired: bool | None = None
+) -> list[str]:
+    """发布/受理前的 lookup 能力门禁：返回中文问题列表，空表示没有 lookup 或已具备能力。
+
+    覆盖两处（架构 :318「不能只检查算子名称而漏掉嵌套表达式」）：
+
+    * 节点的 `operator_ref.op == "lookup"`：核 `base`/`table`/`key` 完整、`base` 指向画布上
+      已冻结到精确版本的资源节点；
+    * 任意节点 spec 里表达式出现的 `$lookup(`：核运行期能力已接线。
+
+    能力没接线（`LOOKUP_RESOLVER_WIRED=False`）时一律拒绝，**不降级为空维表**。
+    """
+    wired = LOOKUP_RESOLVER_WIRED if resolver_wired is None else bool(resolver_wired)
+    names = _frozen_resource_names(nodes)
+    problems: list[str] = []
+    capability = (
+        "需要维表解析器与真实索引，当前发布版还没有接线；按「lookup 支持范围不降级」"
+        "在这里拒绝，不降级为空维表或无匹配（C.2.4.3）"
+    )
+    for node in nodes or ():
+        if not isinstance(node, dict):
+            continue
+        spec = _node_spec_of(node)
+        pin = _operator_pin(spec)
+        label = _label_of(node)
+        if pin is not None and pin[0] == "lookup":
+            values = spec.get("param_values")
+            values = values if isinstance(values, dict) else {}
+            missing = [
+                key
+                for key in _LOOKUP_KEYS
+                if not str(values.get(key) or "").strip()
+            ]
+            base = str(values.get("base") or "").strip()
+            if missing:
+                problems.append(
+                    f"节点「{label}」的 lookup 配置不完整：缺少 {'/'.join(missing)}"
+                )
+            elif not wired:
+                problems.append(f"节点「{label}」的 lookup {capability}")
+            elif base not in names:
+                problems.append(
+                    f"节点「{label}」的 lookup 绑定的维表资源（base={base}）不在画布上，"
+                    "也没有选定资源版本"
+                )
+            elif not names[base]:
+                problems.append(
+                    f"节点「{label}」的 lookup 绑定的资源「{base}」还没有冻结到精确版本，"
+                    "不能发布"
+                )
+            continue
+        if not wired and any("$lookup(" in text for text in _strings_in(spec)):
+            problems.append(f"节点「{label}」的表达式里用了 $lookup，{capability}")
+    return problems
+
+
+def lookup_gate_problem(
+    nodes: Sequence[dict[str, Any]], *, resolver_wired: bool | None = None
+) -> str | None:
+    """门禁的单行说法（发布受理与发布预检共用），没有问题时返回 None。"""
+    problems = lookup_gate_problems(nodes, resolver_wired=resolver_wired)
+    return "；".join(problems[:3]) if problems else None
 
 
 def _has_cycle(node_ids: Sequence[str], edges: Sequence[dict[str, Any]]) -> bool:
@@ -2430,6 +2628,9 @@ async def _graph_semantics_problems(
                 node.get("title"),
                 _node_type_of(node),
                 _node_spec_of(node),
+                # 保存门禁只顾形状：还没声明 I/O 的草稿节点要能存；发布预检（
+                # `for_save=False`）才要求两端都按 structure/mapping 声明。
+                require_declaration=not for_save,
             )
         )
 
@@ -2538,34 +2739,58 @@ async def _graph_semantics_problems(
                 return fields
         return _spec_declared_fields(_node_spec_of(by_id[node_id]))
 
-    # 契约 :913：`output.spec.fields` 只能是末表字段的子集——凭空加列说明输出节点
-    # 与上游对不上，落库前拒（`:919` 一并拦截）。
+    # 契约 :955-995：模型 I/O 的列只认实际相连内部表的列。`mapping` 里凭空多出一列
+    # 说明画布与上游对不上，落库前拒（`:919`）。输入侧「structure 字段 ↔ mapping 覆盖」
+    # 由 `io_tree` 在节点级校验，这里只补「上游末表有没有这一列」。
+    # 列集口径按裁决第 88 条第 1 项：table 输入绑定**实际连接的首张 vtable**，不另造
+    # 隐式内部表；连了多张时以首张（`upstream` 顺序）为准，与冻结计划取同一张。
     for node_id, node in by_id.items():
-        if _node_type_of(node) != "output":
+        node_type = _node_type_of(node)
+        if node_type not in ("input", "output"):
             continue
-        declared = _declared_field_list(_node_spec_of(node).get("fields"))
-        if not declared:
+        bound = io_tree.mapping_columns(_node_spec_of(node))
+        if not bound:
             continue
+        previous = [
+            head
+            for head in upstream.get(node_id, [])
+            if by_id.get(head) is not None and _node_type_of(by_id[head]) == "vtable"
+        ]
+        if not previous:
+            continue
+        bound_head = previous[0]
         available: dict[str, str] = {}
-        for head in upstream.get(node_id, []):
-            head_node = by_id.get(head)
-            if head_node is None or _node_type_of(head_node) != "vtable":
-                continue
-            for name, kind in output_fields(head):
-                available.setdefault(name, kind)
+        for name, kind in output_fields(bound_head):
+            available.setdefault(name, _normalized_type(kind))
         if not available:
             continue
-        for name, kind in declared:
-            known = available.get(name)
-            if known is None:
+        kind_label = "输入" if node_type == "input" else "输出"
+        for name in bound:
+            if name in available:
+                continue
+            if node_type == "output":
                 problems.append(
                     f"输出节点「{label_of(node_id)}」的字段「{name}」在上游虚拟表里没有，"
                     "输出只能是末表字段的子集"
                 )
-            elif known and kind and known != kind:
+            else:
                 problems.append(
-                    f"输出节点「{label_of(node_id)}」的字段「{name}」类型和上游虚拟表不一致"
+                    f"输入节点「{label_of(node_id)}」映射的列「{name}」在上游虚拟表里没有"
                 )
+        # table 结构的列类型要跟末表一致：类型对不上说明两端理解的结构不同。
+        structure = _node_spec_of(node).get("structure")
+        if isinstance(structure, dict) and structure.get("kind") == "table":
+            for field in structure.get("fields") or []:
+                if not isinstance(field, dict):
+                    continue
+                name = field.get("name")
+                known = available.get(name) if isinstance(name, str) else None
+                mine = _normalized_type(field.get("type"))
+                if known and mine and known != mine:
+                    problems.append(
+                        f"{kind_label}节点「{label_of(node_id)}」的字段「{name}」"
+                        "类型和上游虚拟表不一致"
+                    )
 
     # 参数取值：上游绑定（param_bindings）与固定值（param_values）二选一，控件决定允许哪种
     for node_id, node in by_id.items():
@@ -2835,8 +3060,32 @@ async def _raise_graph_semantics(
 # ----------------------------------------------------------------------
 # 单节点试算（纯计算，不落库、不产生包）
 # ----------------------------------------------------------------------
+def _structure_columns(spec: dict[str, Any]) -> list[dict[str, str]]:
+    """新 I/O 合同（structure+mapping）的列展示：table 用结构字段，其余用映射列。
+
+    列名是**来源列名**（`mapping.bindings[].column`），它才是落表/交接时的列标签；
+    json 结构的叶子名只存在于路径里，不能当列名用。
+    """
+    structure = spec.get("structure")
+    kind = structure.get("kind") if isinstance(structure, dict) else None
+    if kind == "table":
+        fields = structure.get("fields")
+        if isinstance(fields, list):
+            columns: list[dict[str, str]] = []
+            for field in fields:
+                if isinstance(field, dict) and isinstance(field.get("name"), str):
+                    columns.append({"name": field["name"], "type": str(field.get("type") or "unknown")})
+            if columns:
+                return columns
+    return [{"name": name, "type": "unknown"} for name in io_tree.mapping_columns(spec)]
+
+
 def _columns_of(spec: dict[str, Any], rows: list[list[Any]]) -> list[dict[str, str]]:
     fields = spec.get("fields")
+    if not isinstance(fields, list):
+        structured = _structure_columns(spec)
+        if structured:
+            return structured
     columns: list[dict[str, str]] = []
     if isinstance(fields, list):
         for field in fields:
@@ -2939,6 +3188,9 @@ def _field_names(spec: dict[str, Any]) -> list[str]:
         for field in fields:
             if isinstance(field, dict) and isinstance(field.get("name"), str):
                 names.append(field["name"])
+    if not names:
+        # 新 I/O 合同：列名在 mapping 里（`structure` 的叶子名不是列标签）
+        names = io_tree.mapping_columns(spec)
     return names
 
 

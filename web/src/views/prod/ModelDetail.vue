@@ -184,6 +184,7 @@
                 :inputs="canvasPorts[node.id] ? canvasPorts[node.id].ins : []"
                 :outputs="canvasPorts[node.id] ? canvasPorts[node.id].outs : []"
                 @remove="removeNode"
+                @open-structure="openStructure"
               />
             </template>
           </GraphCanvas>
@@ -199,111 +200,145 @@
               </span>
             </div>
             <div class="panel-head-actions">
-              <span v-if="selected" class="panel-id mono">{{ selected.id }}</span>
               <el-button v-if="selected" link size="small" @click="collapseRight">收起</el-button>
             </div>
           </div>
 
           <div v-if="selected" ref="panelBodyRef" class="panel-body">
-            <!-- 概览：节点定位与标题；各类型专属配置在下面按卡片分组 -->
+            <!-- 概览：只读的节点定位（文案随类型切换）；可改的信息在下面的基本信息卡片 -->
             <section class="cfg-card cfg-overview">
               <div class="cfg-card-head">
                 <span class="cfg-card-title">概览</span>
-                <span class="cfg-type-badge">{{ nodeTypeLabel(selected.type) }}</span>
               </div>
               <div class="cfg-card-body">
-                <div class="node-intro">{{ nodeIntro }}</div>
+                <div class="node-intro">
+                  <p v-for="(line, i) in nodeIntroLines" :key="i" class="node-intro-line">{{ line }}</p>
+                </div>
+              </div>
+            </section>
+
+            <!-- 基本信息：ID 只读、放在最上面，标题（可改）在它下面，说明在后（用户 18:16 指定顺序；标签只显示「ID」，18:18）；
+                 各类型专属配置在下面按卡片分组（类型只在标题栏用图标/标签表达） -->
+            <section class="cfg-card cfg-basic">
+              <div class="cfg-card-head">
+                <span class="cfg-card-title">基本信息</span>
+              </div>
+              <div class="cfg-card-body">
                 <div class="form-grid">
+                  <span class="field-label">ID</span>
+                  <span class="basic-value mono">{{ selected.id }}</span>
                   <span class="field-label">标题</span>
                   <el-input v-if="canWrite" :model-value="selected.title" size="small" class="grow" placeholder="给节点起个名字" @input="setNodeTitle" />
                   <b v-else class="grow">{{ selected.title || '—' }}</b>
+                  <template v-if="canEditNote">
+                    <span class="field-label">说明</span>
+                    <el-input v-if="canWrite" :model-value="selected.spec?.note" size="small" class="grow" placeholder="可选：这个节点负责什么" @input="setNodeNote" />
+                    <b v-else class="grow">{{ selected.spec?.note || '—' }}</b>
+                  </template>
                 </div>
               </div>
             </section>
 
             <!-- 输入节点：只声明入口结构 + 测试样例，不配数据源/表名/SQL（设计 §4.2） -->
             <template v-if="selType === 'input'">
-              <section class="cfg-card">
+              <section class="cfg-card cfg-params">
+                <div class="cfg-card-head">
+                  <span class="cfg-card-title">参数配置</span>
+                  <span class="cfg-card-desc">本节点的协议/格式参数，随草稿保存</span>
+                </div>
+                <div class="cfg-card-body">
+                  <div class="form-grid">
+                    <span class="field-label">解析协议</span>
+                    <el-select v-model="protocolDraft" size="small" :disabled="!canWrite" @change="onProtocolChange">
+                      <el-option v-for="p in PROTOCOL_OPTIONS" :key="p.value" :label="p.label" :value="p.value" :disabled="!!p.disabled" />
+                    </el-select>
+                  </div>
+                </div>
+              </section>
+
+              <section class="cfg-card cfg-test-data">
                 <div class="cfg-card-head">
                   <span class="cfg-card-title">测试数据</span>
                   <span class="cfg-card-desc">随草稿保存，不随发布进入运行</span>
                 </div>
                 <div class="cfg-card-body">
-                  <div class="panel-hint">粘贴或上传 JSON 样例，存进节点的 samples；上限 200 行、256 KB。</div>
+                  <!-- 已保存行数/字节在左、来源切换在右（用户 18:02 第 2 点）；样例来源二选一，另一种直接隐藏（用户 18:08） -->
                   <div class="cfg-file-row">
-                    <input class="file-input" type="file" accept=".json,application/json" :disabled="!canWrite" @change="onSampleFile" />
-                    <span class="dim small nowrap">已保存 <b class="mono">{{ sampleRows.length }}</b> 行 · <span class="mono">{{ sampleBytes }}</span> 字节</span>
+                    <span class="dim small nowrap cfg-file-status">已保存 <b class="mono">{{ sampleRows.length }}</b> 行 · <span class="mono">{{ sampleBytes }}</span> 字节</span>
+                    <span class="spacer" />
+                    <!-- 切到「上传文件」要当场弹系统文件框（用户 18:33）：change 与 click 都在同一个用户手势里，
+                         交给 requestFilePicker 去重后调隐藏 input 的 click() -->
+                    <el-radio-group v-model="sampleMode" size="small" :disabled="!canWrite" @change="onSampleModeChange">
+                      <el-radio-button value="paste">直接粘贴</el-radio-button>
+                      <el-radio-button value="file" @click="requestFilePicker">上传文件</el-radio-button>
+                    </el-radio-group>
+                    <!-- 多文件读取期间给一行轻量进度，同时禁用导入区（用户 22:45 第 1、2 点） -->
+                    <span v-if="sampleImporting" class="cfg-inline-result is-muted">正在读取文件…</span>
                   </div>
+                  <!-- 上传文件：整块区域就是放置区，点击或拖拽即可打开系统文件框并解析（用户 18:25）；
+                       空闲时不显示任何文字，仅用 aria-label 标记可点区域；已选文件时只留下方回显行（用户 18:43） -->
+                  <template v-if="sampleMode === 'file'">
+                    <div
+                      v-if="!uploadedFile"
+                      class="cfg-dropzone"
+                      aria-label="上传文件"
+                      :class="{ 'is-disabled': !canWrite || !protocolReady || sampleImporting }"
+                      role="button"
+                      tabindex="0"
+                      @click="onDropzoneClick"
+                      @keydown.enter.prevent="onDropzoneClick"
+                      @dragover.prevent
+                      @drop.prevent="onSampleDrop"
+                    >
+                      <!-- @click.stop：程序化 el.click() 的事件会冒回放置区，不拦会自己触发自己 -->
+                      <input ref="sampleFileInput" class="file-input" type="file" multiple :disabled="!canWrite || sampleImporting" @click.stop @change="onSampleFile" />
+                      <span v-if="!canWrite" class="cfg-dropzone-text">当前角色不能改这张草稿。</span>
+                      <span v-else-if="!protocolReady" class="cfg-dropzone-text is-error">{{ parseBlockedReason }}</span>
+                    </div>
+                    <!-- 上传回显：文件名 + 解析结果同一行，文件名后的 × 删掉这个文件（用户 18:25） -->
+                    <div v-if="uploadedFile" class="cfg-file-chip-row">
+                      <span class="dim small mono cfg-file-name" :title="uploadedFile.name">{{ uploadedFile.name }}</span>
+                      <el-button link class="cfg-file-x" :disabled="!canWrite" title="删除该文件" @click.stop="dropUploadedFile">×</el-button>
+                      <span class="cfg-inline-result" :class="uploadedFile.ok ? 'is-ok' : 'is-error'">{{ uploadedFile.message }}</span>
+                    </div>
+                  </template>
                   <el-input
+                    v-else
                     v-model="sampleDraft"
                     type="textarea"
                     :rows="5"
                     class="mono"
                     :disabled="!canWrite"
-                    placeholder='粘贴 JSON 数组，例如 [{"id":1,"name":"a"}]'
+                    placeholder='粘贴 JSON 样例，例如 [{"id": 1, "name": "wang"}]；上限 200 行、256 KB。'
                   />
-                  <div class="cfg-btn-row">
-                    <el-button size="small" :loading="sampleSaving" :disabled="!sampleDraft.trim()" @click="applySampleDraft">解析并保存</el-button>
+                  <!-- 「解析并保存」只给粘贴模式：上传模式选中文件就已解析存库，不再出按钮与提示（用户 18:45） -->
+                  <div v-if="sampleMode !== 'file'" class="cfg-btn-row">
+                    <el-button size="small" :loading="sampleSaving" :disabled="!sampleDraft.trim() || !protocolReady || sampleImporting" @click="applySampleDraft">解析并保存</el-button>
+                    <!-- 解析结果紧跟按钮右侧同一行：失败 error 色、成功 success 色（用户 18:02 第 4 点）；禁用原因次要色（用户 18:08） -->
+                    <span v-if="sampleError" class="cfg-inline-result is-error">{{ sampleError }}</span>
+                    <span v-else-if="sampleNotice" class="cfg-inline-result is-ok">{{ sampleNotice }}</span>
+                    <span v-else-if="parseBlockedReason" class="cfg-inline-result is-muted">{{ parseBlockedReason }}</span>
                     <span class="spacer" />
+                    <!-- 清除样例与上行同为粘贴模式专属：上传模式用文件名后的 × 删文件（用户 18:25） -->
                     <el-button size="small" link class="cfg-danger-link" :disabled="!sampleRows.length" @click="clearSamples">清除样例</el-button>
                   </div>
-                  <div v-if="sampleError" class="panel-error">{{ sampleError }}</div>
-                  <div v-if="sampleRows.length" class="sample-box">
-                    <div class="small">列：<span class="mono">{{ sampleColumns.join(' / ') }}</span></div>
-                    <el-table class="dfc-list-table mt8" :data="sampleRows.slice(0, 3)" size="small" border max-height="150">
-                      <el-table-column v-for="c in sampleColumns" :key="c" :label="c" min-width="64">
-                        <template #default="{ row }">{{ cellText(row[c]) }}</template>
-                      </el-table-column>
-                    </el-table>
-                    <div class="panel-hint mt8">前 3 行预览。</div>
-                  </div>
                 </div>
               </section>
 
               <section class="cfg-card">
                 <div class="cfg-card-head">
-                  <span class="cfg-card-title">解析协议</span>
-                  <span class="cfg-card-desc">仅用于本页「解析测试」</span>
+                  <span class="cfg-card-title">结构定义</span>
+                  <span class="cfg-card-desc">{{ fieldCount }} 个节点</span>
                 </div>
                 <div class="cfg-card-body">
-                  <div class="form-grid">
-                    <span class="field-label">协议</span>
-                    <el-select v-model="protocolDraft" size="small" :disabled="!canWrite" @change="onProtocolChange">
-                      <el-option v-for="p in PROTOCOL_OPTIONS" :key="p.value" :label="p.label" :value="p.value" :disabled="!!p.disabled" />
-                    </el-select>
+                  <!-- 配置面板只放只读缩略图；结构树在抽屉里的独立画布上编辑（用户 21:33：平铺列表升级为结构树） -->
+                  <!-- 缩略图统一带根 $：没字段时也显示根，空态不再提示「生成」（用户 22:45 第 1、3 点） -->
+                  <div class="ft-thumb" @click="openTree">
+                    <FieldTreeCanvas :nodes="fieldRows" compact with-root />
+                    <span v-if="canWrite" class="ft-thumb-tip">编辑结构</span>
                   </div>
-                  <div v-if="protocolDraft !== 'none'" class="panel-hint note-warn">
-                    设计 §4.2 的 input.spec 闭集只有 fields / samples，不含解析协议；这里只用于本页「解析测试」，不会写进 spec。本版本只有 JSON 解码路径，Protobuf / MessagePack / Avro 已标灰：运行期声明这些编码会被 422 拒绝。
-                  </div>
-                  <div class="cfg-btn-row">
-                    <el-button size="small" :loading="parseTesting" @click="runParseTest">解析测试</el-button>
-                    <span class="dim small">按所选协议解析上面的样例，给出成功行数或原样错误。</span>
-                  </div>
-                  <div v-if="parseTestError" class="panel-error">{{ parseTestError }}</div>
-                  <div v-else-if="parseTestNotice" class="panel-hint">{{ parseTestNotice }}</div>
-                </div>
-              </section>
-
-              <section class="cfg-card">
-                <div class="cfg-card-head">
-                  <span class="cfg-card-title">输入结构</span>
-                  <span class="cfg-card-desc">{{ fieldRows.length }} 个字段</span>
-                </div>
-                <div class="cfg-card-body">
-                  <div class="panel-hint">入口字段声明；下游按此取数。类型按平台七类标量填。</div>
-                  <div v-for="(f, i) in fieldRows" :key="i" class="struct-row">
-                    <el-input v-model="f.name" size="small" class="grow" placeholder="字段名" :disabled="!canWrite" @change="applyFields" />
-                    <el-select v-model="f.type" size="small" class="type-select" :disabled="!canWrite" @change="applyFields">
-                      <el-option v-for="t in fieldTypeOptions(f.type)" :key="t.value" :label="t.label" :value="t.value" />
-                    </el-select>
-                    <el-input v-model="f.business_name" size="small" class="grow" placeholder="含义" :disabled="!canWrite" @change="applyFields" />
-                    <el-button v-if="canWrite" link size="small" @click="removeField(i)">移除</el-button>
-                  </div>
-                  <div v-if="!fieldRows.length" class="cfg-empty">还没有字段；点「添加字段」或按测试数据生成。</div>
-                  <div v-if="canWrite" class="cfg-btn-row">
-                    <el-button size="small" @click="addField">添加字段</el-button>
-                    <el-button size="small" :disabled="!sampleColumns.length" @click="fieldsFromSamples">按测试数据生成</el-button>
-                  </div>
+                  <!-- 说明文字移到缩略图下方（用户 23:00）；列标题与取样来源不再展示（22:56 第 2、3 点） -->
+                  <div class="panel-hint">入口字段声明；下游按此取数。点缩略图打开结构树，可增删改节点。</div>
                 </div>
               </section>
             </template>
@@ -473,7 +508,7 @@
             <template v-if="selType === 'vtable'">
               <section class="cfg-card">
                 <div class="cfg-card-head">
-                  <span class="cfg-card-title">结构定义</span>
+                  <span class="cfg-card-title">表结构</span>
                   <span class="cfg-card-desc">{{ fieldRows.length }} 列</span>
                 </div>
                 <div class="cfg-card-body">
@@ -642,7 +677,7 @@
                     </el-radio-group>
                   </div>
                   <div class="panel-hint">
-                    {{ outputMode === 'upstream' ? `取图上最后一张虚拟表的全部字段，可勾选子集（当前 ${outputPool.length} 个字段）` : '读数据源表结构做字段快照；勾选子集后保存进 output.spec.fields' }}
+                    {{ outputMode === 'upstream' ? `取与输出节点相连的末端虚拟表字段，可勾选子集（当前 ${outputPool.length} 个字段）` : '读数据源表结构做字段快照；勾选子集后保存进 output.spec.fields' }}
                   </div>
                   <div v-if="outputMode === 'datasource'" class="form-grid">
                     <span class="field-label">数据源</span>
@@ -679,7 +714,8 @@
 
             <section v-if="selType === 'start' || selType === 'end'" class="cfg-card">
               <div class="cfg-card-head">
-                <span class="cfg-card-title">{{ selType === 'start' ? '开始节点' : '结束节点' }}</span>
+                <!-- 卡片标题与输入/算子节点统一叫「参数配置」（用户 18:10）；画布节点名/类型名不动 -->
+                <span class="cfg-card-title">{{ selType === 'start' ? '参数配置' : '结束节点' }}</span>
                 <span class="cfg-card-desc">无额外配置</span>
               </div>
               <div class="cfg-card-body">
@@ -705,16 +741,6 @@
             </div>
           </div>
 
-          <!-- 底部主操作固定可见：面板正文滚动不影响保存/发布 -->
-          <div v-if="selected" class="panel-foot">
-            <div class="panel-foot-status" :class="{ 'is-dirty': dirty }">
-              {{ dirty ? '有未保存修改' : '与草稿一致' }}<span class="dim"> · 草稿 v{{ draftRevision ?? '—' }}</span>
-            </div>
-            <div class="panel-foot-actions">
-              <el-button size="small" :disabled="!canWrite || !dirty" :loading="saving" @click="saveDraft">保存草稿</el-button>
-              <el-button size="small" type="primary" :disabled="!canPublish" :loading="publishing" @click="openPublish">发布</el-button>
-            </div>
-          </div>
         </aside>
       </div>
 
@@ -986,7 +1012,7 @@
         <el-table-column label="操作人" width="96">
           <template #default="{ row }">{{ row.actor || '—' }}</template>
         </el-table-column>
-        <el-table-column label="操作" width="126" fixed="right">
+        <el-table-column label="操作" align="left" width="126" fixed="right" class-name="col-ops">
           <template #default="{ row }">
             <div class="row-actions">
               <el-button type="primary" link size="small" @click="showSnapshot(row)">详情</el-button>
@@ -1084,7 +1110,7 @@
           <el-table-column label="创建时间" width="150">
             <template #default="{ row }"><span class="mono small">{{ row.ts || '—' }}</span></template>
           </el-table-column>
-          <el-table-column label="操作" width="128">
+          <el-table-column label="操作" align="left" width="128" class-name="col-ops">
             <template #default="{ row }">
               <div class="row-actions">
                 <el-button type="primary" link size="small" :disabled="!canPublish" @click="openRelease(row)">上线</el-button>
@@ -1130,16 +1156,27 @@
       </template>
       <template #footer><el-button @click="callEditor.visible = false">取消</el-button><el-button type="primary" :disabled="!canWrite || !callPreview.source" @click="insertBuiltCall">插入表达式</el-button></template>
     </el-dialog>
+    <!-- 输入结构树：抽屉里的独立画布（90% 宽 / 70vh），子节点全展开、可平移缩放 -->
+    <FieldTreeEditor
+      v-model="treeOpen"
+      :nodes="fieldRows"
+      :readonly="!canWrite"
+      @change="onTreeChange"
+      @save="onTreeSave"
+    />
   </div>
 </template>
 
 <script setup>
 import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
 import { useRoute } from 'vue-router'
-import { ElMessage } from 'element-plus'
+import { ElMessage, ElMessageBox } from 'element-plus'
 import ErrorAlert from '@/components/prod/ErrorAlert.vue'
 import GraphCanvas from '@/canvas/GraphCanvas.vue'
 import ModelNodeCard from '@/canvas/ModelNodeCard.vue'
+import FieldTreeCanvas from '@/components/FieldTreeCanvas.vue'
+import FieldTreeEditor from '@/components/FieldTreeEditor.vue'
+import { buildFromSample, countNodes, fromSpecNodes, nextNodeKey, recomputePaths, serializeTree } from './inputTree.js'
 import { nodeTypeColor, nodeTypeLabel as canvasNodeTypeLabel } from '@/canvas/nodeTypes.js'
 // 七类节点闭集与连线规则（与后端 dfc/services/model/model.py 的 NODE_TYPES / _structure_problems 对齐）
 import { connectProblem, graphProblems, normalizeNodeType, wouldCreateCycle } from '@/canvas/canvasKit.js'
@@ -1324,6 +1361,9 @@ watch(versionsPages, (total) => {
 // v3（设计 §4.2/契约 :913）：fields / samples / note；vtable 另有 columns/pk_index/cleaning/source，
 // 主键写成字段的 key 标记，lookup 索引写 spec.pk_index
 const fieldRows = ref([])
+// 输入结构树：fieldRows 就是树的根节点列表（children 递归），缩略图与抽屉共用这一个数组
+const treeOpen = ref(false)
+const fieldCount = computed(() => countNodes(fieldRows.value))
 const branchPorts = ref([])
 
 // 虚拟表主键索引（供 DCG lookup 用）：{ columns: [列标识], type: 'lookup' }
@@ -1331,9 +1371,12 @@ const pkIndexDraft = ref({ columns: [], type: 'lookup' })
 
 // 输入节点的测试样例：spec.samples = [{ 字段: 值 }]（契约 :913，行数/体积上限见 SAMPLE_MAX_*）
 const testDataDraft = ref('')
+const firstSample = computed(() => (Array.isArray(testDataRows.value) ? testDataRows.value[0] : null))
 const testDataRows = ref([])
 const testDataColumns = ref([])
 const testDataError = ref('')
+// 成功文案单独存：解析结果与错误并排显示在「解析并保存」右侧（用户 18:02 第 4 点）
+const testDataNotice = ref('')
 const testDataSaving = ref(false)
 
 // 资源表节点的来源：数据字典（dict）/ 数据源（datasource）
@@ -1492,12 +1535,14 @@ const publishProblems = computed(() => {
     // 「多于 1 个」由 graphProblems 报（文案与后端一致），这里只报「一个都没有」
     if (count === 0) missing.push(`缺少${label}节点`)
   }
+  // 嵌套结构（对象/列表/元素）运行期还解不了码：发布前拦下，别静默丢字段
   return missing.concat(graphProblems(nodes.value, edges.value))
 })
 // 只用来「把第一个出问题的节点选中」（画布已有的 selected 机制），判据仍在 publishProblems 里
 const publishProblemNodeId = computed(() => {
   const list = Array.isArray(nodes.value) ? nodes.value : []
   const kindOf = (n) => normalizeNodeType(n?.type) || 'other'
+  // 嵌套结构优先选中那个输入节点，用户一眼能看到问题出在哪
   const firstOf = new Map()
   for (const n of list) {
     const kind = kindOf(n)
@@ -1579,12 +1624,17 @@ function cellText(v) {
   return String(v)
 }
 
+// 路由 id 变化会让同一组件换模型：用代际号丢弃上一个 id 的迟到响应，免得串写（F07）
+let loadGen = 0
+
 async function loadAll() {
+  const gen = ++loadGen
   loading.value = true
   error.value = null
   notice.value = null
   try {
     const data = await api.get(`/models/${encodeURIComponent(id.value)}`)
+    if (gen !== loadGen) return
     model.value = data && typeof data === 'object' ? data : {}
     draftRevision.value = typeof data?.draft_revision === 'number' ? data.draft_revision : null
     // 老模型可能还是 source/structure/schema/transform/router/sink：读进来就归一化成七类，
@@ -1611,9 +1661,9 @@ async function loadAll() {
     if (op) loadOperatorVersions(op)
     else operatorVersions.value = []
   } catch (e) {
-    error.value = errInfo(e)
+    if (gen === loadGen) error.value = errInfo(e)
   } finally {
-    loading.value = false
+    if (gen === loadGen) loading.value = false
   }
 }
 
@@ -1953,10 +2003,15 @@ async function operatorRows(query = {}) {
   let page = 1
   for (;;) {
     const data = await api.get('/operators', { query: { ...query, page, size: 200 } })
-    const items = Array.isArray(data) ? data : arrayOf(data?.items)
+    // 清单是信封 {items,total,page,size}；用「不是裸数组」当停止条件会让首轮 200 条后就停，
+    // 超过 200 个算子永远进不了选择器（F13）
+    const bare = Array.isArray(data)
+    const items = bare ? data : arrayOf(data?.items)
     out.push(...items)
     const total = Number(data?.total ?? out.length)
-    if (!Array.isArray(data) || items.length === 0 || items.length < 200 || out.length >= total) break
+    if (items.length === 0 || items.length < 200 || out.length >= total) break
+    // 服务端忽略 page/size 时仍然会返回整页：加页数上限，宁可少列也不死循环
+    if (page >= 50) break
     page += 1
   }
   return out
@@ -2533,6 +2588,21 @@ const SPEC_ALLOWED = {
   output: ['fields', 'note'],
   end: ['note'],
 }
+
+// 基本信息卡里的「说明」落在 spec.note。只有 SPEC_ALLOWED 允许 note 的类型（resource 不允许）
+// 才给编辑入口，免得用户写出 specShapeProblems 会挡下的非法键。
+const canEditNote = computed(() => (SPEC_ALLOWED[selType.value] || []).includes('note'))
+
+// 与 setNodeTitle 同一条链路：写节点副本 + 置 dirty，保存时由 draftNodesPayload 带进 spec
+function setNodeNote(value) {
+  const node = selected.value
+  if (!canWrite.value || !node || !canEditNote.value) return
+  const spec = specOf(node)
+  const text = String(value ?? '')
+  if (text.trim()) spec.note = text
+  else delete spec.note
+  dirty.value = true
+}
 const SPEC_FORBIDDEN = {
   input: ['datasource', 'data_source', 'source', 'table', 'table_name', 'sql', 'sql_filter', 'transforms', 'query', 'dsn', 'connector'],
   resource: ['datasource_id', 'datasource_table', 'resource_kind', 'resource_version', 'sql_filter', 'dsn', 'connector', 'source'],
@@ -2625,7 +2695,7 @@ async function saveDraft() {
 
 // 发布入口：先在本地预检；不过就把第一个问题节点选中、让画布上方的清单说话，
 // 不打开对话框、不发请求（服务端仍会再校验一次）。
-function openPublish() {
+async function openPublish() {
   const problems = publishProblems.value
   if (problems.length) {
     const bad = publishProblemNodeId.value
@@ -2633,6 +2703,12 @@ function openPublish() {
     publishError.value = null
     ElMessage.warning(`画布还有 ${problems.length} 处问题，先改再发布`)
     return
+  }
+  // 发布冻结的是服务端已保存的草稿：本地还有未保存修改就必须先存，
+  // 否则发布出来的不是屏幕上这份（F19）。存不成（形状问题/409）就停在原地并显示错误。
+  if (dirty.value) {
+    await saveDraft()
+    if (dirty.value) return
   }
   publishError.value = null
   publishOpen.value = true
@@ -2647,6 +2723,14 @@ async function doPublish() {
     publishOpen.value = false
     ElMessage.warning(`画布还有 ${problems.length} 处问题，先改再发布`)
     return
+  }
+  // 对话框打开期间又改过画布：同样先存再发，否则发布的仍是旧草稿（F19）
+  if (dirty.value) {
+    await saveDraft()
+    if (dirty.value) {
+      publishOpen.value = false
+      return
+    }
   }
   publishing.value = true
   publishError.value = null
@@ -3072,6 +3156,9 @@ function readSpecFields(spec) {
   return raw
     .filter((f) => f && typeof f === 'object' && !Array.isArray(f))
     .map((f) => ({
+      // 顶层字段也要有稳定 key：结构树画布用它建父子边、模板用它作 v-for key。
+      // 缺 key 时边会被归到同一个节点、节点层还会出现重复 key 重影（用户 00:19 截图）。
+      key: nextNodeKey(),
       name: String(f.name || ''),
       // 类型原样读回：不是七类标量的值也不改写成某一类，保存时照原值带回去。
       type: f.type == null ? '' : String(f.type),
@@ -3090,6 +3177,9 @@ function readSpecFields(spec) {
       key: f.key === true,
       index: f.index === true,
       default: defaultToText(f.default),
+      // 输入结构树：递归子结构（对象=组、列表=按序元素、标量=字段）。没有 children 的仍是标量字段。
+      kind: String(f.kind || (Array.isArray(f.children) && f.children.length ? (String(f.type || '').toLowerCase() === 'list' ? 'list' : 'group') : 'field')),
+      children: fromSpecNodes(f.children),
       // 原始字段的浅拷贝：面板没暴露的属性（nullable / optional / default / source /
       // key / index / 业务名称……）全靠它原样带回，否则保存一次就被抹掉。
       raw: { ...f },
@@ -3107,18 +3197,47 @@ function readSpecBranches(spec) {
     .filter((b) => b.name)
 }
 
-// 字段级清洗规则（spec.cleaning）是权威存储：按列标识把 op/pattern/replacement/to 读回面板
+// 字段级清洗规则（spec.cleaning）是权威存储：按列标识把清洗链读回面板。
+// 服务端的权威形状是 { steps: [{ kind, pattern?, replacement?, to? }] }；面板用 cleanSteps 保存整条链，
+// 只读旧的单步 { op, pattern, replacement, to } 会让 cleanSteps 恒为空，
+// 于是 applyFields 认为「这列没配清洗」而 delete spec.cleaning，一次保存就抹掉已存链（F06）。
 function applyCleaningFromSpec(spec) {
   const map = spec && spec.cleaning && typeof spec.cleaning === 'object' ? spec.cleaning : {}
   fieldRows.value = fieldRows.value.map((row) => {
     const hit = Object.prototype.hasOwnProperty.call(map, row.name) ? map[row.name] : null
     if (!hit || typeof hit !== 'object') return row
+    const steps = Array.isArray(hit.steps)
+      ? hit.steps
+          .filter((st) => st && typeof st === 'object')
+          .map((st) => ({
+            kind: String(st.kind || st.op || ''),
+            pattern: String(st.pattern || ''),
+            replacement: String(st.replacement ?? ''),
+            to: String(st.to || ''),
+          }))
+          .filter((st) => st.kind)
+      : []
+    // 旧单步形状（只有 op/pattern/replacement/to）也要还原成一条链，免得保存时被当成「没配」
+    const legacy =
+      steps.length || (hit.op == null && hit.pattern == null && hit.replacement == null && hit.to == null)
+        ? steps
+        : [
+            {
+              kind: String(hit.op || row.clean || ''),
+              pattern: String(hit.pattern || ''),
+              replacement: String(hit.replacement ?? ''),
+              to: String(hit.to || ''),
+            },
+          ].filter((st) => st.kind)
+    if (!legacy.length) return row
+    const first = legacy[0]
     return {
       ...row,
-      clean: hit.op == null ? row.clean : String(hit.op),
-      cleanPattern: hit.pattern == null ? row.cleanPattern : String(hit.pattern),
-      cleanReplacement: hit.replacement == null ? row.cleanReplacement : String(hit.replacement),
-      cleanTo: hit.to == null ? row.cleanTo : String(hit.to),
+      cleanSteps: legacy,
+      clean: first.kind,
+      cleanPattern: first.pattern,
+      cleanReplacement: first.replacement,
+      cleanTo: first.to,
     }
   })
 }
@@ -3153,15 +3272,9 @@ function syncTestData(spec) {
   testDataError.value = ''
 }
 
-// 节点来源（spec.source）：只有输出节点持久化 { kind: 'datasource', datasource_id, table }；
-// 虚拟表 / 资源表不读它（虚拟表引用数据源走 vtableRef 弹窗，资源表走四键闭集）。
+// 节点来源：数据源/表的选择是面板状态（dsId/dsTable），不进 spec（输出节点的 spec 只有 fields/note）。
+// 资源节点同样只认资源版本四键；虚拟表引用数据源走 vtableRef 弹窗。
 function syncSource(spec, nodeType) {
-  if (nodeType === 'output') {
-    const src = spec && spec.source && typeof spec.source === 'object' ? spec.source : {}
-    dsId.value = src.datasource_id ? String(src.datasource_id) : ''
-    dsTable.value = src.table ? String(src.table) : ''
-    return
-  }
   if (nodeType === 'resource') {
     // 数据源下拉只是本次面板的临时引导，不写进 spec
     resourceSourceKind.value = 'dict'
@@ -3179,10 +3292,8 @@ function syncPanelState() {
   syncPkIndex(spec)
   syncTestData(spec)
   syncIndexes(spec)
-  // 输出节点：有数据源快照就用数据源，否则用末端虚拟表（spec.fields 只是子集，来源看 spec.source）
-  if (selType.value === 'output') {
-    outputMode.value = spec && spec.source && spec.source.datasource_id ? 'datasource' : 'upstream'
-  }
+  // 输出节点的结构来源只是面板视图（spec 里不存来源）：spec.fields 是对候选结构的子集，
+  // 下次打开时按当前候选池反推勾选状态，见 syncOutputPicked
   syncOutputPicked(spec)
   // 引用表结构是一次性挑选：换节点就重置，免得把上一张表的列带错节点
   dsId.value = ''
@@ -3347,6 +3458,8 @@ function applyFields() {
   const node = selected.value
   if (!canWrite.value || !node) return
   const spec = specOf(node)
+  // 结构树的 path 是派生量（父.名 / 父[i]），写库前统一重算一遍
+  recomputePaths(fieldRows.value)
   const fields = fieldRows.value
     .map((f) => {
       const name = String(f.name || '').trim()
@@ -3395,6 +3508,12 @@ function applyFields() {
       } else if (clean === 'cast' && cleanTo) {
         row.clean_arg = { to: cleanTo }
       } else delete row.clean_arg
+      // 输入结构树：子结构递归写回 children（空则删键，不留空数组）
+      const kids = serializeTree(f.children)
+      if (kids.length) row.children = kids
+      else delete row.children
+      if (f.kind === 'group' || f.kind === 'list') row.kind = f.kind
+      else delete row.kind
       return row
     })
     .filter(Boolean)
@@ -3480,24 +3599,34 @@ function setTestDataRows(rows, columns) {
   testDataDraft.value = rows.length ? JSON.stringify(rows.slice(0, 20), null, 2) : ''
 }
 
-// 粘贴 JSON → 校验后写进节点 spec.samples
-function applyTestDataDraft() {
+// 粘贴 JSON → 校验后写进节点 spec.samples，并按第一条记录自动生成结构（用户 22:45 第 1 点）
+async function applyTestDataDraft() {
   const node = selected.value
   if (!canWrite.value || !node) return
+  if (!protocolReady.value) {
+    testDataError.value = parseBlockedReason.value || '先在「参数配置」里选择解析协议。'
+    testDataNotice.value = ''
+    return
+  }
   const parsed = parseSampleData(testDataDraft.value)
   if (parsed.error) {
     testDataError.value = parsed.error
+    testDataNotice.value = ''
     return
   }
   testDataError.value = ''
+  // 提示只报结果；行/列细节不在卡片上展示（用户 22:56 第 3 点删掉了「测试数据列」一行）
+  testDataNotice.value = '已解析并保存'
+  uploadedFile.value = null
   const spec = specOf(node)
   spec.samples = parsed.rows
   setTestDataRows(parsed.rows, parsed.columns)
   dirty.value = true
   ElMessage.success(`测试样例已保存到节点（${parsed.rows.length} 行）`)
+  await autoBuildStructure('粘贴的样例')
 }
 
-function clearTestData() {
+async function clearTestData() {
   const node = selected.value
   if (!canWrite.value || !node) return
   const spec = specOf(node)
@@ -3505,41 +3634,224 @@ function clearTestData() {
   dirty.value = true
   setTestDataRows([], [])
   testDataError.value = ''
+  testDataNotice.value = ''
+  // 样例没了，上传回显的文件名也该消失（用户 18:25）
+  uploadedFile.value = null
+  resetSampleInput()
+  // 样例没了，按样例推断出来的结构也不该留着：回到空根 $（用户 23:19）
+  await resetStructureForClearedSample()
 }
 
-// 上传 .json 文件 → 与粘贴走同一套解析
+// 重置原生 file input：同一个文件连续选两次也能触发 change
+function resetSampleInput() {
+  const el = sampleFileInput.value
+  if (el) el.value = ''
+}
+
+/** 切到「上传文件」时的解析门禁与打开文件框的条件（同一份判断，上传区提示也用它）。 */
+function canOpenFilePicker() {
+  return canWrite.value && protocolReady.value && sampleMode.value === 'file'
+}
+
+/**
+ * 在「切到上传文件」这一次用户手势里立刻弹出系统文件框（用户 18:33）。
+ * radio 的 @click 与分组 @change 会先后进来，用时间戳去重，保证一个手势只弹一次；
+ * 只在用户点击时调用——页面初始化、路由切换都不会走到这里，所以不会自己弹。
+ */
+let pickerOpenedAt = 0
+function requestFilePicker() {
+  if (!canOpenFilePicker()) return
+  const now = Date.now()
+  if (now - pickerOpenedAt < 300) return
+  pickerOpenedAt = now
+  // nextTick 之后 v-if 里的 input 才存在；这次 click 仍落在用户激活窗口内，浏览器才允许弹框
+  nextTick(() => {
+    if (!canOpenFilePicker()) return
+    const el = sampleFileInput.value
+    if (el) el.click()
+  })
+}
+
+/** 切换来源：切到上传文件就当场弹框，切回粘贴不弹。 */
+function onSampleModeChange(value) {
+  if (value !== 'file') return
+  requestFilePicker()
+}
+
+// 放置区点击：能写才开文件框；协议没选/不支持时把原因直接写在上传区，不开框（用户 18:25）
+function onDropzoneClick() {
+  if (!canWrite.value) return
+  if (!protocolReady.value) {
+    testDataError.value = parseBlockedReason.value || '先在「参数配置」里选择解析协议。'
+    testDataNotice.value = ''
+    return
+  }
+  const el = sampleFileInput.value
+  if (el) el.click()
+}
+
+// 拖进来的文件与 file input 走同一条路径（多文件按列表顺序体检，用户 22:45 第 2 点）
+async function onSampleDrop(event) {
+  if (!canWrite.value || !protocolReady.value) {
+    onDropzoneClick()
+    return
+  }
+  const files = event && event.dataTransfer ? event.dataTransfer.files : null
+  if (files && files.length) await importSampleFiles(files)
+}
+
+// 文件名后的 ×：删掉刚上传的这个文件，样例一起清（它们就是这个文件解析出来的）
+function dropUploadedFile() {
+  if (!canWrite.value) return
+  const hadSaved = testDataRows.value.length > 0
+  uploadedFile.value = null
+  resetSampleInput()
+  if (hadSaved) clearTestData()
+}
+
 async function onSampleFile(event) {
   const input = event && event.target ? event.target : null
-  const file = input && input.files && input.files[0] ? input.files[0] : null
-  if (input) input.value = ''
+  const files = input && input.files ? Array.from(input.files) : []
+  resetSampleInput()
+  if (!files.length) return
+  await importSampleFiles(files)
+}
+
+// 不限扩展名、也不在前端按大小拦截（用户 18:25）：行数/字节上限由 parseSampleData 判，
+// 格式错误由同一个解析器报原因，不回显文件内容片段。
+//
+// 多文件（用户 22:45 第 1、2 点）：按列表顺序跳过 0 字节 / 读不到 / 解析失败 / 0 条的文件，
+// 取第一个「解析成功且有数据」的文件，只用它的第一条记录生成结构；其余忽略并在卡片上注明取样来源。
+// 全部不可用时给出具体原因，且不动已有结构。
+async function importSampleFiles(fileList) {
   const node = selected.value
-  if (!file || !canWrite.value || !node) return
-  if (!/\.json$/i.test(file.name)) {
-    testDataError.value = '只接受 .json 文件。'
+  if (!canWrite.value || !node) return
+  const files = Array.from(fileList || []).filter(Boolean)
+  if (!files.length) return
+  if (!protocolReady.value) {
+    uploadedFile.value = { name: files[0].name, ok: false, message: parseBlockedReason.value || '先在「参数配置」里选择解析协议。' }
     return
   }
-  if (file.size > SAMPLE_MAX_BYTES) {
-    testDataError.value = `文件超过 ${Math.round(SAMPLE_MAX_BYTES / 1024)} KB。`
-    return
-  }
-  let text = ''
+  sampleImporting.value = true
   try {
-    text = await file.text()
-  } catch (e) {
-    testDataError.value = `读不到文件内容：${errInfo(e).message}`
+    const picked = await firstUsableSample(files)
+    if (!picked.file) {
+      uploadedFile.value = { name: files.map((f) => f.name).join('、'), ok: false, message: picked.reason }
+      testDataError.value = ''
+      testDataNotice.value = ''
+      return
+    }
+    await applySingleSample(picked.file, picked.parsed, picked.skipped, files.length)
+  } finally {
+    sampleImporting.value = false
+  }
+}
+
+/** 逐个体检，返回第一个可用文件；跳过的原因留到「全都不可用」时一句话说明。 */
+async function firstUsableSample(files) {
+  const skipped = []
+  for (const file of files) {
+    if (!Number(file.size)) {
+      skipped.push(`${file.name}（空文件）`)
+      continue
+    }
+    let text = ''
+    try {
+      text = await file.text()
+    } catch (e) {
+      skipped.push(`${file.name}（读不到内容）`)
+      continue
+    }
+    const parsed = parseSampleData(text)
+    if (parsed.error) {
+      skipped.push(`${file.name}（${parsed.error}）`)
+      continue
+    }
+    if (!parsed.rows.length) {
+      skipped.push(`${file.name}（0 条记录）`)
+      continue
+    }
+    return { file, parsed, skipped }
+  }
+  const head = files.length === 1 ? '这个文件不能用来生成结构' : `${files.length} 个文件都不能用来生成结构`
+  return { file: null, skipped, reason: `${head}：${skipped.join('；')}` }
+}
+
+/** 取样文件落地：样例入库 + 自动生成结构（不再需要手动点按钮）。 */
+async function applySingleSample(file, parsed, skipped, total) {
+  const node = selected.value
+  if (!node) return
+  const sample = parsed.rows[0]
+  if (!sample || typeof sample !== 'object' || Array.isArray(sample)) {
+    // 结构不支持：第一条记录不是对象，保留原结构（用户 22:45 第 1 点）
+    uploadedFile.value = { name: file.name, ok: false, message: '结构不支持：第一条记录不是对象，无法推断字段。' }
     return
   }
-  const parsed = parseSampleData(text)
-  if (parsed.error) {
-    testDataError.value = parsed.error
-    return
-  }
-  testDataError.value = ''
+  uploadedFile.value = { name: file.name, ok: true, message: '已解析并保存' }
   const spec = specOf(node)
   spec.samples = parsed.rows
   setTestDataRows(parsed.rows, parsed.columns)
   dirty.value = true
-  ElMessage.success(`已从 ${file.name} 读入 ${parsed.rows.length} 行并保存到节点`)
+  testDataError.value = ''
+  testDataNotice.value = ''
+  const ignored = total > 1 ? `（另有 ${total - 1} 个文件已忽略）` : ''
+  const skipNote = skipped && skipped.length ? `；跳过 ${skipped.join('；')}` : ''
+  await autoBuildStructure(file.name, ignored + skipNote)
+}
+
+/**
+ * 样例被清空/删除后，结构回到空根 $（用户 23:19）。
+ * 手动改过树时先确认，沿用「重新导入=重建」的确认语义；取消则保留现有结构。
+ */
+async function resetStructureForClearedSample() {
+  if (!canWrite.value || !selected.value) return
+  if (!fieldRows.value.length) {
+    applyFields()
+    return
+  }
+  if (treeDirty.value) {
+    try {
+      await ElMessageBox.confirm(
+        '样例已删除，按样例生成的结构也会一起清空。这张结构你可能手动改过。',
+        '清空输入结构？',
+        { type: 'warning', confirmButtonText: '清空结构', cancelButtonText: '保留现在的结构' }
+      )
+    } catch (e) {
+      return
+    }
+  }
+  fieldRows.value.splice(0, fieldRows.value.length)
+  recomputePaths(fieldRows.value)
+  // 结构与样例同源：立刻写回 spec.fields，画布卡片/面板/抽屉三处同时失效重算
+  applyFields()
+  treeDirty.value = false
+}
+
+/**
+ * 导入成功后自动推断结构（用户 22:45 第 1 点：去掉「按第一条样例推断」按钮）。
+ * 用户手动改过树后再次导入要先确认重建；取消则保留现有结构（第 4 点）。仅切换预览不会走到这里。
+ */
+async function autoBuildStructure(source, note = '') {
+  if (!canWrite.value || !selected.value) return
+  const sample = firstSample.value
+  if (!sample || typeof sample !== 'object' || Array.isArray(sample)) return
+  if (treeDirty.value && fieldRows.value.length) {
+    try {
+      await ElMessageBox.confirm(
+        '这张结构按上一条样例生成后你可能手动改过。重新导入会按新样例重建结构，覆盖这些改动。',
+        '重建输入结构？',
+        { type: 'warning', confirmButtonText: '重建结构', cancelButtonText: '保留现在的结构' }
+      )
+    } catch (e) {
+      return
+    }
+  }
+  const fresh = buildFromSample(sample)
+  fieldRows.value.splice(0, fieldRows.value.length, ...fresh)
+  recomputePaths(fieldRows.value)
+  applyFields()
+  treeDirty.value = false
+  ElMessage.success(`已按第一条样例生成 ${countNodes(fresh)} 个节点${note}`)
 }
 
 // 用测试数据的列当输入结构（字段清单）
@@ -3619,7 +3931,9 @@ async function loadResourceVersions(resourceId) {
     const rows = arrayOf(data?.items ?? data)
     resourceVersions.value = rows
       .map((v) => {
-        const id = String(v?.id || '')
+        // 后端 GET /resources/{rid}/versions 的每项键是 resource_version_id（没有 id）：
+        // 读 v.id 会让每行都被下面的 .filter 丢掉，页面永远显示“还没有可引用的版本”（F04）
+        const id = String(v?.resource_version_id || '')
         const no = v?.version_no ?? ''
         const sha256 = String(v?.sha256 || '')
         // 列表上只露前 8 位便于辨认，spec 里要落整段摘要（契约 :919）
@@ -3828,27 +4142,15 @@ async function pickDatasourceTable(name) {
   }
 }
 
-// ── 输出 / 资源表节点的「数据源」来源（写进 spec.source，不改后端 schema）──
-// 后端保存校验（model.py `_resource_spec_problems`）要求资源节点必须引用资源版本，
-// 数据源直连不能当可发布的资源节点；这里只把选择结果存进 spec.source，
-// 面板上明确提示先在「资源表」页把表物化成资源版本。
-function sourceNodeKind() {
-  // 资源节点的 spec 是四键闭集，数据源只作引导，不能把 source 写进 spec；只有输出节点存 source
-  return selType.value === 'output' ? 'output' : ''
+// ── 输出 / 资源表节点的「数据源」入口 ────────────────────────────────────
+// 后端 model.py 的 SPEC_KEYS_BY_TYPE 是闭集（output 只收 fields / note，resource 只收四键），
+// 未知键直接拒绝。数据源与表只是面板上“去哪儿取结构”的入口：选完把结构快照写进
+// spec.fields（output），不落 spec.source / spec.columns（F05）。资源节点必须引用不可变资源版本。
+function persistSource() {
+  // 兼容旧调用点：数据源选择不再持久化进 spec（结构由 persistOutputColumns → spec.fields 承担）
 }
 
-function persistSource(patch) {
-  if (!canWrite.value || !selected.value) return
-  if (!sourceNodeKind()) return
-  const spec = specOf(selected.value)
-  const src = spec.source && typeof spec.source === 'object' ? { ...spec.source } : {}
-  src.kind = 'datasource'
-  Object.assign(src, patch)
-  spec.source = src
-  dirty.value = true
-}
-
-// 输出节点的结构 = 所选数据源表的字段（面板只读展示，写进 spec.columns）
+// 输出节点的结构 = 所选数据源表的字段快照（写进 spec.fields，符合后端闭集）
 function persistOutputColumns() {
   if (!canWrite.value || !selected.value) return
   if (selType.value !== 'output') return
@@ -3859,8 +4161,8 @@ function persistOutputColumns() {
     nullable: c.nullable !== false,
     key: c.key || '',
   }))
-  if (cols.length) spec.columns = cols
-  else delete spec.columns
+  if (cols.length) spec.fields = cols
+  else delete spec.fields
   // 新读到表结构时先全选；已有声明则按声明勾选
   syncOutputPicked(spec)
   dirty.value = true
@@ -3937,7 +4239,42 @@ const NODE_INTROS = {
   output: '只引用数据源表；输出字段取末端虚拟表结构的可选子集，不能新增字段。',
   end: '整图终点，只有输入端口，可删除；不参与编译。',
 }
-const nodeIntro = computed(() => NODE_INTROS[selType.value] || '')
+// 概览文案按行渲染：算子节点在绑定算子后要显示该算子的真实描述与入/出参摘要（用户 00:04）
+const nodeIntroLines = computed(() => {
+  if (selType.value === 'operator') return operatorIntroLines.value
+  const text = NODE_INTROS[selType.value] || ''
+  return text ? [text] : []
+})
+const nodeIntro = computed(() => nodeIntroLines.value.join('\n'))
+
+// 已绑定算子时的概览：算子名/分类/版本 + 文档 + 入参、出参个数与类型摘要。
+// 描述一律取后端详情（doc/description），没有就退回名称+元信息，绝不编造业务含义。
+const operatorIntroLines = computed(() => {
+  if (selType.value !== 'operator') return []
+  const op = currentOp(selected.value)
+  if (!op) return [NODE_INTROS.operator]
+  const detail = operatorDetail.value
+  const version = currentOpVersion(selected.value) || 1
+  const name = String(detail?.name || op)
+  const doc = String(detail?.doc || detail?.description || '').trim()
+  const category = String(detail?.category_name || '').trim()
+  const kind = String(detail?.kind || '').trim()
+  const meta = [category, kind].filter(Boolean).join(' · ')
+  const head = doc
+    ? `${name}${meta ? `（${meta}）` : ''}：${doc}`
+    : [name, meta, `v${version}`].filter(Boolean).join(' · ')
+  const fmt = (rows) => {
+    if (!rows.length) return '无'
+    const shown = rows.slice(0, 4).map((r) => (r.type ? `${r.name}:${r.type}` : String(r.name || '')))
+    return `${shown.join('、')}${rows.length > 4 ? '…' : ''}`
+  }
+  const inputs = operatorInputSpecs.value
+  const outputs = operatorOutputRows.value
+  const io = `入参 ${inputs.length ? `${inputs.length} 个（${fmt(inputs)}）` : '无'} · 出参 ${
+    outputs.length ? `${outputs.length} 个（${fmt(outputs)}）` : '无'
+  }`
+  return [head, io]
+})
 
 // 解析协议下拉：只有 JSON 有真实解析；其余按设计 §4.2 属未支持能力，仅做明确提示，不写 spec。
 // 能力矩阵在 dfc/runtime/operators/capabilities.py（input.protobuf=false 等）：这些
@@ -3950,50 +4287,39 @@ const PROTOCOL_OPTIONS = [
   { value: 'avro', label: 'Apache Avro · 本版本不支持', disabled: true },
 ]
 const protocolDraft = ref('none')
-const parseTesting = ref(false)
-const parseTestError = ref('')
-const parseTestNotice = ref('')
 
 function onProtocolChange(value) {
   protocolDraft.value = PROTOCOL_OPTIONS.some((p) => p.value === value) ? value : 'none'
-  parseTestError.value = ''
-  parseTestNotice.value = ''
+  // 协议变了，之前那次解析的结论不再可信：清掉结果文案（已保存的样例保留在 spec.samples 里）
+  testDataError.value = ''
+  testDataNotice.value = ''
 }
-
-// 解析测试：JSON 真实解析；其它协议在设计闭集里没有位置，明确报未支持而不是假装解析成功。
-async function runParseTest() {
-  parseTestError.value = ''
-  parseTestNotice.value = ''
-  const text = String(sampleDraft.value || '').trim()
-  if (!text) {
-    parseTestError.value = '先粘贴或上传一份样例。'
-    return
-  }
-  if (protocolDraft.value !== 'none' && protocolDraft.value !== 'json') {
-    const label = PROTOCOL_OPTIONS.find((p) => p.value === protocolDraft.value)?.label || protocolDraft.value
-    parseTestError.value = `设计 §4.2 的 input.spec 闭集只有 fields / samples，没有 ${label} 解析描述；本版本不解析，也不会写进 spec。`
-    return
-  }
-  parseTesting.value = true
-  try {
-    const parsed = parseSampleData(text)
-    if (parsed.error) {
-      parseTestError.value = parsed.error
-      return
-    }
-    parseTestNotice.value = `解析成功：${parsed.rows.length} 行、${parsed.columns.length} 列（${parsed.columns.join(' / ')}）。`
-  } catch (e) {
-    parseTestError.value = `解析失败：${errInfo(e).message}`
-  } finally {
-    parseTesting.value = false
-  }
-}
+// 「解析测试」按钮与 runParseTest 已删除（用户 18:21「都删了」）：解析入口只剩「测试数据」卡的「解析并保存」。
 
 // 模板用 sample* 命名，内部复用测试样例状态，避免两套 ref
 const sampleDraft = testDataDraft
 const sampleRows = testDataRows
-const sampleColumns = testDataColumns
 const sampleError = testDataError
+const sampleNotice = testDataNotice
+const sampleFileInput = ref(null)
+// 上传回显：{ name, ok, message }，文件名 + 解析结果同一行展示（用户 18:25）
+const uploadedFile = ref(null)
+// 多文件导入进行中：禁用导入区并显示一行进度（用户 22:45 第 1、2 点）
+const sampleImporting = ref(false)
+// 结构是否被用户手动改过：再次导入要先确认再重建（用户 22:45 第 4 点）
+const treeDirty = ref(false)
+// 样例来源二选一（用户 18:08）：直接粘贴 / 上传文件，互斥；默认粘贴
+const sampleMode = ref('paste')
+// 解析协议取自「参数配置」卡：「无（JSON 数组）」按默认有效处理（lead 18:15）——它本身就承诺 JSON 数组解码，
+// 后端解析器同样接受 none/json；只有未知/空值或已标灰协议才禁用解析动作并给原因
+const protocolReady = computed(() => protocolDraft.value === 'none' || protocolDraft.value === 'json')
+const parseBlockedReason = computed(() => {
+  // 未选协议（空值或将来新增的未知值）才提示先选；「协议不支持」另起一支
+  if (!protocolDraft.value) return '先在「参数配置」里选择解析协议，再解析样例。'
+  if (!protocolReady.value) return '该协议本版本不支持解析，请改选 JSON。'
+  if (sampleMode.value === 'file') return '上传模式：选中文件时已解析并保存，无需再点。'
+  return ''
+})
 const sampleSaving = testDataSaving
 const applySampleDraft = applyTestDataDraft
 const clearSamples = clearTestData
@@ -4007,6 +4333,41 @@ const sampleBytes = computed(() => {
 })
 
 // 按测试数据的列生成入口结构：只补不存在的字段，类型默认文本（无法从样例可靠推断）
+// 缩略图/按钮 → 打开结构树抽屉
+function openTree() {
+  if (!selected.value) return
+  treeOpen.value = true
+}
+
+// 画布输入节点卡片里的「查看字段结构」入口：先选中该节点，再打开它的结构树抽屉（用户 23:22）
+function openStructure(id) {
+  const nid = String(id || '')
+  if (!nid) return
+  if (selectedId.value !== nid) onSelect(nid)
+  treeOpen.value = true
+}
+
+// 抽屉里改完结构：重算 path 再写回 spec.fields（applyFields 里已含 dirty 标记）
+function onTreeChange() {
+  recomputePaths(fieldRows.value)
+  applyFields()
+  // 手动改过树：再次导入要先确认再重建（用户 22:45 第 4 点）
+  treeDirty.value = true
+}
+
+/**
+ * 抽屉底部「保存」（用户 23:29 第 2 点）：编辑器已校验过字段名，这里只负责写回草稿，
+ * 抽屉不关、可继续编辑；真正提交后端仍走整张草稿的保存/发布。
+ */
+function onTreeSave() {
+  if (!canWrite.value) return
+  recomputePaths(fieldRows.value)
+  applyFields()
+  treeDirty.value = false
+  ElMessage.success('结构已保存到草稿，记得保存整张草稿')
+}
+
+// 旧的「按测试数据生成」：只补缺失的顶层字段（保留给脚本级断言与兼容调用）
 function fieldsFromSamples() {
   if (!canWrite.value || !selected.value) return
   const seen = new Set(fieldRows.value.map((f) => String(f.name || '').trim()).filter(Boolean))
@@ -4188,13 +4549,35 @@ function applyOutputMode(mode) {
   outputMode.value = mode === 'upstream' ? 'upstream' : 'datasource'
   syncOutputPicked(selected.value ? specOf(selected.value) : {})
 }
-// 末端虚拟表 = 画布上最右的、已定义字段的虚拟表
+// 末端虚拟表 = 沿 from→to 反向（to→from）从输出节点向上游找到的最近一张已定义字段的虚拟表。
+// 早先按不存在的 position.x 排序取数组末位，既不是图祖先也不稳定，输出字段会指向另一条支路（F20）。
 const outputUpstreamFields = computed(() => {
-  const vt = nodes.value
-    .filter((n) => n.type === 'vtable' && Array.isArray(n?.spec?.fields) && n.spec.fields.length)
-    .sort((a, b) => (a?.position?.x || 0) - (b?.position?.x || 0))
-  const last = vt[vt.length - 1]
-  return last ? last.spec.fields : []
+  const start = selected.value && selected.value.type === 'output' ? selected.value.id : ''
+  const byId = new Map(nodes.value.map((n) => [String(n?.id || ''), n]))
+  const incoming = new Map()
+  for (const e of edges.value) {
+    const to = String(e?.to || '')
+    const from = String(e?.from || '')
+    if (!to || !from) continue
+    if (!incoming.has(to)) incoming.set(to, [])
+    incoming.get(to).push(from)
+  }
+  const seen = new Set()
+  const queue = start ? [start] : []
+  while (queue.length) {
+    const current = String(queue.shift() || '')
+    if (!current || seen.has(current)) continue
+    seen.add(current)
+    for (const from of incoming.get(current) || []) {
+      const node = byId.get(from)
+      if (!node) continue
+      if (node.type === 'vtable' && Array.isArray(node?.spec?.fields) && node.spec.fields.length) {
+        return node.spec.fields
+      }
+      queue.push(from)
+    }
+  }
+  return []
 })
 const outputPool = computed(() => {
   if (outputMode.value !== 'upstream') return dsColumns.value
@@ -4290,6 +4673,20 @@ async function openResourcePreview() {
     resourcePreview.loading = false
   }
 }
+
+// /models/:id 之间跳转复用同一组件（不重新挂载）：不重载就会把 A 模型的画布留在屏幕上，
+// 而保存/发布用的是 B 的 id 与 A 的 draft_revision，等于把 A 的节点写进 B（F07）
+watch(id, () => {
+  selectedId.value = ''
+  selectedEdgeId.value = ''
+  dirty.value = false
+  model.value = {}
+  draftRevision.value = null
+  nodes.value = []
+  edges.value = []
+  versions.value = []
+  reload()
+})
 
 onMounted(() => {
   reload()
@@ -4449,7 +4846,7 @@ onBeforeUnmount(() => {
 }
 .wb-canvas { flex: 1 1 auto; min-width: 0; position: relative; display: flex; min-height: 0; }
 .wb-panel {
-  /* 360–420px 自适应：列定义、参数卡片和底部操作条都要在这一栏里不被挤压 */
+  /* 360–420px 自适应：列定义和参数卡片都要在这一栏里不被挤压 */
   width: clamp(360px, 28vw, 420px);
   flex: 0 0 clamp(360px, 28vw, 420px);
   max-width: 420px;
@@ -4507,7 +4904,6 @@ onBeforeUnmount(() => {
 .panel-dot-operator { background: #7c3aed; }
 .panel-dot-output { background: #16a34a; }
 .panel-dot-end { background: #f59e0b; }
-.panel-id { font-size: 11px; color: var(--dfc-text-3); max-width: 96px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .panel-node { flex: 1 1 auto; min-width: 0; margin-left: 8px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .in-rows { display: flex; flex-direction: column; gap: 4px; }
 .in-row { display: flex; align-items: baseline; gap: 8px; font-size: 12px; line-height: 1.6; }
@@ -4547,13 +4943,7 @@ onBeforeUnmount(() => {
 .clean-select { width: 92px; }
 .grow { flex: 1 1 auto; min-width: 0; }
 .link-line { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; margin-bottom: 6px; }
-.sample-box {
-  margin-top: 8px;
-  padding: 8px 10px;
-  border: 1px solid var(--dfc-line);
-  border-radius: 8px;
-  background: var(--dfc-surface-2);
-}
+.sample-cols-line { margin: -2px 0 8px; }
 .file-input { font-size: 12px; max-width: 100%; }
 .file-hint { margin-top: 4px; }
 .ds-cols {
@@ -4831,22 +5221,38 @@ onBeforeUnmount(() => {
 .cfg-card-body .el-alert { margin-top: 0; }
 .cfg-card-body .el-alert { padding: 8px 10px; border-radius: var(--dfc-radius-sm); }
 .cfg-card-body .el-alert__title { font-size: 12px; line-height: 1.55; }
-.cfg-overview .cfg-card-head { background: var(--dfc-primary-soft); border-bottom-color: var(--dfc-primary-line); }
-.cfg-overview .cfg-card-title { color: var(--dfc-primary); }
+.cfg-basic .cfg-card-head { background: var(--dfc-primary-soft); border-bottom-color: var(--dfc-primary-line); }
+.cfg-basic .cfg-card-title { color: var(--dfc-primary); }
+/* 窄标签栅格：基本信息卡与输入节点的「参数配置」卡共用（用户 18:21：两卡对齐一致）。
+   标签与取值统一贴左（用户 2026-12-06：都靠左，不要居中）；标签列 76px→48px、列间距 10px→4px（用户 17:53：再靠左一点） */
+.cfg-basic .form-grid > .field-label,
+.cfg-params .form-grid > .field-label { text-align: left; padding-right: 0; }
+.cfg-basic .form-grid,
+.cfg-params .form-grid { grid-template-columns: 48px minmax(0, 1fr); column-gap: 4px; }
 .cfg-overview .node-intro { margin: 0; background: var(--dfc-surface-2); }
-.cfg-type-badge {
-  flex: 0 0 auto;
-  padding: 0 8px;
-  border: 1px solid var(--dfc-primary-line);
-  border-radius: 999px;
-  background: var(--dfc-surface);
-  color: var(--dfc-primary);
-  font-size: 11px;
-  line-height: 18px;
-  white-space: nowrap;
-}
+.cfg-overview .node-intro-line { margin: 0; }
+.cfg-overview .node-intro-line + .node-intro-line { margin-top: 4px; color: var(--dfc-text-3); font-size: 11px; }
+/* 基本信息里的只读值（ID，标签只显示「ID」，48px 够用即不必缩写）：单行省略，长 ID 不撑破 48px 标签栅格 */
+.basic-value { min-width: 0; font-size: 12px; color: var(--dfc-text-2); line-height: 1.5; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .cfg-file-row { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
-.cfg-file-row .file-input { flex: 1 1 160px; min-width: 0; }
+/* 原生 file input 只作触发器（外观交给面板同款 el-button size="small"，用户 18:02 第 1 点） */
+.cfg-file-row .file-input { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip: rect(0 0 0 0); border: 0; opacity: 0; pointer-events: none; }
+/* 已保存行数/字节在左、来源切换在右（用户 18:02 第 2 点） */
+.cfg-file-status { min-width: 0; }
+/* 上传文件：整块区域可点可拖，不再单独给按钮（用户 18:25） */
+.cfg-dropzone { display: flex; align-items: center; justify-content: center; width: 100%; min-height: 84px; padding: 10px 12px; border: 1px dashed var(--dfc-line-strong); border-radius: var(--dfc-radius-xs); background: var(--dfc-surface-2); cursor: pointer; transition: border-color .15s, background .15s; }
+.cfg-dropzone:hover { border-color: var(--dfc-primary); background: var(--dfc-primary-soft); }
+.cfg-dropzone.is-disabled { cursor: not-allowed; opacity: .6; }
+.cfg-dropzone-text { font-size: 12px; line-height: 1.6; color: var(--dfc-text-2); text-align: center; }
+.cfg-dropzone-text.is-error { color: var(--dfc-danger); }
+.cfg-file-chip-row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-top: 8px; }
+.cfg-file-name { min-width: 0; max-width: 240px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.cfg-file-x { min-height: 0; padding: 0 2px; font-size: 14px; line-height: 1; }
+/* 解析结果与「解析并保存」同行：失败 error 色、成功 success 色（用户 18:02 第 4 点） */
+.cfg-inline-result { font-size: 12px; line-height: 1.5; min-width: 0; }
+.cfg-inline-result.is-error { color: var(--dfc-danger); }
+.cfg-inline-result.is-ok { color: var(--dfc-success); }
+.cfg-inline-result.is-muted { color: var(--dfc-text-2); }
 .cfg-btn-row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 .cfg-danger-link { color: var(--dfc-danger); }
 .cfg-empty {
@@ -4880,19 +5286,4 @@ onBeforeUnmount(() => {
 .cfg-danger-copy { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
 .cfg-danger-label { font-size: 12px; font-weight: 600; color: var(--dfc-text); }
 .cfg-danger .panel-hint { color: var(--dfc-text-3); }
-.panel-foot {
-  flex: 0 0 auto;
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 10px;
-  padding: 10px 14px;
-  border-top: 1px solid var(--dfc-line);
-  background: var(--dfc-surface);
-}
-.panel-foot-status { min-width: 0; font-size: 11.5px; color: var(--dfc-text-3); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.panel-foot-status.is-dirty { color: var(--dfc-warn); }
-.panel-foot-actions { display: flex; align-items: center; gap: 8px; flex: 0 0 auto; }
-/* 正文滚动时给底部操作条一点上浮阴影，滚动截断处更清楚 */
-.panel-foot { position: relative; z-index: 1; box-shadow: 0 -6px 14px rgba(15, 23, 42, 0.05); }
 </style>
