@@ -62,7 +62,7 @@ SELECT last_archived_wal, last_archived_time, archived_count, failed_count,
 
 页面只允许授权、非敏感、白名单只读观察；现有pg_archive实现不自动批准原始archive_command、target_dir或命令正则脱敏策略，不导出任意路径。PG配置仍由DBA部署源控制。
 
-archive_timeout只是切段条件，不是RPO保证；低业务量也可能增加完整WAL段存储预算。生产PG17与开发PG19/Windows报告不能互相代替，手工回填pg_wal不证明restore_command自动取回合格。完整链、独立故障域、TLS验证及端到端RPO/RTO仍按[差异文档](../../docs/impl/文档与实现差异.md)保留缺口，不自动清理归档实物。
+archive_timeout只是切段条件，不是RPO保证；低业务量也可能增加完整WAL段存储预算。生产基线为 **PostgreSQL 19**（用户 2026-12-07 确认实际部署即 19.0）；17.12 兼容性已按 `deploy/evidence/task27-pg17-compat.txt` 在 WSL 隔离实例验证，不再作为生产门槛。不同版本/平台的报告不能互相代替，手工回填pg_wal不证明restore_command自动取回合格。完整链、独立故障域、TLS验证及端到端RPO/RTO仍按[差异文档](../../docs/impl/文档与实现差异.md)保留缺口，不自动清理归档实物。
 
 ## Windows / PG19 的 restore_command 可用写法（2026-12-03 实测）
 

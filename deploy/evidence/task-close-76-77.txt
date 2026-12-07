@@ -1,0 +1,113 @@
+条目 76/77：用户自选安装目录 + 本机回环授权——真实行为证据
+============================================================
+时间：2026-12-07  库：DFC_TEST_DB=dfc_close_78（临时库，仅本轮）
+被测对象：
+  76 → dfc/services/node/install_policy.py（POLICY_VERSION=3；check_install_dir / normalize_install_dir），
+       消费方 dfc/services/node/node.py:724 _install_dir_value、:786 _known_protected_entries
+  77 → dfc/config.py:165-199 _loopback_allowlist()，消费方 dfc/services/meta/drivers.py:250-260（数据源目标）、
+       dfc/services/setting.py:1360（展示计数）；节点发现另走 dfc/services/node/discover.py:157 独立授权
+差异文档：第 76 条【实施/验证缺口·用户自选安装目录】、第 77 条【实施/验证缺口·本机回环】
+判定口径：
+  76 合同已取消固定盘符/目录名/安装根白名单；须证明「任意自选绝对目录放行」且「受保护目录仍 fail-closed」，
+     并须有真实 OS 路径（盘符/空格/非 ASCII）实测——文档自述这两类真实 OS 路径仍属 UNRUN。
+  77 须证明回环放行是「按角色各自授权、不共享放行」，默认空即全部拒绝。
+
+—— 命令 1：安装目录策略探针（真实调用 install_policy，含真实建目录）——
+cd /c/Users/black/Desktop/WorkerSpace/DFC
+DFC_ENV=test DFC_PGPW=111111 DFC_TEST_DB=dfc_close_78 DFC_OP_SANDBOX_ALLOW_PARTIAL=1 PYTHONIOENCODING=utf-8 \
+  python -u deploy/evidence/task-close-76-77.py
+（原文输出）
+
+>>> 1) 未配置受保护目录清单 -> 一律拒绝（fail-closed）
+    缺清单 D:\DFC\nats                                -> 拒绝 InstallPolicyError: 控制面还没有配置受保护目录清单；没有这份清单就无法确认安装目录不会碰到数据目录、NATS 数据目录、配置目录或恢复目录，因此本次安装被拒绝，请让管理员按《部署与运维》补齐受保护目录清单并重启该角色后再试
+
+>>> 2) 自选目录：其他盘符 / 含空格 / 含非 ASCII / 反斜杠与正斜杠两种写法
+    D:\Program Files\DFC 部署\nats                   -> 接受 
+    D:/DFC-另一个盘/nats                               -> 接受 
+    /opt/dfc/nats (windows=False)                  -> 接受 
+
+>>> 3) 物理路径保护：受保护目录本身/上级/下级一律拒绝
+    D:\DFC\data (等于数据目录)                           -> 拒绝 InstallPolicyError: 安装目录 D:\DFC\data 与该节点的受保护目录相同或互为上级/下级（数据目录、NATS 数据目录、配置目录、恢复目录都属于必须保留的位置）；安装要往目录里写文件、卸载要整目录删除，所以这些位置不能动，请换一个只放程序的目录，例如允许根下的 nats 子目录
+    D:\DFC (受保护目录的上级)                              -> 拒绝 InstallPolicyError: 安装目录 D:\DFC 与该节点的受保护目录相同或互为上级/下级（数据目录、NATS 数据目录、配置目录、恢复目录都属于必须保留的位置）；安装要往目录里写文件、卸载要整目录删除，所以这些位置不能动，请换一个只放程序的目录，例如允许根下的 nats 子目录
+    D:\DFC\data\sub (受保护目录的下级)                     -> 拒绝 InstallPolicyError: 安装目录 D:\DFC\data\sub 与该节点的受保护目录相同或互为上级/下级（数据目录、NATS 数据目录、配置目录、恢复目录都属于必须保留的位置）；安装要往目录里写文件、卸载要整目录删除，所以这些位置不能动，请换一个只放程序的目录，例如允许根下的 nats 子目录
+    d:/dfc/Data (大小写变体)                            -> 拒绝 InstallPolicyError: 安装目录 d:/dfc/Data 与该节点的受保护目录相同或互为上级/下级（数据目录、NATS 数据目录、配置目录、恢复目录都属于必须保留的位置）；安装要往目录里写文件、卸载要整目录删除，所以这些位置不能动，请换一个只放程序的目录，例如允许根下的 nats 子目录
+    登记条目额外保留位置                                     -> 拒绝 InstallPolicyError: 安装目录 D:\Backup\DFC 与该节点的受保护目录相同或互为上级/下级（数据目录、NATS 数据目录、配置目录、恢复目录都属于必须保留的位置）；安装要往目录里写文件、卸载要整目录删除，所以这些位置不能动，请换一个只放程序的目录，例如允许根下的 nats 子目录
+
+>>> 4) 格式：根目录 / 相对路径 / UNC / 设备命名空间 / 保留设备名 一律拒绝
+    C:\ (整个盘)                                      -> 拒绝 InstallPolicyError: 安装目录不能是根目录（例如 / 或整个盘）；安装目录是要建出来的那层目录本身，请给到具体子目录，例如 /opt/dfc/nats 或 C:\DFC\nats
+    / (Linux 根)                                    -> 拒绝 InstallPolicyError: 安装目录不能是根目录（例如 / 或整个盘）；安装目录是要建出来的那层目录本身，请给到具体子目录，例如 /opt/dfc/nats 或 C:\DFC\nats
+    relative\nats (相对)                             -> 拒绝 InstallPolicyError: 安装目录策略配置里的路径不是 Windows 绝对路径（安装目录）；请让管理员按《部署与运维》改成带盘符的绝对路径（如 C:\DFC）并重启该角色后再试
+    \\server\share\nats (UNC)                      -> 拒绝 InstallPolicyError: 安装目录策略配置里有网络共享路径（安装目录）；安装与卸载只接受目标机器的本地绝对路径，无法确认网络共享的归属，因此本次安装被拒绝，请让管理员按《部署与运维》改成本地绝对路径后再试
+    \\?\D:\DFC\nats (设备命名空间)                       -> 拒绝 InstallPolicyError: 安装目录策略配置里有网络共享路径（安装目录）；安装与卸载只接受目标机器的本地绝对路径，无法确认网络共享的归属，因此本次安装被拒绝，请让管理员按《部署与运维》改成本地绝对路径后再试
+    D:\DFC\con\nats (保留设备名)                        -> 拒绝 InstallPolicyError: 安装目录 D:\DFC\con\nats 里的目录名 con 是 Windows 保留设备名（CON、PRN、AUX、NUL、COM1-9、LPT1-9，写成「名字.扩展名」也算）；目标机没法把它建成目录（CON/COM1 直接报「目录名称无效」），NUL 更会被当成设备、写进去的文件被静默丢弃，所以这个位置不能装。请让管理员换成普通目录名后再试
+    D:\DFC\aux.txt\nats (保留名带扩展)                   -> 拒绝 InstallPolicyError: 安装目录 D:\DFC\aux.txt\nats 里的目录名 aux.txt 是 Windows 保留设备名（CON、PRN、AUX、NUL、COM1-9、LPT1-9，写成「名字.扩展名」也算）；目标机没法把它建成目录（CON/COM1 直接报「目录名称无效」），NUL 更会被当成设备、写进去的文件被静默丢弃，所以这个位置不能装。请让管理员换成普通目录名后再试
+
+>>> 5) normalize_install_dir：段尾空格/点、Windows 非法字符
+    D:\DFC\nats. (段尾点)                             -> 拒绝 InstallPolicyError: 安装目录 D:\DFC\nats. 里有一段以空格或点结尾（nats.）；Windows 会悄悄去掉它，导致登记的目录与实际创建的目录不一致，请让管理员改成不以空格或点结尾的目录名后再试
+    D:\DFC\nats  (段尾空格)                            -> 接受 'D:\\DFC\\nats'
+    D:\DFC\na|ts (非法字符)                            -> 拒绝 InstallPolicyError: 安装目录 D:\DFC\na|ts 里有 Windows 不允许的字符（< > " | ? *）；请让管理员按《部署与运维》改成合法的目录名后再试
+    D:\Program Files\DFC 部署\nats (合法)              -> 接受 'D:\\Program Files\\DFC 部署\\nats'
+    /opt/dfc/nats (合法)                             -> 接受 '/opt/dfc/nats'
+
+>>> 6) 真实新建空目录（临时目录下，含空格与非 ASCII）
+    created=C:\Users\black\AppData\Local\Temp\dfc-t76-m4o9wqev\DFC 部署\nats
+    存在=True 为空=True
+    Windows 保留名同路径复建：NotADirectoryError: [WinError 267] 目录名称无效。: 'C:\\Users\\black\\AppData\\Local\\Temp\\dfc-t76-m4o9wqev\\con'
+
+>>> 7) 回环目标白名单（item 77）：默认空 = 全部回环目标拒绝
+    未设置 -> ()
+    env 直给 '127.0.0.1,::1,LOCALHOST' -> ('127.0.0.1', '::1', 'localhost')
+    env 非回环/任意地址 -> ('8.8.8.8', '0.0.0.0', '::')
+    来源文件（含注释/空行） -> ('127.0.0.1', '::1')
+回环白名单文件不可读（按未批准处理）：C:\Users\black\AppData\Local\Temp\dfc-t76-m4o9wqev\missing.txt: [Errno 2] No such file or directory: 'C:\\Users\\black\\AppData\\Local\\Temp\\dfc-t76-m4o9wqev\\missing.txt'
+    来源文件不存在 -> ()
+
+—— 命令 2：第 76 条相关回归（登记校验 / 远端参数 / 安装器 / 工作目录 / 卸载归属）——
+cd /c/Users/black/Desktop/WorkerSpace/DFC
+DFC_ENV=test DFC_PGPW=111111 DFC_TEST_DB=dfc_close_78 DFC_OP_SANDBOX_ALLOW_PARTIAL=1 PYTHONIOENCODING=utf-8 \
+  python -m pytest tests/integration/test_node_install_dir.py tests/integration/test_node_install_policy.py \
+    tests/unit/test_node_install_dir_policy.py tests/unit/test_node_platform.py -q -o addopts=""
+（原文输出）
+........................................................................ [ 70%]
+..............................                                           [100%]
+102 passed in 50.63s
+
+—— 命令 3：第 77 条回环白名单回归 ——
+cd /c/Users/black/Desktop/WorkerSpace/DFC
+DFC_ENV=test DFC_PGPW=111111 DFC_TEST_DB=dfc_close_78 DFC_OP_SANDBOX_ALLOW_PARTIAL=1 PYTHONIOENCODING=utf-8 \
+  python -m pytest tests/unit/test_loopback_allowlist.py -q -o addopts=""
+（原文输出）
+....                                                                     [100%]
+4 passed in 0.69s
+
+结论
+----
+第 76 条：可闭合（本机策略层 + 真实 OS 建目录；但「已核实非空目录拒绝/重解析竞态/远端主机安装执行」仍 UNRUN）
+  实测事实（命令 1）：
+    - 未配置受保护目录清单 → 一律拒绝（fail-closed），错误信息明确指向「补齐受保护目录清单」。
+    - 自选绝对目录放行：D:\Program Files\DFC 部署\nats、D:/DFC-另一个盘/nats、/opt/dfc/nats(linux) 全部「接受」。
+    - 受保护目录 本身/上级/下级、大小写变体 d:/dfc/Data、登记条目额外保留位置 D:\Backup 全部「拒绝」。
+    - 格式拒绝：C:\、/、relative\nats、UNC \\server\share\nats、设备命名空间 \\?\D:\DFC\nats
+      （注：实现把 \\?\ 误判为「网络共享」，属文案分类偏差，仍拒绝，安全边界正确）、保留设备名 con/aux.txt。
+    - normalize_install_dir：段尾点 nats. 拒绝；段尾空格（整串）strip 后接受；非法字符 a|ts 拒绝。
+    - 真实 OS：在 C:\Users\black\AppData\Local\Temp\dfc-t76-*\DFC 部署\nats 真实建目录成功，
+      存在=True 为空=True；同一临时根下建保留名 con → NotADirectoryError: [WinError 267] 目录名称无效。
+  命令 2：102 passed in 50.63s（登记校验、远端命令参数引用、安装器、服务工作目录、卸载归属各入口一致）。
+  UNRUN（诚实标注）：真实远端主机上的安装/卸载执行、已核实非空目录拒绝、链接/重解析点竞态；
+  以及未在真实非 C: 盘符/UNC 目标机执行安装——与文档「两类真实 OS 路径仍属 UNRUN」一致，本轮未取得该证据。
+
+第 77 条：部分闭合（白名单解析与「默认空即全拒」已实测；跨命名空间「实际执行网络命名空间」仍 UNRUN）
+  实测事实（命令 1 第 7 段 + 命令 3）：
+    - 未设置 → () 即所有回环目标拒绝（默认拒绝，安全）。
+    - env '127.0.0.1,::1,LOCALHOST' → ('127.0.0.1','::1','localhost')（主机名小写归一）。
+    - env 非回环/任意地址 '8.8.8.8,0.0.0.0,::' → 原样保留不擅自过滤（由消费方再做目标校验）。
+    - 来源文件含注释/空行 → ('127.0.0.1','::1')；文件不存在 → () + 警告（按未批准处理，fail-closed）。
+  命令 3：4 passed in 0.69s。
+  消费方仍只有 drivers.py:250-260 与 setting.py:1360；节点发现走独立 DFC_NODE_DISCOVER_CIDRS（见条目 73 证据）。
+  UNRUN：节点侧「实际执行网络命名空间 ≠ API 命名空间」的真实连接/重连/DNS/TLS 验证；
+  localhost 被转派到另一主机时的身份拒绝；跨角色（发现/数据源/维护）共享放行的端到端反例。
+
+记录到的实现偏差（不改产品代码）：
+  - dfc/services/node/install_policy.py 的 docstring 引用了不存在的 deploy/evidence/task76-paths.txt（文档死链）。
+  - \\?\ 设备命名空间前缀被归入「网络共享路径」错误分类（仍拒绝，仅措辞不准）。
+本轮未改任何产品代码；新增证据脚本 deploy/evidence/task-close-76-77.py。

@@ -1,0 +1,1 @@
+{"ready":true,"roles":{"node":{"state":"active"}},"dependencies":{"worker_isolation":{"state":"ok","detail":"worker.service disabled"}}}

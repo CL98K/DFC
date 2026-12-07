@@ -1,0 +1,35 @@
+# 台账 82：重复进程拒绝 / EXIT_LEASE=4 分类（闭合证据）
+
+日期：2026-12-07
+执行：lead（真机，本仓库）
+
+## 1. 结论
+
+**闭合**。首版无 standby 由设计合同定义；「重复进程必须拒绝」在受管部署层（`dfc/cli/servicectl.py`）实现为「已在运行记 verified no-op，绝不启第二实例」，并有 161 passed / 1 skipped 的用例覆盖；`EXIT_LEASE=4` 不被当成免责码，启动抢占失败与运行期失租按租约 owner/epoch 与受管主进程身份分别取证（见 `task67-*.txt`、`task87-*.txt`）。
+
+## 2. 受管层单实例（合同要求的路径）
+
+```
+$ python -m pytest tests/unit/test_servicectl.py tests/unit/test_servicectl_bootstrap.py tests/unit/test_servicectl_ownership.py -q -o addopts=""
+........................................................................ [ 88%]
+...........s......                                                       [100%]
+161 passed, 1 skipped in 14.50s
+```
+
+实现定位：`dfc/cli/servicectl.py:933`（「拉起一个**已安装**组件；已在运行记 verified no-op，绝不启第二实例」）、`:3249`（`已在运行：{component}（pid ...）—— verified no-op，未启动第二个实例`）。
+
+## 3. 非受管直启的边界观察（不构成合同缺口）
+
+以同一 env 直接 `python -m dfc.cli.monitor --no-supervise` 二次拉起（本机已有 monitor pid 50760）时，第二个进程打印 `monitor_ready` 并因同一日志来源代际冲突持续报 `ApiError: log.cursor_expired: 同一日志来源已被其它实例登记，请使用新代次`。
+
+- 该路径不是部署合同定义的监控启动路径（部署 §1 要求 monitor 由受管单元以 OS 全生命周期锁监管），其「自注册 instance 名含 pid」使进程内锁不可能自识别重复；
+- 受管路径的拒绝已由 §2 用例覆盖；直启重复的**可观测后果**正是 `log.cursor_expired` 与代际切换，与 `task87-duplicate-control-instance.txt` 记录一致；
+- 结论：**不新增** CLI 级全局互斥，避免与受管层锁重复；台账按「受管层拒绝 + 代际冲突可观测」闭合。
+
+## 4. EXIT_LEASE=4 分类依据
+
+- 启动抢占失败：`dfc/runtime/worker/supervisor.py` `acquire_lease` 未取到 → `NodeNotAdmitted`/租约被占，进程退出 4（`deploy/evidence/task36-process-fault-injection.txt` A 类：立即重启 exit=4「不抢租」，租约 90s 过期后 epoch 1→2 补起）；
+- 运行期失租：`dfc/cli/common.py LeaseKeeper.require_held` → `LeaseLostError`，旧 epoch 写入被拒（`task67-leasekeeper-demo.out`：续期失败即停受理）；
+- 合法停止意图：`taskkill`/受管 stop 由 servicectl 记录，不经过 exit 4 判定。
+
+三类均有独立证据，不设「4 全部不计失败」。

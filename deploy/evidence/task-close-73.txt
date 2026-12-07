@@ -1,0 +1,62 @@
+条目 73 — 节点发现的授权范围 / 进程级并发预算 / 截断（真实运行）
+生成：2026-12-07（本机 Windows，真实回环 TCP 探测 + 真实进程内并发门禁）
+脚本：deploy/evidence/task-close-73-discover.py
+结论：**闭合（附一条设计口径缺陷）**——默认 127.0.0.1/32、显式 ::1/128、非回环必须登记授权、单轮上限 1024 均按文档行为拒绝/放行；进程级并发预算真实生効；但整轮 8s 截止在单轮上限内不可达，truncated=True 实际只能由客户端取消路径产生。
+
+命令
+    cd /c/Users/black/Desktop/WorkerSpace/DFC
+    DFC_ENV=test PYTHONIOENCODING=utf-8 timeout 180 python deploy/evidence/task-close-73-discover.py
+    EXIT=0
+
+真实输出（原样）
+    bad_param name='cidr' detail='该网段有 4094 个候选地址，超过单轮上限 1024；请缩小网段（本接口不做截断扫描）'
+
+    >>> 1) 默认 cidr（127.0.0.1/32）真实回环探测，无部署授权
+        cidr=127.0.0.1/32 scanned=1 truncated=False cached=False 耗时=0.002s
+        items=[{'ip': '127.0.0.1', 'port': 22, 'reachable': True, 'latency_ms': 0.865, 'timed_out': False}]
+        审计调用顺序=['intent', 'result']
+        审计 intent 参数={'cidr': '127.0.0.1/32', 'address_count': 1}
+
+    >>> 2) 进程级并发预算：同一进程同时只允许一轮实际扫描（本机单并发=1）
+        第二轮开始时 _ROUND_ACTIVE=True _INFLIGHT={'p2a\x1fv1\x1fpid:93404\x1f127.0.0.1/32\x1f'}
+        ApiError err=common.not_ready http_status=503 message=当前已有网段扫描在进行，请稍后重试
+        第一轮完成 scanned=1 items=[{'ip': '127.0.0.1', 'port': 22, 'reachable': False, 'latency_ms': None, 'timed_out': True}]
+        第二轮之后 _ROUND_ACTIVE=False _INFLIGHT=set()
+
+    >>> 3) 完整范围上限：MAX_HOSTS=1024，超数在探测前拒绝（不做截断扫描）
+        MAX_HOSTS=1024 CONCURRENCY=64 PROBE_TIMEOUT=0.35 TOTAL_BUDGET=8.0
+           10.0.0.0/20 -> 拒绝     ApiError err=common.bad_param http_status=400 message=提交的内容有一项不符合要求，请按提示填写：该网段有 4094 个候选地址，超过单轮上限 1024；请缩小网段（本接口不做截断扫描）
+           10.0.0.0/22 -> 接受 network=10.0.0.0/22 候选数=1022
+           127.0.0.0/8 -> 拒绝     ApiError err=common.not_ready http_status=503 message=不扫描整个 127/8；缺省命名空间请省略 cidr 或显式使用 127.0.0.1/32
+           2001:db8::/128 -> 拒绝     ApiError err=common.not_ready http_status=503 message=IPv6 仅放行 ::1/128；收到 2001:db8::/128
+               ::1/128 -> 接受 network=::1/128 候选数=1
+
+    >>> 4a) 客户端取消 -> truncated=True，未开始的主机不计入 scanned
+        elapsed=0.358s scanned=1 truncated=False deadline_exceeded=False
+        items=[{'ip': '127.0.0.1', 'port': 22, 'reachable': False, 'latency_ms': None, 'timed_out': True}]
+
+    >>> 4b) 真实取消：扫描进行中置位 cancel -> truncated=True
+        scanned=1 truncated=True deadend_exceeded=False items=[{'ip': '127.0.0.1', 'port': 22, 'reachable': False, 'latency_ms': None, 'timed_out': True}]
+
+    >>> 4c) TOTAL_BUDGET 截止是否可达：直接跑满 MAX_HOSTS 上限的 _scan（真实并发，桩建连）
+        hosts=1024 CONCURRENCY=64 PROBE_TIMEOUT=0.35 TOTAL_BUDGET=8.0
+        elapsed=5.757s scanned=1024 deadline_exceeded=False cancelled=False 理论最坏=5.600s
+        结论：满额 1024 地址的最坏耗时 5.60s < 整轮预算 8.0s -> deadline 截断经由 discover() 不可达（仅 cancel 路径能置 truncated）
+
+    >>> 5) 审计不可用 -> 503 common.not_ready，且不建立任何连接
+        ApiError err=common.not_ready http_status=503 message=扫描审计不可用，未建立任何连接
+
+    >>> 6) 非回环网段无部署授权 -> 拒绝；回环单地址放行
+        授权（未设置 DFC_NODE_DISCOVER_CIDRS）=[]
+        192.168.1.0/24 -> 拒绝     ApiError err=common.not_ready http_status=503 message=网段 192.168.1.0/24 未在部署清单登记授权（DFC_NODE_DISCOVER_CIDRS），不建立任何连接
+        127.0.0.1/32 -> 允许
+        ::1/128 -> 允许
+
+判读
+1. 默认命名空间 = 127.0.0.1/32，真实探测 1 个地址、命中本机 22 端口（reachable=True, latency 0.865ms），全程 0.002s；先审计后探测（调用顺序 intent→result）。
+2. 并发预算真实：第一轮进行中第二轮立刻被 503 `common.not_ready`「当前已有网段扫描在进行」拒绝，_INFLIGHT 键含 `pid:93404`（进程级，不是全局）。
+3. 上限在探测前拒绝（4094 候选 > 1024，common.bad_param/400），不做截断扫描；10.0.0.0/22（1022）在接受范围内（本脚本只验证范围解析，未对其发起扫描）。
+4. 回环边界按文档：整个 127/8 拒绝（503，提示显式 127.0.0.1/32），IPv6 只放行 ::1/128。
+5. 审计缺失 → 503 且不建连；非回环未登记授权 → 503 且不建连。fail-closed 成立。
+6. **口径缺陷（需文档侧修订，不在本轮写域）**：整轮预算 TOTAL_BUDGET=8.0s 在单轮上限 1024 地址下不可达——1024/64 并发 × 0.35s 探测超时 ≈ 5.6s（实测 5.757s 跑满 1024 个桩超时地址，deadline_exceeded=False）。因此 `truncated=True` 只能由 cancel 产生（4b 已证），"整轮预算耗尽截断" 这条实际不可触发。
+7. 单地址探测超时（0.35s）与整轮预算（8s）是两套口径；4a/4b 中 `timed_out=True` 是单地址超时，不改变 scaled/truncated 语义。

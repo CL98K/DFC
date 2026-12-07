@@ -1,0 +1,189 @@
+
+=== 0. 主机与身份 ===
+time_utc      : 2026-12-07T03:39:42Z
+time_local    : 2026-12-07 11:39:42
+computer      : LAPTOP-VRCP42O5
+user          : LAPTOP-VRCP42O5\black
+is_admin      : False
+ps_version    : 5.1.19041.6456
+os            : Microsoft Windows 10 家庭中文版
+root          : C:\Users\black\Desktop\WorkerSpace\DFC
+
+=== 1. WinRM 服务状态（只读） ===
+--- Get-Service WinRM ---
+  
+  
+  Name        : WinRM
+  Status      : Stopped
+  StartType   : Manual
+  DisplayName : Windows Remote Management (WS-Management)
+  
+  
+  
+  exit_code=0
+--- Get-CimInstance Win32_Service -Filter Name='WinRM' ---
+  
+  
+  Name      : WinRM
+  State     : Stopped
+  StartMode : Manual
+  PathName  : C:\Windows\System32\svchost.exe -k NetworkService -p
+  
+  
+  
+  exit_code=0
+
+=== 2. WinRM 监听器（winrm enumerate，只读） ===
+--- winrm enumerate winrm/config/listener ---
+  winrm : WSManFault
+  At C:\Users\black\Desktop\WorkerSpace\DFC\deploy\scripts\task35-winrm-winsw-boundary.ps1:78 char:5
+  +     winrm enumerate winrm/config/listener
+  +     ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+      + CategoryInfo          : NotSpecified: (WSManFault:String) [], RemoteException
+      + FullyQualifiedErrorId : NativeCommandError
+   
+      Message = 客户端无法连接到请求中指定的目标。 请验证该目标上的服务是否正在运行以及是否正在接受请求。 有关目标(通常是 IIS 或 WinRM)上运行的 WS 管理服务，请查阅日志和文档。 如果目标是 WinRM 服务，
+  则在目标上运行以下命令来分析和配置 WinRM 服务: "winrm quickconfig"。 
+  
+  错误编号: -2144108526 0x80338012
+  客户端无法连接到请求中指定的目标。 请验证该目标上的服务是否正在运行以及是否正在接受请求。 有关目标(通常是 IIS 或 WinRM)上运行的 WS 管理服务，请查阅日志和文档。 如果目标是 WinRM 服务，则在目标上运行以下命令来分析
+  和配置 WinRM 服务: "winrm quickconfig"。 
+  exit_code=1
+--- winrm get winrm/config/service/auth（只读） ---
+  winrm : WSManFault
+  At C:\Users\black\Desktop\WorkerSpace\DFC\deploy\scripts\task35-winrm-winsw-boundary.ps1:81 char:5
+  +     winrm get winrm/config/service/auth
+  +     ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+      + CategoryInfo          : NotSpecified: (WSManFault:String) [], RemoteException
+      + FullyQualifiedErrorId : NativeCommandError
+   
+      Message = 客户端无法连接到请求中指定的目标。 请验证该目标上的服务是否正在运行以及是否正在接受请求。 有关目标(通常是 IIS 或 WinRM)上运行的 WS 管理服务，请查阅日志和文档。 如果目标是 WinRM 服务，
+  则在目标上运行以下命令来分析和配置 WinRM 服务: "winrm quickconfig"。 
+  
+  错误编号: -2144108526 0x80338012
+  客户端无法连接到请求中指定的目标。 请验证该目标上的服务是否正在运行以及是否正在接受请求。 有关目标(通常是 IIS 或 WinRM)上运行的 WS 管理服务，请查阅日志和文档。 如果目标是 WinRM 服务，则在目标上运行以下命令来分析
+  和配置 WinRM 服务: "winrm quickconfig"。 
+  exit_code=1
+
+=== 3. WS-Man 客户端连通性（Test-WSMan，只读） ===
+--- Test-WSMan -ComputerName localhost ---
+  Test-WSMan : <f:WSManFault xmlns:f="http://schemas.microsoft.com/wbem/wsman/1/wsmanfault" Code="2150858770" Machine="LA
+  PTOP-VRCP42O5"><f:Message>客户端无法连接到请求中指定的目标。 请验证该目标上的服务是否正在运行以及是否正在接受请求。 有关目标(通常是 IIS 或 WinRM)上运行的 WS 管理服务，请查阅日志和文档。 如果目
+  标是 WinRM 服务，则在目标上运行以下命令来分析和配置 WinRM 服务: "winrm quickconfig"。 </f:Message></f:WSManFault>
+  At C:\Users\black\Desktop\WorkerSpace\DFC\deploy\scripts\task35-winrm-winsw-boundary.ps1:86 char:5
+  +     Test-WSMan -ComputerName localhost
+  +     ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+      + CategoryInfo          : InvalidOperation: (localhost:String) [Test-WSMan], InvalidOperationException
+      + FullyQualifiedErrorId : WsManError,Microsoft.WSMan.Management.TestWSManCommand
+   
+  exit_code=0
+--- Test-WSMan -ComputerName 127.0.0.1 -Port 5986 -UseSSL ---
+  Test-WSMan : <f:WSManFault xmlns:f="http://schemas.microsoft.com/wbem/wsman/1/wsmanfault" Code="2150858770" Machine="LA
+  PTOP-VRCP42O5"><f:Message>客户端无法连接到请求中指定的目标。 请验证该目标上的服务是否正在运行以及是否正在接受请求。 有关目标(通常是 IIS 或 WinRM)上运行的 WS 管理服务，请查阅日志和文档。 如果目
+  标是 WinRM 服务，则在目标上运行以下命令来分析和配置 WinRM 服务: "winrm quickconfig"。 </f:Message></f:WSManFault>
+  At C:\Users\black\Desktop\WorkerSpace\DFC\deploy\scripts\task35-winrm-winsw-boundary.ps1:89 char:5
+  +     Test-WSMan -ComputerName 127.0.0.1 -Port 5986 -UseSSL
+  +     ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+      + CategoryInfo          : InvalidOperation: (127.0.0.1:String) [Test-WSMan], InvalidOperationException
+      + FullyQualifiedErrorId : WsManError,Microsoft.WSMan.Management.TestWSManCommand
+   
+  exit_code=0
+--- TCP 5985/5986 监听检查（Get-NetTCPConnection） ---
+  (空表=无监听)
+  exit_code=0
+
+=== 4. winrm quickconfig -quiet（预期：非管理员被拒） ===
+--- winrm quickconfig -quiet ---
+  在此计算机上，WinRM 未设置为接收请求。
+  必须进行以下更改:
+  
+  启动 WinRM 服务。 
+  将 WinRM 服务类型设置为延迟的自动启动。
+  
+  winrm : 错误: 无法完成一个或多个更新步骤。
+  At C:\Users\black\Desktop\WorkerSpace\DFC\deploy\scripts\task35-winrm-winsw-boundary.ps1:101 char:9
+  +         winrm quickconfig -quiet
+  +         ~~~~~~~~~~~~~~~~~~~~~~~~
+      + CategoryInfo          : NotSpecified: (错误: 无法完成一个或多个更新步骤。:String) [], RemoteException
+      + FullyQualifiedErrorId : NativeCommandError
+   
+  
+  无法更改 WinRM 服务类型: 拒绝访问。  
+  无法启动 WinRM 服务: 拒绝访问。
+  WSManFault
+      Message = 客户端无法连接到请求中指定的目标。 请验证该目标上的服务是否正在运行以及是否正在接受请求。 有关目标(通常是 IIS 或 WinRM)上运行的 WS 管理服务，请查阅日志和文档。 如果目标是 WinRM 服务，
+  则在目标上运行以下命令来分析和配置 WinRM 服务: "winrm quickconfig"。 
+  
+  错误编号: -2144108526 0x80338012
+  客户端无法连接到请求中指定的目标。 请验证该目标上的服务是否正在运行以及是否正在接受请求。 有关目标(通常是 IIS 或 WinRM)上运行的 WS 管理服务，请查阅日志和文档。 如果目标是 WinRM 服务，则在目标上运行以下命令来分析
+  和配置 WinRM 服务: "winrm quickconfig"。 
+  exit_code=1
+--- winrm quickconfig 之后再查服务状态（确认没有被部分修改） ---
+  
+  
+  Name      : WinRM
+  Status    : Stopped
+  StartType : Manual
+  
+  
+  
+  exit_code=0
+
+=== 5. WinSW 制品在位（只读） ===
+--- Get-Command winsw ---
+  (空=不在 PATH)
+  exit_code=0
+--- deploy\winsw 目录内容 ---
+  
+  Name             Length LastWriteTime     
+  ----             ------ -------------     
+  node-service.xml   1961 2026/12/5 20:13:51
+  README.md          2376 2026/12/5 20:35:15
+  SHA256SUMS           84 2026/12/5 20:13:52
+  
+  
+  exit_code=0
+--- deploy\winsw\*.exe 是否存在 ---
+  (无 .exe)
+  exit_code=0
+--- C:\ 下 WinSW*.exe 搜索（深度 4） ---
+  (空=未找到)
+  exit_code=0
+--- Get-Service dfc-*（WinSW 注册的服务） ---
+  (空表=无 dfc 服务)
+  exit_code=0
+
+=== 6. 服务安装权限边界（预期：非管理员 Access denied） ===
+--- sc.exe create dfc-probe-72669（探针服务，binPath=cmd /c exit 0） ---
+  [SC] OpenSCManager 失败 5:
+  
+  拒绝访问。
+  
+  exit_code=5
+--- sc.exe query dfc-probe-72669（确认是否真的被创建） ---
+  [SC] EnumQueryServicesStatus:OpenService 失败 1060:
+  
+  指定的服务未安装。
+  
+  exit_code=1060
+--- sc.exe delete dfc-probe-72669（若被创建则清理；不存在时也会报错） ---
+  [SC] OpenService 失败 1060:
+  
+  指定的服务未安装。
+  
+  exit_code=1060
+--- New-Service 探针（预期被拒） ---
+  EXCEPTION: ServiceCommandException: Service ' (dfc-probe-72669-ns)' cannot be created due to the following error: 拒绝访问。
+  exit_code=0
+
+=== 7. 控制面侧 WinRM 依赖（pywinrm / cryptography） ===
+--- python -c import winrm ---
+  pywinrm 0.5.0
+  cryptography 50.0.2
+  exit_code=0
+
+=== 8. 结论速览 ===
+  WinRM 监听器      : 见第 2/3 节（有输出=可用，WSManFault=无监听）
+  WinSW 二进制      : 见第 5 节（无 .exe=制品缺失，只能验模板与 SHA256SUMS）
+  服务安装权限      : 见第 6 节（Access denied=需要管理员）
+  is_admin          : False

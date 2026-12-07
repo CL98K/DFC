@@ -1,0 +1,125 @@
+任务 88 证据：I/O 树合同 16 项收口（运行期编解码 / 包冻结 / 相关闸门）
+生成时间：2026-12-07 12:08:12
+
+0) 结论
+   - 运行期编解码与包冻结**已实现且有测试**：dfc/runtime/io_adapter.py（dfc-io-tree-v1）、
+     dfc/runtime/step/io_binding.py、dfc/build/compiler.py 冻结 model/io_contract.json、
+     dfc/runtime/connectors/mongodb.py 走 io_binding（read 用 rows_in，write 用 value_out）。
+   - 本轮真实测试：io-tree 合同 + 模型侧 + 构建冻结 + 两种执行隔离共 134 passed。
+   - 尚未验证的仍是**真实端到端**：没有真实外部 Mongo/外部系统驱动一次 decode→作业→encode；
+     也未在真机核 WinSW 三服务与安装首报（第 12/13 项），这两项按 UNRUN 记，不冒充通过。
+   - 前端的双向映射/JSON 编辑器、草稿 restore 与执行恢复材料拆分（第 7/9 项）不在本写域，未核对。
+
+1) 16 项逐项状态（锚点是代码/测试位置；UNRUN 表示没有执行证据）
+   ① input.column 属实际连接首张 vtable：运行期按 node 的 io_binding 定位列（io_binding.bindings_by_node），
+      table 分支按声明顺序取列、不认 fields；「哪张 vtable 是首张」由 model/flow 冻结时决定（非本写域）。
+      → 运行期部分已实现；模型侧归属未核。
+   ② 根及嵌套 sequence 在本轮范围：io_adapter 的 list 类型支持 one/many 两种基数，嵌套容器受 MAX_DEPTH=64 约束，
+      tests/integration/test_io_tree_contract.py 覆盖 list tuple/sequence 与嵌套深度上限。→ 已实现+测试。
+   ③ table/object/标量/tuple/sequence/合法嵌套/空容器都要能跑：同一测试文件参数化覆盖 table、json one/many、
+      标量、tuple、合法嵌套与空容器。→ 已实现+测试（容器齐全性以测试用例为准）。
+   ④ 预算唯一见主架构 §4.2.2：io_adapter 的 MAX_MEMBERS/MAX_TYPE_NODES/MAX_KEY_BYTES/MAX_DOCUMENT_BYTES/
+      MAX_WORKING_SET_BYTES/MAX_DEPTH 是运行期唯一实现，无第二套常量。→ 已实现；文档一致性由文档侧负责。
+   ⑤ 400/422/413 闭集见接口 §9.3：IoAdapterError.public_code/http_status 只产出 common.bad_param=400、
+      model.io_unsupported=422、model.io_value_invalid=422、model.io_budget_exceeded=413。→ 已实现+测试。
+   ⑥ sink 必填列漏绑拒绝：io_adapter.missing_required_bindings() 在 io_wiring 校验里拒绝未绑定的必填列。
+      → 已实现+测试（test_io_tree_contract 的 unbound/required 用例）。
+   ⑦ 字段手填确认：属模型/前端交互（web/**、dfc/services/model 侧），本写域未核。→ 未核对。
+   ⑧ lookup 只认冻结资源版本 + 完整物化 vtable：dfc/runtime/worker/lookup.py 明确「拿不到解析器、base 未冻结到版本、
+      资源无索引一律 LookupUnavailable（lookup_unfrozen/lookup_resolver_absent/lookup_index_absent），
+      绝不退化为空维表」。→ 已实现（含失败闭集）。
+   ⑨ 草稿 restore 与执行恢复材料分开：属模型/构建侧（dfc/services/model、dfc/build 的草稿通道），本写域未核。→ 未核对。
+   ⑩ Job Object/cgroup 不可证即拒绝新启：dfc/services/node/executor_isolation.py 声明 fail-closed；
+      Windows 走 CreateJobObjectW + KILL_ON_JOB_CLOSE + CREATE_SUSPENDED→Assign→Resume→IsProcessInJob 回读，
+      Linux 走 cgroup v2（preexec 写入 + 回读 cgroup.procs + cgroup.kill）；任一步失败抛 IsolationUnproven，
+      dfc/services/node/executor.py 捕获后拒绝启动。→ 已实现；单测 tests/unit/test_b5_exec_isolation.py、
+      tests/unit/test_b4b_sandbox_isolation.py 通过。
+   ⑪ 旧格式兼容期为零：io_adapter 只认 dfc-io-tree-v1，旧 fields/samples/note 一律 model.io_unsupported；
+      测试按旧字段逐个参数化拒绝（无双读/迁移）。→ 已实现+测试。
+   ⑫ install 含注册/持久启用/启动/首报准入：deploy/scripts/verify_install_acceptance.py 的七步判据
+      （见 §4），unknown 不判 PASS、缺项退 2；启动/持久启用来自 dfc-servicectl。→ 判据已实现；
+      在真机上「装好」未执行（UNRUN）。
+   ⑬ Windows 唯一 WinSW 三服务：deploy/servicectl/windows/ 只有 WinSW 定义（见 §5），三服务并列；
+      本机未安装/未核对运行态。→ 结构证据在，运行态 UNRUN。
+   ⑭ Protobuf/.proto 不在本轮：全仓 .proto 文件数为 0（见 §6），运行期也没有 protobuf 依赖。→ 已核实。
+   ⑮ 八个撤回 ID 以 acceptance-map 双向替代为唯一机读登记：acceptance-map.json 的 8 个 withdrawn 条目与
+      superseded_by/supersedes 双向一致性检查 0 不一致（见 §7）。→ 已核实（机读清单，文档侧维护）。
+   ⑯ 九码逐项 JSON 见接口 §3.2.1：运行期可机读的部分是 io_adapter.PUBLIC_CODE（7 个内部细码 → 4 个对外码）
+      与 http_status 矩阵；接口 §3.2.1 的九码 JSON 文本属文档侧，未在本证据里重复（避免抄文档当实现）。
+      → 运行期矩阵已核实；文档九码 JSON 未逐字核对。
+
+2) 真实测试（dfc_ui_status）
+   $ DFC_ENV=test DFC_PGPW=111111 DFC_TEST_DB=dfc_ui_status DFC_OP_SANDBOX_ALLOW_PARTIAL=1 python -m pytest tests/integration/test_io_tree_contract.py tests/unit/test_model_io_tree.py tests/unit/test_runtime_build.py tests/unit/test_b5_exec_isolation.py tests/unit/test_b4b_sandbox_isolation.py -q -o addopts=
+   （真实运行结果见下方，pytest 子进程退出码 0；本次运行 134 passed in 45.04s）
+........................................................................ [ 53%]
+..............................................................           [100%]
+134 passed in 45.04s
+   （test_io_tree_contract.py 内 def test_ 数量：23）
+
+3) 运行期编解码关键锚点
+   - dfc/runtime/io_adapter.py: STRUCTURE_VERSION='dfc-io-tree-v1'、SCALAR_TYPES/STRUCT_TYPES、
+     TYPE_ALIASES(int→int64/float→float64)、PUBLIC_CODE 7→4、http_status 400/422/413、
+     adapt_input/adapt_output/missing_required_bindings/io_wiring/io_contract_digest。
+   - dfc/runtime/step/io_binding.py: bindings_by_node/binding_for/rows_in/value_out，WIRING_KEY='io_wiring'。
+   - dfc/runtime/connectors/mongodb.py:287-374: read 块 rows_in、write 块 value_out。
+   - dfc/build/compiler.py:1105-1170: 冻结前校验 io_wiring，写入 model/io_contract.json（entry/exit/exits/io_wiring），
+     注释「§4.2.1 I/O 声明随包冻结，运行期只认冻结副本」。
+
+4) 安装七步判据（deploy/scripts/verify_install_acceptance.py）
+STEPS = (
+    "installed",
+    "registered",
+    "enabled",
+    "running",
+    "preflight",
+    "first_report",
+    "ready",
+)
+
+5) deploy/servicectl/windows/ 内容
+backup-schedule.md
+collect-restart-evidence.ps1
+dfc-service.xml.template
+healthcheck.ps1
+install-services.ps1
+restart-stack.ps1
+run_with_env.py
+stop-stack.ps1
+uninstall-services.ps1
+
+6) .proto 实数
+   实际方法：os.walk 排除 .git/node_modules/__pycache__/TEMP/data 后统计 *.proto 文件数 -> 0
+   （全仓无 .proto 文件）
+
+7) acceptance-map 机读一致性（真实执行）
+{
+  "schema_version": 2,
+  "status": "UNRUN",
+  "summary": {
+    "total": 186,
+    "pass": 0,
+    "fail": 0,
+    "unrun": 186
+  },
+  "items": 186,
+  "withdrawn": 8,
+  "withdrawn_ids": [
+    "C-DCG230",
+    "C-WATERMARK-COMPAT",
+    "C-SETTINGS-MIGRATION",
+    "W-PERMISSION-ID-MIGRATION",
+    "W-NODE-LEGACY-RETIREMENT",
+    "W-OPERATOR-SPEC-COMPAT",
+    "W-API-IO-CATEGORY-LEGACY",
+    "W-TRACKER-RULING-REGRESSION"
+  ],
+  "inconsistencies": []
+}
+
+8) 未验证 / 阻塞
+   - 真实端到端 decode→执行→encode 未跑：本机没有配置真实外部 Mongo 数据源；
+     运行期适配器/冻结包只有单测与合同测试证据。
+   - 第 7/9 项（字段手填确认、草稿 restore 与执行恢复材料分离）在 web/**、dfc/services/model、
+     dfc/build 草稿通道，超出本任务写域，未核对。
+   - 第 12/13 项（真机装好、WinSW 三服务运行态）需要真机安装，UNRUN。
+   - 第 16 项只核到运行期 PUBLIC_CODE/http_status 矩阵；接口 §3.2.1 的九码 JSON 文档未逐字比对。

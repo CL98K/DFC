@@ -1,0 +1,38 @@
+2026-12-07T12:23:28.352+08:00 WARNING dfc.preflight role=api pid=73360 api 环境含非本角色必需的 secret：DFC_SECRET_KEY；策略=告警不拒启（最小分发仍需部署侧收敛）
+2026-12-07T12:23:28.505+08:00 INFO dfc.preflight role=api pid=73360 数据库心跳正常，时钟偏移 +0.009s（阈值 5s）
+2026-12-07T12:23:28.693+08:00 INFO dfc.preflight role=api pid=73360 schema/manifest 校验通过
+2026-12-07T12:23:28.877+08:00 INFO dfc.preflight role=api pid=73360 密钥门禁通过（active=630dcd29，密文行 0）
+2026-12-07T12:23:28.878+08:00 WARNING dfc.runtime.transport.factory role=api pid=73360 未设置 DFC_BUS，默认使用本地总线（local）。本地总线只支持单机：位点与消息都在本机文件系统，无副本、无 broker 保留期。生产必须 DFC_BUS=nats（JetStream）。
+2026-12-07T12:23:28.879+08:00 WARNING dfc.preflight role=api pid=73360 NATS 门禁：非生产环境使用 local 总线，跳过连通检查
+2026-12-07T12:23:28.934+08:00 INFO dfc.preflight role=api pid=73360 bootstrap 只读校验通过（未写入任何种子）
+Traceback (most recent call last):
+  File "<frozen runpy>", line 198, in _run_module_as_main
+  File "<frozen runpy>", line 88, in _run_code
+  File "C:\Users\black\Desktop\WorkerSpace\DFC\dfc\app.py", line 700, in <module>
+    raise SystemExit(main())
+                     ~~~~^^
+  File "C:\Users\black\Desktop\WorkerSpace\DFC\dfc\app.py", line 688, in main
+    asyncio.run(_serve(args, dsn, keyring))
+    ~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "C:\Users\black\AppData\Local\Programs\Python\Python313\Lib\asyncio\runners.py", line 195, in run
+    return runner.run(main)
+           ~~~~~~~~~~^^^^^^
+  File "C:\Users\black\AppData\Local\Programs\Python\Python313\Lib\asyncio\runners.py", line 118, in run
+    return self._loop.run_until_complete(task)
+           ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~^^^^^^
+  File "C:\Users\black\AppData\Local\Programs\Python\Python313\Lib\asyncio\base_events.py", line 719, in run_until_complete
+    return future.result()
+           ~~~~~~~~~~~~~^^
+  File "C:\Users\black\Desktop\WorkerSpace\DFC\dfc\app.py", line 555, in _serve
+    make_http_server(app, ssl_options=ssl_options).listen(args.port, args.host)
+    ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^
+  File "C:\Users\black\AppData\Local\Programs\Python\Python313\Lib\site-packages\tornado\tcpserver.py", line 183, in listen
+    sockets = bind_sockets(
+        port,
+    ...<4 lines>...
+        reuse_port=reuse_port,
+    )
+  File "C:\Users\black\AppData\Local\Programs\Python\Python313\Lib\site-packages\tornado\netutil.py", line 162, in bind_sockets
+    sock.bind(sockaddr)
+    ~~~~~~~~~^^^^^^^^^^
+OSError: [WinError 10048] 通常每个套接字地址(协议/网络地址/端口)只允许使用一次。

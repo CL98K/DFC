@@ -1,0 +1,102 @@
+差异文档第 42 条（§3 / §6.3 第 5 行 broker 预算）——本机 PG 无 broker 配额表时，
+broker_budget 规则是否按设计产出 unknown（而非静默通过）
+
+判定：可闭合（登记与探测层按设计产出 unknown；真实 broker 事实源接线仍未做，
+      属合同内明确的剩余缺口，不是缺陷）
+
+一、结论一句
+本机库里不存在任何 broker 配额/用量表，`read_platform_facts()` 也不返回 broker 段，
+因此 broker 目标探测恒定输出 `status=unknown, reason_code=broker_no_trusted_source`
+（有事实但计量缺失则 `broker_metering_missing`），绝不出现「没有行就当健康」的静默通过；
+`broker_unobserved` 这条 unknown 规则能以 `condition=observation_unknown +
+observed_state=unknown` 通过落库闭集校验，且会把伪造的 `budget_exceeded` 状态拒收。
+
+二、真实命令与真实输出
+
+命令（探针）：
+  cd /c/Users/black/Desktop/WorkerSpace/DFC
+  PYTHONIOENCODING=utf-8 python -u deploy/evidence/task-close-42.py
+
+真实输出（deploy/evidence/.t42.log，原样）：
+
+  == A. 真库 to_regclass 检查 ==
+  dsn=postgresql://postgres:111111@127.0.0.1:5432/dfc
+  to_regclass('dfc_broker_quota') = None
+  to_regclass('dfc_broker_budget') = None
+  to_regclass('dfc_broker_usage') = None
+  to_regclass('broker_quota') = None
+  to_regclass('broker_budget') = None
+  名字含 broker 或 quota 的普通表/分区表 = []
+
+  == B. 真实 read_platform_facts(dsn) ==
+  返回键 = ['backup', 'host_budget', 'identity']
+  'broker' in facts = False
+  identity: type=list len=0
+  host_budget: type=list len=1
+  backup: {"state": "missing", "last_success_at": null, "age_seconds": null, "rpo_target_seconds": 900, "retention_days": 30, "retention_age_days": null, "drill_at": null, "drill_verified_ok": null, "evidence_revision": 0}
+
+  == C. 真实 probe_snapshot(facts=...) ==
+  source = {"status": "healthy", "reason_code": "healthy", "observed_at": "2026-12-07T05:19:34.558969+00:00", "evidence": {"identity_rows": 0, "host_budget_rows": 1, "backup_state": "missing", "broker": "unregistered"}}
+  targets.broker = [{"status": "unknown", "reason_code": "broker_no_trusted_source", "observed_at": "2026-12-07T05:19:34.558969+00:00", "evidence": {"source": "unregistered"}}]
+  判定 broker=unknown/broker_no_trusted_source → True
+
+  -- 直接调用 probe_broker() 无事实源 --
+  {"status": "unknown", "reason_code": "broker_no_trusted_source", "observed_at": "2026-12-07T05:19:34.559582+00:00", "evidence": {"source": "unregistered"}}
+  -- probe_for('broker') 是同一个入口 --
+  probe_for('broker') is probe_broker → True
+  -- 有事实但计量缺失 → broker_metering_missing（不是 0） --
+  {"status": "unknown", "reason_code": "broker_metering_missing", "observed_at": "2026-12-07T05:19:34.559739+00:00", "evidence": {"quota": null, "used": null, "unit": null}}
+  -- 有真实配额且未超限才 healthy --
+  {"status": "healthy", "reason_code": "healthy", "observed_at": "2026-12-07T05:19:34.559850+00:00", "evidence": {"quota": 100, "used": 3, "unit": "MB", "write_rejected": false, "sampled_at": null}}
+
+  == D. normalize_platform_health 闭集校验 ==
+  合法写入 = {"target_kind": "broker", "target_id": "broker.primary", "rule_id": "broker_unobserved", "rule_version": 3, "condition": "observation_unknown", "observed_state": "unknown", "monitoring_revision": 2, "role": null}
+  condition=observation_unknown + state=healthy → 按设计放行（收口活动段）：healthy
+  condition=observation_unknown + state=degraded → 拒绝：observed_state 只能是 unavailable/not_ready/abnormal_exit/start_failed/identity_invalid/chain_invalid/budget_exceeded/sampling_failed/unknown/healthy
+  condition=observation_unknown + state=budget_exceeded → 拒绝：condition=observation_unknown 时 observed_state 只能是 unknown 或 healthy
+
+  EXIT=0
+
+命令（既有单元用例）：
+  DFC_ENV=test DFC_PGPW=111111 DFC_TEST_DB=dfc_close_42 DFC_OP_SANDBOX_ALLOW_PARTIAL=1 \
+  PYTHONIOENCODING=utf-8 python -m pytest tests/unit/test_alert_broker_rules.py \
+  tests/unit/test_alert_targets.py -q -o addopts=""
+
+真实输出（deploy/evidence/.t42tests.log 尾部）：
+  47 passed in 4.27s
+  [exit code 0]
+
+三、依据（源码位置与原句）
+- `dfc/services/monitor/write.py:29` `PLATFORM_RULE_VERSION = 3`；
+  同文件 §「v3：登记 broker 预算的三条规则…本次**只登记**：`dfc/cli/monitor.py` 还没有
+  可信的 broker 事实源（`facts.py` 不读 broker、库内无配额表），所以不接线评估、不伪造容量」
+  —— 与 A/B 两段真实观测一致。
+- `dfc/services/monitor/facts.py:177-194 read_platform_facts()` 只返回
+  `{"identity", "backup", "host_budget"}` 三个键，没有 broker。
+- `dfc/services/system/alert_targets.py:492-516 probe_broker()`：
+  `if facts is None and reader is None: return result("broker", STATUS_UNKNOWN,
+  "broker_no_trusted_source", moment, {"source": "unregistered"})`；
+  quota/used/unit 缺失 → `broker_metering_missing`（不是当 0）。
+- `dfc/services/system/alert_targets.py:828`（probe_snapshot 内）
+  `targets["broker"].append(probe_broker(facts=broker_facts, now=moment))`，
+  且 source.evidence 里显式写 `"broker": "probed" if broker_facts is not None else "unregistered"`。
+- `dfc/services/system/alerts.py:289-296` `PLATFORM_TARGET_PROBE_RULES["broker"] =
+  ("broker_budget_exceeded", "broker_budget_hard_exceeded", "broker_unobserved")`。
+- `dfc/services/system/alerts.py:588-655 normalize_platform_health()`：
+  `condition=observation_unknown` 时 `observed_state` 只允许 unknown/healthy
+  （healthy 是「观测恢复、收口活动段」的信号，注释 :635-645）。
+- `dfc/cli/monitor.py:2342-2385` 每轮评估后刷新 `probe_snapshot(...)`，
+  `dfc/cli/monitor.py:2552` `"alert_targets": dict(self._alert_target_probes)`
+  进 `report()` —— 即 unknown 是可观测的派生视图，不会把空当健康。
+
+四、仍阻塞 / 未验证
+- 「真实 broker 事实源接线」未验证：本机无 broker 配额表、无受信 broker 只读接口，
+  无法产出真实 quota/used 事实；按设计保持 unknown，接真实事实源后才可闭合该子项。
+  （探针 C 段里 healthy 那条是**注入合成事实**的单元验证，不是真机 broker 证据。）
+- monitor 角色在真库里落 `broker_unobserved` 行的端到端未验证（需 monitor 角色 DSN +
+  platform 事实源配置；本机 dev 库不是该路径）。
+
+五、改了哪些文件
+- 新增：deploy/evidence/task-close-42.py（探针，只读真库 + 调库内函数）
+- 新增：deploy/evidence/task-close-42.txt（本文件）
+- 未改任何 dfc/ 源码。

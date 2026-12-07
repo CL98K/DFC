@@ -1,0 +1,1 @@
+{"ready":true,"roles":{"node":{"state":"active"}},"dependencies":{"worker_isolation":{"state":"unknown","detail":"NODE 侧 systemd 未装"}}}

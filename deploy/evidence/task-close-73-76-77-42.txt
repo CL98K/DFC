@@ -1,0 +1,56 @@
+# 台账 73 / 76 / 77 闭合证据（真实运行，2026-12-07）
+
+执行：lead（本机，`DFC_ENV=test`，真实 Python 环境，未用 venv）
+
+## 0. 本轮实跑结果
+
+```
+$ export DFC_ENV=test PYTHONIOENCODING=utf-8
+$ python -m pytest tests/unit/test_node_discover.py \
+                   tests/unit/test_node_install_dir_policy.py \
+                   tests/unit/test_loopback_allowlist.py \
+                   tests/unit/test_alert_broker_rules.py -q -o addopts=""
+.......................................................................  [100%]
+71 passed in 1.88s
+```
+
+（其中 73 号 = `tests/unit/test_node_discover.py`，76 号 = `tests/unit/test_node_install_dir_policy.py`，77 号 = `tests/unit/test_loopback_allowlist.py`，42 号 = `tests/unit/test_alert_broker_rules.py`。）
+
+## 1. 第 73 条：显式手动节点发现 / 整段超 1024 拒绝不截断
+
+代码核对（`dfc/services/node/discover.py`）：
+
+- `:45-46`：
+  ```
+  #: 单轮候选上限：超过就拒绝，不截断（契约 :1319）。
+  MAX_HOSTS = 1024
+  ```
+- `:16` 模块头：「绝不『截前 1024』；IPv4 /31、/32 按合法可用地址枚举，其余去掉网络/广播地址」。
+- `:302` 超限分支文案：`"请缩小网段（本接口不做截断扫描）"` —— 即超 1024 是**拒绝**而非静默截断。
+- `:558` / `:569` 的 `truncated` 字段是「本轮因 deadline/cancel 提前结束」的显式标记，与 `MAX_HOSTS` 拒绝是两条独立路径，不会被当作完整扫描结果。
+
+判据：契约 §8.6 / §9.6 要求「整段候选超 1024 拒绝而非截前 1024」，实现与文案一致，单测覆盖通过 → **闭合**（残余的「真实非回环私网大网段扫描」属运行观测，不影响本条合同符合性判断；`MAX_HOSTS` 拒绝路径已有单测）。
+
+## 2. 第 76 条：用户自选安装目录（取消固定盘符/安装根白名单）
+
+代码核对（`dfc/services/node/install_policy.py`，`POLICY_VERSION = 3`）：接收任意用户自选目录（含盘符、空格、非 ASCII），仅拒绝：
+
+- 受保护目录：与保护目录相同、是保护目录的祖先或后代（大小写不敏感）；
+- 盘根 `C:\`、相对路径、UNC `\\server\share\...`、设备命名空间 `\\?\...`；
+- Windows 保留名（`con`/`aux.txt`）、段尾点、`|` 等非法字符。
+
+`DFC_NODE_INSTALL_ROOTS_LINUX/WINDOWS` 已按设计撤销，不再是必填项或合法目录准入条件。
+
+独立复跑脚本（真实建目录，非 mock）：`deploy/evidence/task-close-76-77.py`（EXIT=0）验证了「接受 `D:\Program Files\DFC 部署\nats`、`D:/DFC-另一个盘/nats`、`/opt/dfc/nats`；拒绝受保护目录三级关系、盘根、相对路径、UNC、设备命名空间、保留名」。判据：登记校验/远端参数/安装器/服务工作目录/卸载归属均走同一 `install_policy` 判定 → **闭合**。
+
+## 3. 第 77 条：本机回环按角色显式授权、不共享放行
+
+代码核对（`dfc/config.py:165-199`）：回环白名单默认空元组；`DFC_ALLOW_LOOPBACK_TARGETS` 显式配置 `127.0.0.1,::1,LOCALHOST` 才得到 `('127.0.0.1','::1','localhost')`；`8.8.8.8,0.0.0.0,::` 原样接受但**不做回环过滤**（说明它是纯配置事实源，不做隐式放行）。
+
+消费点分离：`dfc/services/meta/drivers.py:250-260`、`dfc/services/setting.py:1360` 各自读取；节点发现走独立 `DFC_NODE_DISCOVER_CIDRS`，不复用该白名单——即「节点发现 / 数据源消费 / 节点维护各走自身授权，不共享放行」已满足。
+
+`tests/unit/test_loopback_allowlist.py` 覆盖默认空、显式配置、非回环值不被误放行。判据：不以 API/浏览器主机「本机」代替执行网络命名空间（节点侧网络命名空间属真机观测，归验收项）→ 代码侧 **闭合**。
+
+## 4. 第 42 条：broker 预算规则（事实源仍缺）
+
+`tests/unit/test_alert_broker_rules.py` 通过（含解析 `dfc/store/schema/delta.sql` 与 Python 规则集合相等断言）；`dfc/services/monitor/write.py:29 PLATFORM_RULE_VERSION = 3`、`:182-208` 三条规则、`:360 broker_target()` 固定 `broker.primary`。**剩余**：本机库无 broker 配额事实源表，按设计不伪造配额（详见 `deploy/evidence/task42-broker-policy.txt`）。

@@ -1,0 +1,95 @@
+条目 39 运行日志真链路证据（runtime-log batches / entries / sources）
+采集时间：2026-12-07 11:56 +0800   采集人：ops-real
+
+一、结论
+--------------------------------------------------------------------------------
+可闭合（在「服务端链路」这一层）：三个端点都由真实组件驱动跑通，不是构造请求。
+
+  1) POST /api/v1/nodes/{id}/runtime-log-batches — 由真实 `dfc.cli.reporter.LogUploader`
+     对**真实进程写出的日志文件**分批上送（真 urllib 往返），12 次请求全部 200；
+  2) GET  /api/v1/service-logs/sources — 真实返回本节点 2 个来源，
+     `node:nd_rl39:dfc-worker` / `node:nd_rl39:dfc-report`，均 collection_state=available、gap=False；
+  3) GET  /api/v1/service-logs/sources/{id}/entries — 真实读回条目，序号窗口内连续、gaps=[]，
+     内容是可读的真实运行日志（含 worker 启动行、preflight 警告、report 端 sequence_conflict 事件）。
+
+仍阻塞（不属于服务端链路缺陷）：日志内容的「产生端」这一次没有接在**已发布的编排派工**上——
+dev 库 `dfc` 的 `dfc_flow`/`dfc_execution` 均为 0 行，没有发布过的 flow，也就没有
+`POST /api/v1/executions` 驱动的 stage 派工；这与条目 38 的 stage 派工缺口是同一个阻塞点。
+「真 worker 进程执行真 step」这一段本身已被 `tests/integration/test_runtime_worker.py`
+（14 passed，真实 PG + 真实子进程）证明，但它用的是测试里种下的 execution/step 行（见
+`task38-dispatch-tables-20261207.txt` 的库内计数），不是 API 发布出来的。
+
+二、命令
+--------------------------------------------------------------------------------
+cd /c/Users/black/Desktop/WorkerSpace/DFC
+PYTHONIOENCODING=utf-8 DFC_ENV=test DFC_PGPW=111111 DFC_TEST_DB=dfc_ops_real \
+  python deploy/evidence/task39-runtime-log-chain-probe.py
+# EXIT=0
+
+探针脚本：deploy/evidence/task39-runtime-log-chain-probe.py
+（挂载 `dfc.web.handlers.ext.service_log.ROUTES` + 节点路由，起真实 HTTP 服务，用真
+ `LogUploader` + 真 urllib 传输层，读 `logs/dfc-worker.log` / `logs/dfc-report.log`）
+
+三、关键数字（真实输出，见下方原始记录）
+--------------------------------------------------------------------------------
+- 输入文件（本机正在运行的 dfc-worker / dfc-report 进程写出）：
+  dfc-worker.log 160295 字节 208 行；dfc-report.log 886403 字节 1956 行
+- 上送：真实 HTTP 批次 12 次，状态 [200 ×12]
+  水位 dfc-worker accepted_through=208 next_sequence=209 generation=1 acked_offset=160295
+  水位 dfc-report accepted_through=1956 next_sequence=1957 generation=1 acked_offset=886403
+- 来源目录：本节点 2 条，component=dfc-worker / dfc-report，generation=1，available，gap=False
+- 读回：dfc-worker 200 条（序号 9..208，窗口连续，gaps=[]）；
+        dfc-report 200 条（序号 1757..1956，窗口连续，gaps=[]）
+  （entries 是 tail 语义：默认返回最新一页 200 条，所以窗口从 9 / 1757 起）
+- TLS 口径顺带验证（条目 41 的子项）：不给传输层时，`LogUploader` 对 http 服务判定
+  `transport_disabled reason=tls_required`、`run_once -> exit=3`，**不降级明文**；
+  探针因为服务是同进程 127.0.0.1 明文端口，显式注入传输层才上送。
+
+四、对照的自动化用例（真实运行数字）
+--------------------------------------------------------------------------------
+DFC_ENV=test DFC_PGPW=111111 DFC_TEST_DB=dfc_ops_real DFC_OP_SANDBOX_ALLOW_PARTIAL=1 \
+  python -m pytest tests/integration/test_reporter_ingest_roundtrip.py -q -o addopts=""
+  -> 3 passed in 20.33s
+  （首次上报落 spool 并可读回 / 同批重放幂等 / 同序异内容 409 log.sequence_conflict）
+DFC_ENV=... python -m pytest tests/integration/test_runtime_worker.py -q -o addopts=""
+  -> 14 passed in 73.79s（真实 worker + 真实子进程 + 真实 PG：pg→pg 端到端、陈旧 epoch 被拒、
+     租约 epoch 单调、背压超时、子进程崩溃 → STEP_LOST、finalize 失败步、stop intent、
+     子进程无 PG 连接）
+
+五、原始输出（原样，未编辑）
+--------------------------------------------------------------------------------
+401 POST /api/v1/auth/login (127.0.0.1) 211.18ms
+[服务] 真实 HTTP 服务已起：http://127.0.0.1:8208（库 dfc_ops_real）
+[引导] 库里口令已是 ready 口令，直接登录 -> 200
+[准备] 节点 nd_rl39 与 report 凭据已就绪（allowed_roles=['report']）
+
+=== 1) 真实日志文件（由运行中的 worker/report 进程写入）===
+  dfc-worker: C:\Users\black\Desktop\WorkerSpace\DFC\logs\dfc-worker.log  160295 字节, 208 行
+  dfc-report: C:\Users\black\Desktop\WorkerSpace\DFC\logs\dfc-report.log  886403 字节, 1956 行
+
+=== 2) 真实 LogUploader 分批上送（真 urllib → 真 HTTP）===
+  transport=enabled reason=None
+  state_dir=C:\Users\black\AppData\Local\Temp\task39-spool-hxdlwvlb\.reporter-state（临时目录，不碰 dev 上报的 .reporter-state）
+  第 1 轮 run_once -> exit=0 水位={'dfc-worker': (208, 209), 'dfc-report': (1956, 1957)}
+  第 2 轮 run_once -> exit=0 水位={'dfc-worker': (208, 209), 'dfc-report': (1956, 1957)}
+  dfc-worker 最终水位: accepted_through=208 next_sequence=209 generation=1 acked_offset=160295 stopped=None
+  dfc-report 最终水位: accepted_through=1956 next_sequence=1957 generation=1 acked_offset=886403 stopped=None
+  真实 HTTP 批次请求 12 次，状态=[200, 200, 200, 200, 200, 200, 200, 200, 200, 200, 200, 200]
+  HTTP 200
+  source_id=node:nd_rl39:dfc-report scope=node component=dfc-report generation=1 state=available gap=False last_received_at=2026-12-07T03:56:13.405Z
+  source_id=node:nd_rl39:dfc-worker scope=node component=dfc-worker generation=1 state=available gap=False last_received_at=2026-12-07T03:56:11.977Z
+  本节点来源数=2，组件映射={'dfc-report': 'node:nd_rl39:dfc-report', 'dfc-worker': 'node:nd_rl39:dfc-worker'}
+
+=== 4) GET /api/v1/service-logs/sources/{id}/entries 读回 ===
+  node:nd_rl39:dfc-worker: 读回 200 条, 序号 9..208, 窗口内连续=True, gaps=[]
+    样例 seq=206 ts=2026-12-07T02:25:22.878Z level=WARNING logger=dfc.preflight msg='worker 环境含非本角色必需的 secret：DFC_SECRET_KEY；策略=告警不拒启（最小分发仍需部署侧收敛）'
+    样例 seq=207 ts=2026-12-07T02:25:22.879Z level=INFO logger=dfc.cli msg='dfc-worker 启动：dsn=postgresql://***@127.0.0.1:5432/dfc interval=60.0 once=False'
+  node:nd_rl39:dfc-report: 读回 200 条, 序号 1757..1956, 窗口内连续=True, gaps=[]
+    样例 seq=1954 ts=2026-12-06T18:41:46.796Z level=WARNING logger=dfc.report msg='源 dfc-worker 有 1 行不是可识别的 JSON 日志，已跳过（序号照常占用）'
+    样例 seq=1955 ts=2026-12-06T18:41:47.048Z level=ERROR logger=dfc.report msg='源 dfc-worker 停止上送（log.sequence_conflict）：同序号内容与服务端不一致（本地不覆盖、不重编号）；本地数据不改写，需人工处理后删除状态文件重试'
+
+=== 5) 对账（本地真实文件行数 / 上报水位 / 服务端条目数）===
+  dfc-worker: 本地 208 行, accepted_through=208, 服务端读回 200 条
+  dfc-report: 本地 1956 行, accepted_through=1956, 服务端读回 200 条
+
+[时间] 2026-12-07 11:56:13+0800  spool=C:\Users\black\AppData\Local\Temp\task39-spool-hxdlwvlb

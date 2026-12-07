@@ -1,0 +1,73 @@
+任务 85 证据：ComponentStatus 由独立 report 采集 OS 事实，经 API 写入（非 worker 自报）
+生成时间：2026-12-07 11:42:14
+
+0) 结论
+   - 写入链已实现且可验证：NODE 自己的 60s report（独立于 worker 执行面）→ 认证上报
+     POST /internal/nodes/{id}/reports → 同一事务内 components_service.update_from_report
+     → dfc_component_status；控制面从不扫描节点，也不接受 worker 自报。
+   - 真实开发库里 dfc_node_report_cursor 为空、component_status 只有 5 条 scope=service/self 行、
+     node 域行数为 0：即「组件缺行」的历史观察仍然成立，这是**没有真实上报**而不是写入实现缺失。
+   - 派工侧：真实发布/执行受理为 0（dfc_execution=0），无派工输入，空表不能证明调度缺失。
+
+1) 采集→认证上报→组件状态（真实测试库 dfc_ui_status）
+   $ cd C:\Users\black\Desktop\WorkerSpace\DFC && DFC_ENV=test DFC_PGPW=111111 DFC_TEST_DB=dfc_ui_status DFC_OP_SANDBOX_ALLOW_PARTIAL=1 python -m pytest tests/integration/test_node_reporter_api.py tests/integration/test_reporter_ingest_roundtrip.py -v -o addopts=
+   exit=0
+============================= test session starts =============================
+platform win32 -- Python 3.13.3, pytest-9.1.1, pluggy-1.6.0 -- C:\Users\black\AppData\Local\Programs\Python\Python313\python.exe
+cachedir: .pytest_cache
+rootdir: C:\Users\black\Desktop\WorkerSpace\DFC
+configfile: pyproject.toml
+plugins: anyio-4.10.0, Faker-37.1.0, langsmith-0.4.59, asyncio-1.5.0, timeout-2.4.0
+asyncio: mode=Mode.STRICT, debug=False, asyncio_default_fixture_loop_scope=None, asyncio_default_test_loop_scope=function
+collecting ... collected 10 items
+
+tests/integration/test_node_reporter_api.py::test_reporter_brings_node_online PASSED [ 10%]
+tests/integration/test_node_reporter_api.py::test_reporter_replay_does_not_advance_sampling PASSED [ 20%]
+tests/integration/test_node_reporter_api.py::test_reporter_gives_up_on_bad_token PASSED [ 30%]
+tests/integration/test_node_reporter_api.py::test_report_with_too_many_processes_is_rejected_as_unknown PASSED [ 40%]
+tests/integration/test_node_reporter_api.py::test_omitted_processes_is_distinct_from_valid_empty PASSED [ 50%]
+tests/integration/test_node_reporter_api.py::test_report_capacity_is_visible_in_detail PASSED [ 60%]
+tests/integration/test_node_reporter_api.py::test_report_lands_component_status_and_replay_does_not PASSED [ 70%]
+tests/integration/test_reporter_ingest_roundtrip.py::test_first_upload_lands_in_spool_and_serves_entries PASSED [ 80%]
+tests/integration/test_reporter_ingest_roundtrip.py::test_replay_of_same_batch_is_idempotent PASSED [ 90%]
+tests/integration/test_reporter_ingest_roundtrip.py::test_conflicting_content_same_sequence_409 PASSED [100%]
+
+============================= 10 passed in 42.33s =============================
+
+2) 开发库真实状态（只读查询）
+   $ psql dfc: SELECT count(*) FROM dfc_node_report_cursor;
+   -> 0 行（从未接受过任何 NODE report）
+   $ SELECT component, scope, instance_id, evidence_source, quality, liveness, readiness, evidence_revision FROM dfc_component_status ORDER BY component, scope;
+   dfc-api | service | api@LAPTOP-VRCP42O5:77148 | self | valid | alive | ready | 5149
+   dfc-monitor | service | monitor@LAPTOP-VRCP42O5:50760 | self | valid | alive | ready | 5133
+   dfc-node | service | node@LAPTOP-VRCP42O5:74240 | self | valid | alive | ready | 5161
+   dfc-resource | service | resource@LAPTOP-VRCP42O5:85720 | self | valid | alive | ready | 5157
+   dfc-scheduler | service | scheduler@LAPTOP-VRCP42O5:69380 | self | valid | alive | ready | 5153
+   scope='node' 的行数：0
+
+3) 代码锚点
+   - dfc/services/node/identity.py:1703 POST /internal/nodes/{id}/reports（校验 boot_id/report_seq/
+     key_id 代次/nonce/payload_sha256；202 新批、200 幂等重放、409 node.report_conflict /
+     node.report_out_of_order；只接受 boot 的 seq=1；同事务调用 update_from_report）
+   - dfc/services/system/components.py:1167 update_from_report()（accept_generation：同 boot 递增、
+     新 boot 必须 seq=1；迟到旧实例报告 applied=False out_of_order；NODE_COMPONENTS=worker/report/nats）
+   - dfc/services/system/components.py:440 evaluate_row()（>180s 判 stale→unknown；时钟回退判 clock_skew；
+     exited 终态；alive 不等于 ready）
+   - dfc/web/handlers/ext/components.py:14（写者=各角色进程自报，无远程兜底/接管）
+
+4) 未验证 / 边界
+   - 开发环境没有真实 NODE 在跑 60s report（dfc_node_report_cursor 为空），
+     因此「report OS 采集→认证上报」只有测试库端到端证据，没有本机生产形态证据。
+   - 真实发布/执行→stage 准入/调度未发生（dfc_execution=0），该链 UNRUN；不据此判定调度缺失。
+
+5) 同一命令的一次失败记录（保留，不隐藏）
+   同一批文件另一次调用（2026-12-07 11:39 左右）在 api_db fixture 处全部 ERROR，与本次用例逻辑无关：
+     tests/conftest.py:218 support.run(lambda: _seed_builtin_operators(migrated_dsn))
+     -> dfc/services/operator/operator.py:1048 ensure_builtin_operators
+     -> operator.py:312 code = _dcg_code(entry)
+     -> operator.py:233 "call_spec": dcg_controls.call_spec(entry.op)
+     -> dfc/services/operator/dcg_controls.py:200 parameters = _PARAMETERS[op]
+     KeyError: '$groupby'
+   即内置 DCG 算子种子表与 dcg_controls._PARAMETERS 在该时刻不一致（operator 包，不在本任务写域）。
+   紧接着单独重跑同一命令：10 passed in 41.96s；本次记录的绿色运行再次复现 10 passed in 42.33s。
+   结论：这是 operator 包种子/参数表漂移的间歇性 fixture 失败，未修改 operator 包，也不影响本条的链路结论。

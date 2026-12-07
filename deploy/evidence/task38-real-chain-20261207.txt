@@ -1,0 +1,66 @@
+============================================================
+task38 真实链路证据：心跳 vs 报告 对 dfc_component_status 的影响
+采集时间：2026-12-07 11:14（本机 LAPTOP-VRCP42O5，Windows）
+库：postgresql://…@127.0.0.1:5432/dfc_ops_real（任务专用测试库，非 dev 库）
+============================================================
+
+【被验证的差异条目】docs/impl/文档与实现差异.md:225（条目 38 NODE 准入）
+③ 当年观测：心跳后只落 dfc_role_lease，dfc_component_status 无 worker 行 → 判 FAIL。
+
+【结论】
+- 心跳通道（POST /api/v1/internal/nodes/{id}/heartbeat，契约 §9.13.0）**按设计不写**
+  dfc_component_status：本机实测 node 行数 = 0，且 dfc_node.sampled_at 保持 NULL。
+  当年「无 worker 行」是观测通道选错，不是写实现缺失。
+- 报告通道（POST /api/v1/internal/nodes/{id}/reports）用**本机真实进程快照**
+  （reporter._collect_for_report() 采到的 dfc-worker pid=93660、dfc-report pid=92488，
+  quality=good）落 3 行 scope='node' 事实：
+      worker | alive | unknown | task38-boot-a32a259d:93660 | valid | node_report
+      report | alive | unknown | task38-boot-a32a259d:92488 | valid | node_report
+      nats   | unknown | unknown | (空) | unknown | node_report
+  nats 为 unknown 是因为本机没有 nats-server 进程（未安装/未启动），不是链路缺陷。
+- 同 payload 重放 -> 200，3 行内容（含 evidence_revision）不变。
+- 心跳 #2（seq=2）之后组件行数仍为 3，证明两条通道互不回写。
+
+【命令】
+cd /c/Users/black/Desktop/WorkerSpace/DFC
+PYTHONIOENCODING=utf-8 DFC_ENV=test DFC_PGPW=111111 DFC_TEST_DB=dfc_ops_real \
+  python deploy/evidence/task38-report-chain-probe.py
+
+【原始输出】
+------------------------------------------------------------
+401 POST /api/v1/auth/login (127.0.0.1) 217.96ms
+进程 CPU 口径本轮无效（cpu_first_sample），整份快照记 unknown
+host=LAPTOP-VRCP42O5 python=3.13.3 db=dfc_ops_real
+dsn=127.0.0.1:5432/dfc_ops_real
+[引导] 库里口令已是上一轮测试改过的，用 ready 口令登录 -> 200
+[登记] POST /nodes -> 201 id=node_e3396e03ef78 status=pending heartbeat_at=None
+[令牌] POST /nodes/node_e3396e03ef78/identities -> 201（秘密仅首次返回）
+
+[心跳] POST http://127.0.0.1:61922/api/v1/internal/nodes/node_e3396e03ef78/heartbeat
+  -> 202 receipt={"code": 0, "message": "ok", "data": {"node_id": "node_e3396e03ef78", "principal_id": "idn_80c88773c275", "boot_id": "task38-boot-a32a259d", "heartbeat_seq": 1, "received_at": "2026-12-07 11:14:52", "
+[心跳后] dfc_component_status node 行数 = 0
+  (dfc_component_status 该节点 0 行)
+[心跳后] dfc_node(status, heartbeat_at, sampled_at, process_sampled_at, process_quality, process_quality_reason) = ('pending', datetime.datetime(2026, 12, 7, 11, 14, 52, 449331, tzinfo=zoneinfo.ZoneInfo(key='Asia/Shanghai')), None, None, 'unknown', 'missing')
+
+[采集] reporter._collect_for_report() -> quality='good' reason=None processes=2
+  {"component": "report", "cpu_pct": 4.6, "mem_mb": 67, "name": "dfc-report", "pid": 92488, "uptime_s": 9}
+  {"component": "worker", "cpu_pct": 0.0, "mem_mb": 20, "name": "dfc-worker", "pid": 93660, "uptime_s": 2975}
+
+[报告] POST http://127.0.0.1:61922/api/v1/internal/nodes/node_e3396e03ef78/reports processes_in_payload=True -> 202
+  receipt={"code": 0, "message": "ok", "data": {"node_id": "node_e3396e03ef78", "principal_id": "idn_80c88773c275", "boot_id": "task38-boot-a32a259d", "report_seq": 1, "received_at": "2026-12-07 11:14:56", "accepted": true, "metric_quality": "good", "quality_reason": null, "environment_check": {"status": "unk
+[报告后] dfc_component_status node 行数 = 3
+  component | liveness | readiness | instance_id | quality | source | rev
+  nats | unknown | unknown |  | unknown | node_report | 36
+  report | alive | unknown | task38-boot-a32a259d:92488 | valid | node_report | 35
+  worker | alive | unknown | task38-boot-a32a259d:93660 | valid | node_report | 34
+[报告后] dfc_node(status, heartbeat_at, sampled_at, process_sampled_at, process_quality, process_quality_reason) = ('online', datetime.datetime(2026, 12, 7, 11, 14, 52, 449331, tzinfo=zoneinfo.ZoneInfo(key='Asia/Shanghai')), datetime.datetime(2026, 12, 7, 11, 14, 56, 519997, tzinfo=zoneinfo.ZoneInfo(key='Asia/Shanghai')), datetime.datetime(2026, 12, 7, 11, 14, 56, 519997, tzinfo=zoneinfo.ZoneInfo(key='Asia/Shanghai')), 'valid', None)
+
+[重放] same payload -> 200 replayed=None
+[重放后] 行数 = 3 与报告后一致 = True
+  component | liveness | readiness | instance_id | quality | source | rev
+  nats | unknown | unknown |  | unknown | node_report | 36
+  report | alive | unknown | task38-boot-a32a259d:92488 | valid | node_report | 35
+  worker | alive | unknown | task38-boot-a32a259d:93660 | valid | node_report | 34
+
+[心跳#2] seq=2 -> 202; 组件行数 = 3（心跳不改组件事实）
+[读回] GET /nodes/node_e3396e03ef78 -> 200 status=online heartbeat_at=2026-12-07 11:14:56 sampled_at=2026-12-07 11:14:56 cpu_cores=16 quota=16

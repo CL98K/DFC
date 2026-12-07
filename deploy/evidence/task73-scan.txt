@@ -1,0 +1,67 @@
+bad_param name='cidr' detail='该网段有 4094 个候选地址，超过单轮上限 1024；请缩小网段（本接口不做截断扫描）'
+# task-73 真机网段扫描证据
+# python 3.13.3  platform=win32
+# 本机非回环 IPv4（getaddrinfo 视角）:
+#   192.168.0.45
+#   172.21.208.1
+# discover 自取的本机地址视图 _local_ipv4_addresses():
+#   ('192.168.0.45', '172.21.208.1')
+# 常量: MAX_HOSTS=1024 CONCURRENCY=64 PROBE_TIMEOUT=0.35 TOTAL_BUDGET=8.0
+
+## 授权网段与本机接口不符 -> err=common.not_ready
+   message: 授权网段 172.30.0.0/24 与本机接口归属不符（本机地址：192.168.0.45、172.21.208.1），不建立任何连接
+## 授权网段非 RFC1918 -> err=common.not_ready
+   message: 部署清单登记的授权网段 8.8.8.0/24 不是 RFC1918 私网网段
+
+## WLAN /30 真实扫描  '192.168.0.44/30'  -> 200 in 0.40s
+   {"addresses": 2, "cached": false, "cidr": "192.168.0.44/30", "deadline_exceeded": false, "generated_at": "2026-12-07T03:04:06.729294Z", "reachable": 0, "refused_or_unreachable": 0, "scanned": 2, "timed_out": 2, "truncated": false}
+   timed-out: {"ip": "192.168.0.45", "latency_ms": null, "port": 22, "reachable": false, "timed_out": true}
+   timed-out: {"ip": "192.168.0.46", "latency_ms": null, "port": 22, "reachable": false, "timed_out": true}
+## WLAN /26 真实扫描  '192.168.0.0/26'  -> 200 in 0.44s
+   {"addresses": 62, "cached": false, "cidr": "192.168.0.0/26", "deadline_exceeded": false, "generated_at": "2026-12-07T03:04:07.166860Z", "reachable": 3, "refused_or_unreachable": 0, "scanned": 62, "timed_out": 59, "truncated": false}
+   reachable: {"ip": "192.168.0.17", "latency_ms": 55.4, "port": 22, "reachable": true, "timed_out": false}
+   reachable: {"ip": "192.168.0.29", "latency_ms": 44.295, "port": 22, "reachable": true, "timed_out": false}
+   reachable: {"ip": "192.168.0.52", "latency_ms": 14.175, "port": 22, "reachable": true, "timed_out": false}
+   timed-out: {"ip": "192.168.0.1", "latency_ms": null, "port": 22, "reachable": false, "timed_out": true}
+   timed-out: {"ip": "192.168.0.2", "latency_ms": null, "port": 22, "reachable": false, "timed_out": true}
+   timed-out: {"ip": "192.168.0.3", "latency_ms": null, "port": 22, "reachable": false, "timed_out": true}
+   timed-out: {"ip": "192.168.0.4", "latency_ms": null, "port": 22, "reachable": false, "timed_out": true}
+   timed-out: {"ip": "192.168.0.5", "latency_ms": null, "port": 22, "reachable": false, "timed_out": true}
+   … 另有 54 个超时项
+## WLAN /26 复扫（缓存）  '192.168.0.0/26'  -> 200 in 0.00s
+   {"addresses": 62, "cached": true, "cidr": "192.168.0.0/26", "deadline_exceeded": false, "generated_at": "2026-12-07T03:04:07.166860Z", "reachable": 3, "refused_or_unreachable": 0, "scanned": 62, "timed_out": 59, "truncated": false}
+   reachable: {"ip": "192.168.0.17", "latency_ms": 55.4, "port": 22, "reachable": true, "timed_out": false}
+   reachable: {"ip": "192.168.0.29", "latency_ms": 44.295, "port": 22, "reachable": true, "timed_out": false}
+   reachable: {"ip": "192.168.0.52", "latency_ms": 14.175, "port": 22, "reachable": true, "timed_out": false}
+   timed-out: {"ip": "192.168.0.1", "latency_ms": null, "port": 22, "reachable": false, "timed_out": true}
+   timed-out: {"ip": "192.168.0.2", "latency_ms": null, "port": 22, "reachable": false, "timed_out": true}
+   timed-out: {"ip": "192.168.0.3", "latency_ms": null, "port": 22, "reachable": false, "timed_out": true}
+   timed-out: {"ip": "192.168.0.4", "latency_ms": null, "port": 22, "reachable": false, "timed_out": true}
+   timed-out: {"ip": "192.168.0.5", "latency_ms": null, "port": 22, "reachable": false, "timed_out": true}
+   … 另有 54 个超时项
+## 超上限 /20 预检拒绝  '172.21.208.0/20'  -> ApiError err=common.bad_param in 0.00s
+   message: 提交的内容有一项不符合要求，请按提示填写：该网段有 4094 个候选地址，超过单轮上限 1024；请缩小网段（本接口不做截断扫描）
+## 未授权 /24  '10.0.0.0/24'  -> ApiError err=common.not_ready in 0.00s
+   message: 网段 10.0.0.0/24 未在部署清单登记授权（DFC_NODE_DISCOVER_CIDRS），不建立任何连接
+## WSL vEthernet /22 预算  '172.21.208.0/22'  -> 200 in 5.87s
+   {"addresses": 1022, "cached": false, "cidr": "172.21.208.0/22", "deadline_exceeded": false, "generated_at": "2026-12-07T03:04:13.046191Z", "reachable": 0, "refused_or_unreachable": 0, "scanned": 1022, "timed_out": 1022, "truncated": false}
+   timed-out: {"ip": "172.21.208.1", "latency_ms": null, "port": 22, "reachable": false, "timed_out": true}
+   timed-out: {"ip": "172.21.208.2", "latency_ms": null, "port": 22, "reachable": false, "timed_out": true}
+   timed-out: {"ip": "172.21.208.3", "latency_ms": null, "port": 22, "reachable": false, "timed_out": true}
+   timed-out: {"ip": "172.21.208.4", "latency_ms": null, "port": 22, "reachable": false, "timed_out": true}
+   timed-out: {"ip": "172.21.208.5", "latency_ms": null, "port": 22, "reachable": false, "timed_out": true}
+   … 另有 1017 个超时项
+# 预算截断场景：PROBE_TIMEOUT=5.0s （默认 0.35s）
+## WSL /22 真实预算截断  '172.21.208.0/22'  -> 200 in 8.02s
+   {"addresses": 1022, "cached": false, "cidr": "172.21.208.0/22", "deadline_exceeded": true, "generated_at": "2026-12-07T03:04:21.070831Z", "reachable": 0, "refused_or_unreachable": 1, "scanned": 65, "timed_out": 1021, "truncated": true}
+   refused:   {"ip": "172.21.208.1", "latency_ms": 2399.599, "port": 22, "reachable": false, "timed_out": false}
+   timed-out: {"ip": "172.21.208.2", "latency_ms": null, "port": 22, "reachable": false, "timed_out": true}
+   timed-out: {"ip": "172.21.208.3", "latency_ms": null, "port": 22, "reachable": false, "timed_out": true}
+   timed-out: {"ip": "172.21.208.4", "latency_ms": null, "port": 22, "reachable": false, "timed_out": true}
+   timed-out: {"ip": "172.21.208.5", "latency_ms": null, "port": 22, "reachable": false, "timed_out": true}
+   timed-out: {"ip": "172.21.208.6", "latency_ms": null, "port": 22, "reachable": false, "timed_out": true}
+   … 另有 1016 个超时项
+## 并发第二轮（闸门，connect 为桩）-> err=common.not_ready
+   message: 当前已有网段扫描在进行，请稍后重试
+
+# 缓存条目数 cache_size()=2

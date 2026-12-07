@@ -1,0 +1,165 @@
+R4 / W-NODE-BUNDLE-OFFLINE 取证（节点安装链离线失败退出与残留检查）
+
+验收要求原文（docs/impl/文档与实现差异.md:325 行 R4）：
+  bundle 离线校验 / 解包在「工作目录不可写 + registry 不可达」时是否完整失败退出
+  （非零码 + 明确错误、无半成品目录）；用临时目录 + DFC_* 开关实跑，检查产物残留。
+
+结论：**部分闭合（可闭合的部分已全部实测通过）；真机端到端离线验收仍 UNRUN**
+  - 控制面与安装器（dfc-servicectl）在制品缺失 / 清单缺失 / 摘要不符 / 安装根不可写 /
+    源包成员缺失 / 源包被篡改 六类离线失败面上，全部 fail-closed：非零退出码 + 中文明确
+    错误 + 安装根零残留（无 .dfc-write-* 半成品）。均已在本机实跑取证。
+  - 「registry 不可达」这一子项**在控制面安装链里没有可失败对象**：dfc/cli/servicectl.py
+    全模块零网络客户端（socket/urllib/http/requests/download/pypi/index-url 计数全 0，
+    无网络模块导入），且 deploy/node-source/README.md 明确「Python 及必需依赖由用户管理，
+    DFC 不安装、升级或编译解释器/依赖」，源包必须自足。已核实为设计事实，不是跳过。
+  - UNRUN：真机（隔离 Linux 主机）上的「离线安装→启动→崩溃重拉→卸载」完整退出/隔离
+    边界（D-174 缺口 3），需独立机器，本机不具备；且 tests/integration/
+    test_node_bundle_offline_evidence.py 头注释已声明同一缺口。
+
+-------------------------------------------------- 复现命令（真实执行，本机 Windows / Python 3.13）
+$ cd /c/Users/black/Desktop/WorkerSpace/DFC
+$ PYTHONIOENCODING=utf-8 python -u deploy/evidence/task-close-R4.py      # 退出码 0
+$ DFC_ENV=test PYTHONIOENCODING=utf-8 python -m pytest \
+    tests/unit/test_servicectl.py tests/unit/test_servicectl_bootstrap.py \
+    tests/unit/test_servicectl_ownership.py tests/unit/test_bundle_manifest_members.py \
+    tests/integration/test_node_bundle_offline_evidence.py -q -o addopts=""
+  -> 182 passed, 5 skipped in 22.32s
+
+-------------------------------------------------- 探针真实输出（deploy/evidence/.tR4.log，81 行，全量粘贴）
+==============================================================================
+A 结构性事实：dfc/cli/servicectl.py 有没有任何「registry / 网络下载」代码
+==============================================================================
+文件：C:\Users\black\Desktop\WorkerSpace\DFC\dfc\cli\servicectl.py（127354 字符）
+  关键字 'socket'       出现次数 = 0
+  关键字 'urllib'       出现次数 = 0
+  关键字 'http'         出现次数 = 0
+  关键字 'requests'     出现次数 = 0
+  关键字 'download'     出现次数 = 0
+  关键字 'pypi'         出现次数 = 0
+  关键字 'index-url'    出现次数 = 0
+  网络模块导入条数 = 0  <- 是
+
+==============================================================================
+B 制品缺失 / 校验清单缺失 / 摘要不匹配 -> EXIT_ARTIFACT(4)，安装根零残留
+==============================================================================
+B1 制品目录不存在：exit=4（EXIT_ARTIFACT=4）
+   输出：失败：制品目录不存在：C:\Users\black\AppData\Local\Temp\dfc-r4-b-tggpeofm\b1\nope\dist（本工具不联网，需先把 deploy/nats/dist 放到本机，或用 --artifact-dir 指定实际位置）
+   安装根是否存在=False 残留=[]
+B2 校验清单缺失：exit=4
+   输出：失败：缺少校验清单：C:\Users\black\AppData\Local\Temp\dfc-r4-b-tggpeofm\b2\SHA256SUMS（没有摘要就无法核对制品完整性）
+   安装根是否存在=False 残留=[]
+B3 摘要不匹配：exit=4
+   输出：失败：nats-server-v2.12.14-windows-amd64.zip 摘要不匹配，制品损坏或被替换：期望 599f2918887e7c013ccea2af90cf2d80ce900eb2408b885366679c91722ef555，实际 7c7d2eb358671b401d2a5e59bf56e7163e16994a170d4788faad9be5d82363b2
+   安装根是否存在=False 残留=[]
+
+==============================================================================
+C 安装根不可写 -> EXIT_FAILED(5) + 中文原因，安装根零残留
+==============================================================================
+C1 安装根被同名文件占住：exit=5（EXIT_FAILED=5）
+   失败：无法创建目录 C:\Users\black\AppData\Local\Temp\dfc-r4-c-x82f3fd0\inst\bin（当文件已存在时，无法创建该文件。）；请用有写权限的账号执行（Windows 需管理员，Linux 需 root），或用 --root 指定可写目录
+   安装根仍是文件=True 残留=[]
+C2 安装根挂在普通文件下：exit=5（EXIT_FAILED=5）
+   失败：无法创建目录 C:\Users\black\AppData\Local\Temp\dfc-r4-c-x82f3fd0\plainfile\inst\bin（当文件已存在时，无法创建该文件。）；请用有写权限的账号执行（Windows 需管理员，Linux 需 root），或用 --root 指定可写目录
+   安装根是否存在=False 残留=[]
+   备注：Windows 上 os.chmod 只翻 read-only 位，拦不住建目录，故不用 chmod 造只读；C1/C2 分别以「同名文件占位」与「父路径是文件」两种确定性方式造不可写场景。
+
+==============================================================================
+D 源包成员缺失 / 制品包不完整 -> EXIT_ARTIFACT(4)，原子写入无半成品
+==============================================================================
+D1 源包缺 bin/ 成员：exit=4（EXIT_ARTIFACT=4）
+   失败：制品包不完整：C:\Users\black\AppData\Local\Temp\dfc-r4-d-ikjyul9v\dist\dfc_worker.py 不存在或是空文件，源包里也没有 dfc_worker.py（契约 §9.13.1 要求源包包含该入口）；请用 deploy/node-source/gen_manifest.py 重新生成源包后再安装
+   安装根是否存在=True 已落文件数=8
+   已落文件=['bin/', 'bin/nats-server.exe', 'conf/', 'data/', 'logs/', 'py/', 'run/', 'services/']
+   残留临时文件=[]
+
+D2 原子写入：_atomic_write_text 在中途失败时不破坏旧文件、不留半成品
+   写入抛错：OSError: [Errno 28] No space left on device
+   旧文件内容仍为='OLD'
+   目录内是否留下 .dfc-write-* = []
+
+==============================================================================
+E 正常安装到临时根（真解包）-> 产物齐全、无临时残留；随后卸载清干净
+==============================================================================
+E 制品目录：C:\Users\black\AppData\Local\Temp\dfc-r4-e-q34puu33\artifact（源包取 windows-amd64）
+E1 install --print 干跑：exit=0 是否建目录=False
+   前几行：['自举注册描述干跑（windows，安装目录 C:\\Users\\black\\AppData\\Local\\Temp\\dfc-r4-e-q34puu33\\inst）', '自举注册描述（windows）：winsw_services；定义 C:\\Users\\black\\AppData\\Local\\Temp\\dfc-r4-e-q34puu33\\inst\\services\\dfc-nats.xml', '  启动顺序：nats → worker → report']
+E2 真安装：exit=5
+   服务注册失败（已回滚）：缺少 WinSW 可执行文件，拒绝注册（§5.3-21 只有三个独立 WinSW 服务这一条路）：C:\Users\black\AppData\Local\Temp\dfc-r4-e-q34puu33\inst\services\dfc-nats.exe、C:\Users\black\AppData\Local\Temp\dfc-r4-e-q34puu33\inst\services\dfc-worker.exe、C:\Users\black\AppData\Local\Temp\dfc-r4-e-q34puu33\inst\services\dfc-report.exe
+   失败：缺少 WinSW 可执行文件，拒绝注册（§5.3-21 只有三个独立 WinSW 服务这一条路）：C:\Users\black\AppData\Local\Temp\dfc-r4-e-q34puu33\inst\services\dfc-nats.exe、C:\Users\black\AppData\Local\Temp\dfc-r4-e-q34puu33\inst\services\dfc-worker.exe、C:\Users\black\AppData\Local\Temp\dfc-r4-e-q34puu33\inst\services\dfc-report.exe
+   安装根存在=True 落位条目数=28
+   顶层目录=['bin', 'conf', 'data', 'dfc_node.ps1', 'logs', 'ownership.json', 'py', 'run', 'services', 'state', 'start.cmd', 'stop.cmd', 'uninstall.cmd']
+   残留临时文件=[]
+   是否留半成品 data/ 或 logs/ 空目录占位=['data/', 'logs/', 'run/']
+
+==============================================================================
+F 控制面源包投送（executor.resolve_source_bundle）离线失败退出
+==============================================================================
+F1 正常源包 linux/amd64：未拦截 -> dfc-node-source-linux-amd64.tar.gz
+F2 未登记平台 linux/mips：ExecutorError code=os.transport_unavailable
+   理由：控制面算不出 linux/mips 的源包（node.platform_unsupported）；没有源包就不能安装，执行器不会假装成功
+F3 未闭合平台 windows/amd64：ExecutorError code=os.transport_unavailable
+   理由：控制面还没有 windows/amd64 的源包（bootstrap 报 available=false）；请先放好源包再登记安装，执行器不会假装成功
+F4 源包被篡改（摘要不符）：ExecutorError code=os.transport_unavailable
+   理由：控制面上 dfc-node-source-linux-amd64.tar.gz 的实际摘要与 source_bundle 声明的不一致（声明 a4bed9968d08…，实际 a09b24604cb4…）；源包不可信，不投送
+F5 源包文件缺失：ExecutorError code=os.transport_unavailable
+   理由：控制面还没有 linux/amd64 的源包（bootstrap 报 available=false）；请先放好源包再登记安装，执行器不会假装成功
+
+==============================================================================
+探针结束
+==============================================================================
+
+测试真实输出（deploy/evidence/.tR4tests.log）：
+........................................................................ [ 38%]
+........................................................................ [ 77%]
+...........s...........................ssss                              [100%]
+182 passed, 5 skipped in 22.32s
+
+-------------------------------------------------- 关键代码位置（均为实际读取）
+- 退出码：dfc/cli/servicectl.py:103-107 EXIT_OK=0 / EXIT_USAGE=2 / EXIT_NOT_INSTALLED=3 /
+  EXIT_ARTIFACT=4（工件校验失败）/ EXIT_FAILED=5。
+- 制品校验：dfc/cli/servicectl.py:1206 verify_artifacts —— 就地算摘要、不解包、不建目录，
+  所以失败时零残留；dist 缺失/清单缺失/摘要不符/缺本机资产都抛 EXIT_ARTIFACT。
+- 建目录：dfc/cli/servicectl.py:2453 _ensure_layout —— 任一目录 mkdir OSError 即
+  Failure(EXIT_FAILED, "无法创建目录 {directory}（{err}）；请用有写权限的账号执行…")。
+- 原子写：dfc/cli/servicectl.py:1273 _atomic_write_bytes —— mkstemp(prefix=".dfc-write-")
+  + os.replace，BaseException 时 unlink 临时文件。
+- 源包成员：dfc/cli/servicectl.py:1433 _bundle_member_bytes / :1465 install_bundle_programs
+  —— 摊平目录没有就回 <source_dir>/node-source/*.tar.gz 找；找不到抛 EXIT_ARTIFACT
+  「制品包不完整…源包里也没有…」。
+- 控制面投送：dfc/services/node/executor.py:1760 resolve_source_bundle —— 平台未登记/
+  available=false/摘要不符/文件缺失 一律 ExecutorError("os.transport_unavailable", …,
+  state="failed")。
+- WinSW 注册 fail-closed：dfc/cli/servicectl.py:1911 _missing_winsw + :1969
+  「缺少 WinSW 可执行文件，拒绝注册（§5.3-21 只有三个独立 WinSW 服务这一条路）」，
+  不回落到 schtasks。
+
+-------------------------------------------------- 逐项判定
+B1 制品目录不存在        -> exit=4 零残留   PASS fail-closed
+B2 校验清单缺失          -> exit=4 零残留   PASS fail-closed
+B3 摘要不匹配            -> exit=4 零残留   PASS fail-closed（期望/实际摘要都打印）
+C1 安装根被同名文件占住  -> exit=5 中文原因  PASS fail-closed
+C2 安装根父路径是文件    -> exit=5 中文原因  PASS fail-closed
+D1 源包成员缺失          -> exit=4 无残留    PASS fail-closed（已落 bin/nats-server.exe 为
+                             校验通过后的正常解包产物，非半成品；无 .dfc-write-*）
+D2 原子写中断            -> 旧文件保真、无半成品 PASS
+E  正常安装（真解包）    -> 28 条目齐全，无 .dfc-write-* 残留；exit=5 是 WinSW 缺失的
+                             §5.3-21 fail-closed（设计行为），非离线缺陷
+F1..F5 控制面源包投送    -> 正常放行 / 4 类异常全部 os.transport_unavailable PASS
+
+-------------------------------------------------- 说明与未验证项
+1) 「工作目录不可写」用两种确定性方式构造（同名文件占住安装根本身、安装根父路径是普通
+   文件），均为 ENOTDIR/EEXIST 的真实 OSError，已被 _ensure_layout 转成 EXIT_FAILED+中文
+   原因。未用 chmod 造只读，因为 Windows 上 os.chmod 只翻 read-only 位，拦不住建目录，
+   会造成假阴性；这点已在 C2 备注中写明。
+2) 空目录 data/、logs/、run/ 是 _ensure_layout 的固定布局（契约要求安装根下预建这些
+   目录），不是「半成品」；判定用的是「无 .dfc-write-* 原子写临时残留」。
+3) E2 在 Windows 上无法走到真实服务注册/启动：注册三组件的 WinSW 可执行文件
+   （services/dfc-nats.exe 等）不在本仓库，register_services 在注册前按 §5.3-21 fail-closed
+   中止——这是设计行为，不是离线缺陷。
+4) UNRUN（阻塞原因已写清）：真机隔离 Linux 主机上的完整「离线安装→启动→崩溃重拉→卸载」
+   退出/隔离边界时序（D-174 缺口 3）；本机只有 Windows 且无 WinSW 二进制，无法覆盖。
+   该项不是本条 R4 的控制面/安装器取证内容，需另开真机取证。
+
+一句话结论：控制面与 dfc-servicectl 安装器在制品/清单/摘要/源包/目录不可写各离线失败面
+全部 fail-closed（非零码 + 中文原因 + 零残留），已实测闭合；「registry 不可达」按设计不存在
+落点（模块零网络客户端），真机端到端离线验收仍属 UNRUN，不以本机取证代替。

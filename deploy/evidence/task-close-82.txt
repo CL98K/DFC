@@ -1,0 +1,36 @@
+条目 82 — 首版无 standby：重复控制进程必须拒绝（真实双进程 + 真实租约）
+生成：2026-12-07 12:24（本机 Windows，真实 PG `dfc_close_r8`，真实两个 scheduler 进程）
+原始日志：`deploy/evidence/task-close-82-first.log`、`deploy/evidence/task-close-82-second.log`、`deploy/evidence/task-close-82-lease.txt`
+脚本：`deploy/evidence/task-close-82-r10.sh`
+结论：**闭合（行为）/ 一处措辞与文档冲突**——第二个 scheduler 在“租约被其它实例持有”后以退出码 4（EXIT_LEASE）退出，第一个实例持续持有 `scheduler/main` 并继续 tick；但日志写“本实例转为待命”，与“首版无 standby”冲突。
+
+命令
+    cd /c/Users/black/Desktop/WorkerSpace/DFC
+    export DFC_ENV=test DFC_PGPW=111111 PYTHONIOENCODING=utf-8 \
+           DFC_DB_DSN="postgresql://postgres:111111@127.0.0.1:5432/dfc_close_r8"
+    ( timeout 45 python -m dfc.cli.scheduler > deploy/evidence/task-close-82-first.log 2>&1; echo "FIRST_EXIT=$?" >> ... ) &
+    sleep 6
+    timeout 40 python -m dfc.cli.scheduler > deploy/evidence/task-close-82-second.log 2>&1; echo "SECOND_EXIT=$?"
+    psql "postgresql://postgres:111111@127.0.0.1:5432/dfc_close_r8" -c \
+      "select role,scope,owner_instance_id,epoch,(lease_until>now()) as held from dfc_role_lease order by role,scope"
+
+真实输出
+    SECOND_EXIT=4
+       role    |  scope   |        owner_instance_id        | epoch | held
+    -----------+----------+---------------------------------+-------+------
+     resource  | schedule | scheduler@LAPTOP-VRCP42O5:80232 |     2 | f
+     scheduler | main     | scheduler@LAPTOP-VRCP42O5:80232 |     2 | t
+    (2 rows)
+
+    # 实例 2 tail
+    2026-12-07T12:24:03.911+08:00 WARNING dfc.services.system.control_log role=dfc-scheduler pid=86700 dfc-scheduler 控制面日志上报失败（1s 后按原 generation/sequence 重投）：ApiError: common.bad_param: ...
+    2026-12-07T12:24:04.067+08:00 INFO dfc.services.system.self_status role=dfc-scheduler pid=86700 心跳：component=dfc-scheduler instance=scheduler@LAPTOP-VRCP42O5:86700 readiness=ready（第 1 次）
+    {"ts": "2026-12-07 12:24:04", "event": "scheduler_stopped", "owner_instance_id": "scheduler@LAPTOP-VRCP42O5:86700"}
+    2026-12-07T12:24:04.098+08:00 INFO dfc.cli role=dfc-scheduler pid=86700 dfc-scheduler 待命：租约 scheduler/main 被其它实例持有，本实例转为待命
+
+判读
+1. 重复进程被拒绝：实例 2（pid 86700）退出码 4 = `common.EXIT_LEASE`，与文档“EXIT_LEASE=4 用于启动抢占失败/运行期失租”一致。
+2. 互斥真实来自 `dfc_role_lease(scheduler/main)`：实例 1（pid 80232）持有（held=t，epoch=2）；上一轮同库运行留下的 epoch=1 已过期，本轮 holder 取得 epoch=2，说明 epoch 单调递增、不重置。
+3. `resource/schedule` 行 held=f、owner 仍是实例 1 pid：说明实例 1 退出时按释放语义把 lease_until 推入过去，而不是删行；episode 2 的残留不影响互斥判断（租约判定看 lease_until）。
+4. 首实例未被干扰：`deploy/evidence/task-close-82-first.log` 中持续 tick，未出现第二个执行者。
+5. 措辞缺陷：“本实例转为待命”会被读成存在 standby。文档明确首版无 standby，建议改为“租约被占用，本实例退出（EXIT_LEASE=4）；首版不支持待命”（`dfc/cli/scheduler.py`，属本任务写域，本轮只取证未改，避免与其它任务冲突）。

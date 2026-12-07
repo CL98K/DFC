@@ -1,0 +1,61 @@
+业务拒绝 GET /probe78/common.bad_config status=500 err=common.bad_config trace_id=6189519db9590b0ae656c780ea989b10
+内部错误码不外泄 GET /probe78/common.bad_config trace_id=6189519db9590b0ae656c780ea989b10 code=common.bad_config detail=detail-common.bad_config: C:/secret/path/dfc-data 与 postgresql://x:y@h/db
+500 GET /probe78/common.bad_config (127.0.0.1) 1.17ms
+业务拒绝 GET /probe78/resource.materialize_corrupt status=500 err=resource.materialize_corrupt trace_id=f7eb81b364bdb6ae4c3927b3868a4a94
+内部错误码不外泄 GET /probe78/resource.materialize_corrupt trace_id=f7eb81b364bdb6ae4c3927b3868a4a94 code=resource.materialize_corrupt detail=detail-resource.materialize_corrupt: C:/secret/path/dfc-data 与 postgresql://x:y@h/db
+500 GET /probe78/resource.materialize_corrupt (127.0.0.1) 1.01ms
+内部错误码不外泄 GET /probe78/resource.materialize_forbidden trace_id=a7db20b3d5605a1fa616c2c69f5be38e code=resource.materialize_forbidden detail=detail-resource.materialize_forbidden: C:/secret/path/dfc-data 与 postgresql://x:y@h/db
+500 GET /probe78/resource.materialize_forbidden (127.0.0.1) 0.72ms
+业务拒绝 GET /probe78/resource.offload_unavailable status=503 err=resource.offload_unavailable trace_id=f308291c4d1224820ed9a4649ea6c90e
+内部错误码不外泄 GET /probe78/resource.offload_unavailable trace_id=f308291c4d1224820ed9a4649ea6c90e code=resource.offload_unavailable detail=detail-resource.offload_unavailable: C:/secret/path/dfc-data 与 postgresql://x:y@h/db
+500 GET /probe78/resource.offload_unavailable (127.0.0.1) 0.65ms
+业务拒绝 GET /probe78/workspace.purge_backup_catalog_unavailable status=503 err=workspace.purge_backup_catalog_unavailable trace_id=ed46d3d6e5c0478ed7cf9bf000f9107d
+内部错误码不外泄 GET /probe78/workspace.purge_backup_catalog_unavailable trace_id=ed46d3d6e5c0478ed7cf9bf000f9107d code=workspace.purge_backup_catalog_unavailable detail=detail-workspace.purge_backup_catalog_unavailable: C:/secret/path/dfc-data 与 postgresql://x:y@h/db
+500 GET /probe78/workspace.purge_backup_catalog_unavailable (127.0.0.1) 0.64ms
+内部错误码不外泄 GET /probe78/workspace.purge_backup_generation_expired trace_id=16d418e7fd6097064f393c69c76320e6 code=workspace.purge_backup_generation_expired detail=detail-workspace.purge_backup_generation_expired: C:/secret/path/dfc-data 与 postgresql://x:y@h/db
+500 GET /probe78/workspace.purge_backup_generation_expired (127.0.0.1) 0.67ms
+内部错误码不外泄 GET /probe78/workspace.purge_backup_generation_missing trace_id=f24223228383e8a0dbbd7bd98fd5ee99 code=workspace.purge_backup_generation_missing detail=detail-workspace.purge_backup_generation_missing: C:/secret/path/dfc-data 与 postgresql://x:y@h/db
+500 GET /probe78/workspace.purge_backup_generation_missing (127.0.0.1) 0.55ms
+----------------------------------------------------------------------
+Ran 1 test in 0.047s
+
+OK
+422 POST /api/v1/operators/u.admin.probe78/test (127.0.0.1) 71.30ms
+条目 78：九条错误码的 HTTP 边界真实行为
+    cwd=C:\Users\black\Desktop\WorkerSpace\DFC
+
+>>> A) 登记表逐条比对（真实 ERR_SPEC / INTERNAL_ONLY_CODES）
+    INTERNAL_ONLY_CODES 共 7 条：['common.bad_config', 'resource.materialize_corrupt', 'resource.materialize_forbidden', 'resource.offload_unavailable', 'workspace.purge_backup_catalog_unavailable', 'workspace.purge_backup_generation_expired', 'workspace.purge_backup_generation_missing']
+    datasource.driver_missing                      ERR_SPEC 登记 422 (文档 reg=422 ✓)  公开=True (文档 public=True ✓)
+    operator.unsupported_input                     ERR_SPEC 登记 422 (文档 reg=422 ✓)  公开=True (文档 public=True ✓)
+    common.bad_config                              ERR_SPEC 登记 500 (文档 reg=500 ✓)  公开=False (文档 public=False ✓)
+    resource.materialize_forbidden                 ERR_SPEC 登记 403 (文档 reg=403 ✓)  公开=False (文档 public=False ✓)
+    resource.materialize_corrupt                   ERR_SPEC 登记 500 (文档 reg=500 ✓)  公开=False (文档 public=False ✓)
+    resource.offload_unavailable                   ERR_SPEC 登记 503 (文档 reg=503 ✓)  公开=False (文档 public=False ✓)
+    workspace.purge_backup_generation_missing      ERR_SPEC 登记 409 (文档 reg=409 ✓)  公开=False (文档 public=False ✓)
+    workspace.purge_backup_generation_expired      ERR_SPEC 登记 409 (文档 reg=409 ✓)  公开=False (文档 public=False ✓)
+    workspace.purge_backup_catalog_unavailable     ERR_SPEC 登记 503 (文档 reg=503 ✓)  公开=False (文档 public=False ✓)
+
+>>> B) 七条内部码穿过真实 ApiHandler.write_error（真实 HTTP）
+    夹具 result: tests=1 failures=0 errors=0
+    common.bad_config                              HTTP 500 err='common.internal_error' code=500 data=None X-Trace-ID=有 泄漏=False
+    resource.materialize_corrupt                   HTTP 500 err='common.internal_error' code=500 data=None X-Trace-ID=有 泄漏=False
+    resource.materialize_forbidden                 HTTP 500 err='common.internal_error' code=500 data=None X-Trace-ID=有 泄漏=False
+    resource.offload_unavailable                   HTTP 500 err='common.internal_error' code=500 data=None X-Trace-ID=有 泄漏=False
+    workspace.purge_backup_catalog_unavailable     HTTP 500 err='common.internal_error' code=500 data=None X-Trace-ID=有 泄漏=False
+    workspace.purge_backup_generation_expired      HTTP 500 err='common.internal_error' code=500 data=None X-Trace-ID=有 泄漏=False
+    workspace.purge_backup_generation_missing      HTTP 500 err='common.internal_error' code=500 data=None X-Trace-ID=有 泄漏=False
+
+>>> D) 服务层真实判定：workspace.purge.catalog_gate（备份链闸门）
+    catalog_gate(now) -> None  (None = 本机未配文件 catalog，闸门不生效)
+
+>>> C) 真实 API：公开码 operator.unsupported_input
+    路由总数=168  含 operator 的路由：['/api/v1/operators/([^/]+)/offline', '/api/v1/operators/([^/]+)/publish', '/api/v1/operators', '/api/v1/operators/([^/]+)', '/api/v1/operators/([^/]+)/test', '/api/v1/operators/([^/]+)/category']
+    建算子 POST /api/v1/operators -> HTTP 201
+    op=u.admin.probe78
+    试算声明 input_spec.format=protobuf -> HTTP 422
+    body={"code": 422, "message": "input_spec.format 声明的输入编码 protobuf 不能用：Protobuf 没有解码路径：设计 §4.2 的 input.spec 闭集只有 fields / samples，本版本不解析 protobuf，也不会按二进制猜测（差异文档 §9.28.2）；声明位置：input_spec.format", "data": null, "err": "operator.unsupported_input", "trace_id": "29ee8f9294ccaeff502be746bf59e450"}
+
+>>> E) resource.materialize_forbidden / _corrupt / offload_unavailable
+    UNRUN：三条只在真实执行（步骤物化）路径上产生；本轮没有可发布的执行链，
+    与 round1 条目 39『执行链未贯通』同一阻塞。

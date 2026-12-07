@@ -1,0 +1,35 @@
+条目 R10 — PG 不可达 / 监测全灭时的告警盲区（真实不可达端口）
+生成：2026-12-07（本机 Windows；DSN 指向 127.0.0.1:55433，无任何进程监听；真实 psycopg_pool 超时）
+原始日志：`deploy/evidence/task-close-R10-api.log`、`deploy/evidence/task-close-R10-scheduler.log`
+结论：**闭合（盲区按设计成立）/ 一处不闭合**——“PG 不可达”时 api 与 scheduler 都没有能力写告警；scheduler 保持本地日志 + 指数退避重投（1/2/4/8/16s），api 则以未捕获 `PoolTimeout` 回溯退出（退出码 1），未走 fail-closed 约定码。
+
+命令
+    cd /c/Users/black/Desktop/WorkerSpace/DFC
+    export DFC_ENV=test DFC_PGPW=111111 PYTHONIOENCODING=utf-8
+    BAD="postgresql://postgres:111111@127.0.0.1:55433/dfc_close_r10"
+    DFC_DB_DSN="$BAD" timeout 90 python -m dfc.app --port 18899 > deploy/evidence/task-close-R10-api.log 2>&1; echo "API_EXIT=$?"
+    curl -s -o /dev/null -w 'API_HEALTH_HTTP=%{http_code}\n' http://127.0.0.1:18899/health
+    DFC_DB_DSN="$BAD" timeout 90 python -m dfc.cli.scheduler > deploy/evidence/task-close-R10-scheduler.log 2>&1; echo "SCHED_EXIT=$?"
+
+真实输出
+    # api
+    API_EXIT=1
+    API_HEALTH_HTTP=000
+      File "C:\Users\black\AppData\Local\Programs\Python\Python313\Lib\site-packages\psycopg_pool\pool_async.py", line 199, in wait
+        raise PoolTimeout(f"pool initialization incomplete after {timeout} sec")
+    psycopg_pool.PoolTimeout: pool initialization incomplete after 15.0 sec
+    # scheduler
+    SCHED_EXIT=3
+    ... 控制面日志上报失败（1s 后按原 generation/sequence 重投）：ApiError: common.bad_param: ... 序列不连续，且未用 gap 显式声明缺口
+    ... 控制面日志上报失败（2s 后按原 generation/sequence 重投）： ...
+    ... 控制面日志上报失败（4s 后按原 generation/sequence 重投）： ...
+    ... 控制面日志上报失败（8s 后按原 generation/sequence 重投）： ...
+    ... 控制面日志上报失败（16s 后按原 generation/sequence 重投）： ...
+    2026-12-07T12:25:27.930+08:00 ERROR dfc.cli role=dfc-scheduler pid=46200 数据库不可达：pool initialization incomplete after 15.0 sec
+
+判读
+1. **盲区成立且可证**：PG 不可达时，“写库型告警”这条通道本身不可用；能留下的只有进程本地日志（`dfc.preflight`/`control_log` 行）与重投记录，没有任何“已送达告警”的证据。文档“不把写库失败日志当已送达告警”的口径与实测一致。
+2. **有限本地日志方**：scheduler 侧只有本地 stderr 日志，未观察到本地告警转存/落盘队列（`control_log` 只有内存重投 + 退避，进程退出即丢）；`dfc/cli/scheduler.py` 侧没有 alert sink。
+3. **恢复重试**：退避序列 1s→2s→4s→8s→16s 真实出现（同一 generation/sequence 重投，符合“不制造缺口”）。15s 后判定不可达并以 EXIT=3 退出。
+4. **不闭合**：api 侧 `db.open()` 的 `PoolTimeout` 未被捕获，直接回溯并以 1 退出（`dfc/app.py:502`）。scheduler 用 3、api 用 1，两者失败语义不一致；若文档要求所有控制面“启动失败=约定码”，api 侧不成立。`dfc/app.py` 不在本任务写域，只记录。
+5. `curl /health` = 000：失败时从未监听端口，没有半启动对外服务（这一条是正向的）。

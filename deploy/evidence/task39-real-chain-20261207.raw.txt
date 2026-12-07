@@ -1,0 +1,35 @@
+401 POST /api/v1/auth/login (127.0.0.1) 211.18ms
+[服务] 真实 HTTP 服务已起：http://127.0.0.1:8208（库 dfc_ops_real）
+[引导] 库里口令已是 ready 口令，直接登录 -> 200
+[准备] 节点 nd_rl39 与 report 凭据已就绪（allowed_roles=['report']）
+
+=== 1) 真实日志文件（由运行中的 worker/report 进程写入）===
+  dfc-worker: C:\Users\black\Desktop\WorkerSpace\DFC\logs\dfc-worker.log  160295 字节, 208 行
+  dfc-report: C:\Users\black\Desktop\WorkerSpace\DFC\logs\dfc-report.log  886403 字节, 1956 行
+
+=== 2) 真实 LogUploader 分批上送（真 urllib → 真 HTTP）===
+  transport=enabled reason=None
+  state_dir=C:\Users\black\AppData\Local\Temp\task39-spool-hxdlwvlb\.reporter-state（临时目录，不碰 dev 上报的 .reporter-state）
+  第 1 轮 run_once -> exit=0 水位={'dfc-worker': (208, 209), 'dfc-report': (1956, 1957)}
+  第 2 轮 run_once -> exit=0 水位={'dfc-worker': (208, 209), 'dfc-report': (1956, 1957)}
+  dfc-worker 最终水位: accepted_through=208 next_sequence=209 generation=1 acked_offset=160295 stopped=None
+  dfc-report 最终水位: accepted_through=1956 next_sequence=1957 generation=1 acked_offset=886403 stopped=None
+  真实 HTTP 批次请求 12 次，状态=[200, 200, 200, 200, 200, 200, 200, 200, 200, 200, 200, 200]
+  HTTP 200
+  source_id=node:nd_rl39:dfc-report scope=node component=dfc-report generation=1 state=available gap=False last_received_at=2026-12-07T03:56:13.405Z
+  source_id=node:nd_rl39:dfc-worker scope=node component=dfc-worker generation=1 state=available gap=False last_received_at=2026-12-07T03:56:11.977Z
+  本节点来源数=2，组件映射={'dfc-report': 'node:nd_rl39:dfc-report', 'dfc-worker': 'node:nd_rl39:dfc-worker'}
+
+=== 4) GET /api/v1/service-logs/sources/{id}/entries 读回 ===
+  node:nd_rl39:dfc-worker: 读回 200 条, 序号 9..208, 窗口内连续=True, gaps=[]
+    样例 seq=206 ts=2026-12-07T02:25:22.878Z level=WARNING logger=dfc.preflight msg='worker 环境含非本角色必需的 secret：DFC_SECRET_KEY；策略=告警不拒启（最小分发仍需部署侧收敛）'
+    样例 seq=207 ts=2026-12-07T02:25:22.879Z level=INFO logger=dfc.cli msg='dfc-worker 启动：dsn=postgresql://***@127.0.0.1:5432/dfc interval=60.0 once=False'
+  node:nd_rl39:dfc-report: 读回 200 条, 序号 1757..1956, 窗口内连续=True, gaps=[]
+    样例 seq=1954 ts=2026-12-06T18:41:46.796Z level=WARNING logger=dfc.report msg='源 dfc-worker 有 1 行不是可识别的 JSON 日志，已跳过（序号照常占用）'
+    样例 seq=1955 ts=2026-12-06T18:41:47.048Z level=ERROR logger=dfc.report msg='源 dfc-worker 停止上送（log.sequence_conflict）：同序号内容与服务端不一致（本地不覆盖、不重编号）；本地数据不改写，需人工处理后删除状态文件重试'
+
+=== 5) 对账（本地真实文件行数 / 上报水位 / 服务端条目数）===
+  dfc-worker: 本地 208 行, accepted_through=208, 服务端读回 200 条
+  dfc-report: 本地 1956 行, accepted_through=1956, 服务端读回 200 条
+
+[时间] 2026-12-07 11:56:13+0800  spool=C:\Users\black\AppData\Local\Temp\task39-spool-hxdlwvlb

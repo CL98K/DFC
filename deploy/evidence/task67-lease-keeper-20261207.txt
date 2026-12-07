@@ -1,0 +1,132 @@
+条目 67 租约 Keeper 证据（PG 延迟 / PG 断连 / monitor 无 PG 租约 / OS 排他）
+采集时间：2026-12-07 11:51-11:52 +0800   采集人：ops-real
+
+一、结论
+--------------------------------------------------------------------------------
+可闭合（`dfc/cli/common.py LEASE_RENEW_DIVISOR=3.0` + `LeaseKeeper` 的失效语义，用真 PG、
+真网络效应、真双进程验证）。四条被要求的口径逐条有真实数字：
+
+  A) PG 延迟把续期拖过 TTL → 他人接管 → 旧实例 fail closed：
+     ttl=3.0s、interval=ttl/3=1.0s，经每方向 3s 延迟的本地代理续期（一次往返 ≥6s）；
+     lease_until 3.066s 后过期（期间 renewals=0 failures=0，说明延迟期间一次续期都没成功）；
+     另一实例接管成功 epoch=2；旧 keeper 随后发出
+     {"event":"lease_lost", ..., "reason":"taken_over","renewals":0,"failures":0}，
+     `require_held()` 抛 `LeaseLostError`（isinstance LeaseHeldError=True，映射 EXIT_LEASE=4）；
+     旧实例不删行、不代他人续期，行归属仍是接管者 lat:b。
+  B) PG 断连 → 立即 fail closed：
+     代理整关（监听关闭 + 在途连接断开），真实下游表现为 Connection refused
+     （直连同端口 -> PoolTimeout: couldn't get a connection after 2.00 sec）；
+     keeper 2.0s 内感知，reason=renew_error:OperationalError、renewals=2 failures=1；
+     断连后行未被改动（owner/epoch/lease_until 全同=True，行仍存在=True）——不删、不假装释放。
+  C) monitor 不持 PG 租约：dev 库 `dfc_role_lease` 只有 node/resource/scheduler/worker 四行，
+     `role='monitor'` 行数 = 0；`dfc/cli/monitor.py` 里 acquire_lock / SUPERVISOR_LOCK_NAME /
+     role_lease / LeaseKeeper 出现次数都是 0（它只做探针与自报，排他来自部署入口）。
+  D) OS 排他（Windows 真双进程抢同一把 run/node.lock）：
+     子进程#1 拿到（pid 自己写进锁文件首行），父进程同锁 -> None（真实 WinError 32 共享冲突），
+     `probe_supervisor` -> held=True pid=87536；子进程#2 -> BUSY exit=3；
+     子进程#1 退出后父进程再拿 -> 拿到，probe -> held=False pid=None（锁文件还在，但没人持锁，
+     所以「文件存在」不会被误报成「有实例在跑」）。
+
+仍阻塞 / 未验证（如实标注）：
+  * Windows 上没有进程持 `run/node.lock`：`dfc/cli/servicectl.py:942-946` 明写 Windows start 未实现
+    （要求用 WinSW），所以「Windows 部署形态下 monitor/控制的单实例」只能靠服务管理器语义，
+    本机未装 WinSW 服务，未执行；POSIX 侧由 `start.sh` flock fd 9 / `servicectl.start` 继承 fd 覆盖。
+  * monitor 自身**没有**接 LeaseKeeper（在 `dfc/cli/monitor.py` 里 0 引用），按条目 67 的角色边界
+    这是设计口径而不是缺陷：PG 续期只适用于已有 PG 角色租约的持有者（worker/scheduler/resource），
+    monitor 用 OS 单实例 + 旧子树隔离。若要 monitor 也持 PG 租约，属于改设计，本次未做。
+
+二、命令
+--------------------------------------------------------------------------------
+cd /c/Users/black/Desktop/WorkerSpace/DFC
+timeout 420 env PYTHONIOENCODING=utf-8 DFC_ENV=test DFC_PGPW=111111 DFC_TEST_DB=dfc_ops_real \
+  python deploy/evidence/task67-latency-disconnect-probe.py
+# EXIT=0
+
+探针脚本：deploy/evidence/task67-latency-disconnect-probe.py
+  - DelayingProxy：asyncio 起 127.0.0.1:<随机端口> -> 127.0.0.1:5432，每方向 delay 秒；
+    延迟阶段 delay=3.0s，断连阶段 delay=0.05s；cut() 关监听 + 断在途连接，不 wait_closed（会死锁）
+  - Windows 必须用 SelectorEventLoop（psycopg 异步连接不支持 ProactorEventLoop）
+  - OS 排他阶段用两个真实子进程 + 父进程争用同一把 run/node.lock（servicectl.acquire_lock / probe_supervisor）
+
+三、代码事实（读取位置，供核对，不是推断）
+--------------------------------------------------------------------------------
+- dfc/cli/common.py:444  LEASE_RENEW_DIVISOR = 3.0
+- dfc/cli/common.py:446  lease_renew_interval() -> max(0.05, ttl/3)，override 夹在该上限内
+- dfc/cli/common.py:456  LeaseLostError(LeaseHeldError)，reason 缺省 renew_failed，复用 EXIT_LEASE=4
+- dfc/cli/common.py:472  LeaseKeeper：renew_once / _loop / start / stop / require_held /
+                         lost / lost_reason / renewals / failures / _mark_lost（结构化 lease_lost 事件）
+- dfc/cli/common.py:407  renew_role_lease 是纯 UPDATE（WHERE role/scope/owner/epoch），
+                         所以「TTL 到期」本身不会让续期失败，只有被接管才会返回 False
+- dfc/cli/common.py:426  release_role_lease 只把 lease_until 推到过去，不删行（与 B 的「行仍在」一致）
+- dfc/cli/servicectl.py:533 acquire_lock；Windows 走 _win_open_for_write（CreateFileW，share_read=0x1，
+                         WinError 32/33 -> None）；POSIX 走 fcntl.flock(LOCK_EX|LOCK_NB)
+- dfc/cli/servicectl.py:582 probe_supervisor -> held 来自锁竞争，pid 只是锁文件首行提示
+
+四、上轮已验的单元/演示证据（未重复执行，供串读）
+--------------------------------------------------------------------------------
+- deploy/evidence/task67-monitor-lease-renewal.txt：12 个单测绿（tests/unit/test_cli_lease_keeper.py +
+  tests/unit/test_cli_launch_lease.py），以及 TTL=90s 的真实库演示（lease_until 每 30s 前进，
+  renewals=2 lost=False；takeover 后旧实例 renew_once=False -> taken_over -> EXIT_LEASE=4）。
+- deploy/evidence/task67-leasekeeper-demo.out：同一次演示的原始输出。
+
+五、原始输出（原样，未编辑）
+--------------------------------------------------------------------------------
+[11:51:02] TEST_DB=dfc_ops_real DSN=postgresql://postgres:***@127.0.0.1:5432/dfc_ops_real
+
+=== A. 真实 PG 延迟：续期被拖过 TTL → 他人接管 → keeper fail closed ===
+[11:51:02] 代理 127.0.0.1:7305 -> 127.0.0.1:5432，每方向延迟 3.0s（一次续期往返 ≥6s）
+[11:51:26] lat:a 拿到租约 epoch=1 ttl=3.0s，interval=1.0s（LEASE_RENEW_DIVISOR=3.0）
+[11:51:26] 初始行: owner=lat:a epoch=1 lease_until=2026-12-07 03:51:29.434955 remaining=0:00:02.905338 db_now=03:51:26.529617
+[11:51:26] keeper 已启动（续期走代理，业务库直连用于观察）
+[11:51:29] 库里 lease_until 过期耗时=3.0659723998978734s（期间 keeper renewals=0 failures=0 lost=False）
+[11:51:29] 过期时行: owner=lat:a epoch=1 lease_until=2026-12-07 03:51:29.434955 remaining=-1 day, 23:59:59.933421 db_now=03:51:29.501534
+[11:51:29] lat:b 在过期后接管成功 epoch=2（epoch 自增证明是真接管）
+[11:51:29] 接管后行: owner=lat:b epoch=2 lease_until=2026-12-07 03:51:32.505255 remaining=0:00:02.995599 db_now=03:51:29.509656
+{"ts": "2026-12-07 11:51:45", "event": "lease_lost", "role": "scheduler", "scope": "task67-lat-1796615462", "owner_instance_id": "lat:a", "epoch": 1, "reason": "taken_over", "renewals": 0, "failures": 0}
+[11:51:45] keeper.lost=True reason=taken_over renewals=0 failures=0 感知耗时=19.35315909993369s
+[11:51:45] require_held() -> LeaseLostError: 租约 scheduler/task67-lat-1796615462 已不可续（taken_over），本实例停止受理新工作
+[11:51:45] isinstance(LeaseHeldError)=True EXIT_LEASE=4
+[11:51:45] keeper 停止后行（归属仍是 lat:b，旧实例不删行）: owner=lat:b epoch=2 lease_until=2026-12-07 03:51:32.505255 remaining=-1 day, 23:59:46.715610 db_now=03:51:45.789645
+[11:51:45] 清理：lat:b 释放 scope=task67-lat-1796615462
+
+=== B. 真实断连：代理整个关掉（Connection refused）→ keeper 立即 fail closed ===
+[11:51:45] 代理 127.0.0.1:7762 -> 127.0.0.1:5432，每方向延迟 0.05s
+[11:51:47] cut:c 拿到租约 epoch=1 ttl=6.0s（走代理）
+[11:51:51] 断连前 renewals=2 failures=0 耗时=5.2s
+[11:51:51] 断连前行: owner=cut:c epoch=1 lease_until=2026-12-07 03:51:57.454748 remaining=0:00:05.595516 db_now=03:51:51.859232
+[11:51:51] 代理已关闭监听并断开在途连接（接受过的连接数=1）
+discarding closed connection: <psycopg.AsyncConnection [BAD] at 0x1f24835a490>
+{"ts": "2026-12-07 11:51:53", "event": "lease_lost", "role": "worker", "scope": "task67-cut-1796615505", "owner_instance_id": "cut:c", "epoch": 1, "reason": "renew_error:OperationalError", "renewals": 2, "failures": 1}
+[11:51:54] 断连后直连同一端口 -> PoolTimeout: couldn't get a connection after 2.00 sec
+[11:51:54] keeper.lost=True reason=renew_error:OperationalError renewals=2 failures=1 感知耗时=2.0s
+[11:51:54] require_held() -> LeaseLostError: 租约 worker/task67-cut-1796615505 已不可续（renew_error:OperationalError），本实例停止受理新工作
+[11:51:54] isinstance(LeaseHeldError)=True EXIT_LEASE=4
+[11:51:54] 断连后行（未删、未代他人续期、未假装释放）: owner=cut:c epoch=1 lease_until=2026-12-07 03:51:57.454748 remaining=0:00:03.452886 db_now=03:51:54.001862
+[11:51:54] 行未被改动（owner/epoch/lease_until 全同）=True；行仍存在=True
+[11:51:54] 清理：cut:c 释放 scope=task67-cut-1796615505
+couldn't stop task 'task67-cut-worker-1' within 5.0 seconds
+
+=== D. monitor 不持 PG 租约、也不自己拿 OS 锁（静态 + 库内事实）===
+[11:51:59] dfc/cli/monitor.py 出现 'acquire_lock' 次数 = 0
+[11:51:59] dfc/cli/monitor.py 出现 'SUPERVISOR_LOCK_NAME' 次数 = 0
+[11:51:59] dfc/cli/monitor.py 出现 'role_lease' 次数 = 0
+[11:51:59] dfc/cli/monitor.py 出现 'LeaseKeeper' 次数 = 0
+[11:51:59] dfc/cli/servicectl.py 含 'Windows 上的 start 尚未实现' = True
+[11:51:59] dev 库 dfc_role_lease 共 4 行：
+[11:51:59]   role=node       scope=main                       owner=node@LAPTOP-VRCP42O5:74240 epoch=1
+[11:51:59]   role=resource   scope=schedule                   owner=resource@LAPTOP-VRCP42O5:85720 epoch=2
+[11:51:59]   role=scheduler  scope=main                       owner=scheduler@LAPTOP-VRCP42O5:69380 epoch=1
+[11:51:59]   role=worker     scope=node_604263002285          owner=node_604263002285:93660 epoch=1
+[11:51:59] role='monitor' 行数 = 0
+
+=== C. Windows OS 排他：两个真实进程抢同一把 run/node.lock ===
+[11:51:59] 子进程#1 -> ACQUIRED pid=87536（pid 由子进程自己写进锁文件首行，等价 start.sh 的 echo $$ >&9）
+[11:51:59] 父进程 acquire_lock 同一把锁 -> None（None=被拒绝，真实 WinError 32 共享冲突）
+[11:51:59] probe_supervisor -> lock=node.lock held=True pid=87536 lock_path=C:\Users\black\AppData\Local\Temp\task67-lock-n8_vsul5\run\node.lock
+[11:51:59] probe 的 held 来自锁竞争而不是文件存在：文件存在=True
+[11:52:00] 子进程#2 -> BUSY（exit=3）
+[11:52:05] 子进程#1 已退出（锁随进程退出释放）
+[11:52:05] 父进程再次 acquire_lock -> 拿到
+[11:52:05] 释放后 probe_supervisor -> held=False pid=None （锁文件仍在=True、首行仍是旧 pid，但没有持锁者 -> held=False）
+
+=== 全部阶段完成 ===

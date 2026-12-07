@@ -1,0 +1,50 @@
+条目 R8 — 8899 旧进程实机复验（真实端口冲突）
+生成：2026-12-07（本机 Windows，真实监听端口竞争）
+事实来源：本次实跑原始输出已落盘 `deploy/evidence/task-close-R8.raw.txt`（38 行）
+结论：**闭合（行为正确）/ 记录一处报错层级缺陷**——旧实例全程继续服务、新实例未产生半启动产物；但新实例以未捕获 `OSError(WinError 10048)` 回溯退出，退出码 1，而非 fail-closed 的一行结论 + 码 2。
+
+命令
+    cd /c/Users/black/Desktop/WorkerSpace/DFC
+    curl -s -o /dev/null -w '%{http_code}\n' http://127.0.0.1:8899/health
+    KEY=$(python -c "import base64;print(base64.b64encode(bytes(range(32))).decode())")
+    DFC_ENV=test DFC_DB_DSN="postgresql://postgres:111111@127.0.0.1:5432/dfc_close_r8" \
+      DFC_SECRET_KEY="$KEY" PYTHONIOENCODING=utf-8 timeout 90 \
+      python -m dfc.app --port 8899 > deploy/evidence/task-close-R8.raw.txt 2>&1; echo "EXIT=$?"
+    curl -s -o /dev/null -w '%{http_code}\n' http://127.0.0.1:8899/health
+
+真实输出
+    --- health before:
+    200
+    EXIT=1
+    --- health after:
+    200
+
+    # raw 头部（门禁全部通过后才走到 bind）
+    2026-12-07T12:23:28.352+08:00 WARNING dfc.preflight role=api pid=73360 api 环境含非本角色必需的 secret：DFC_SECRET_KEY；策略=告警不拒启（最小分发仍需部署侧收敛）
+    2026-12-07T12:23:28.505+08:00 INFO dfc.preflight role=api pid=73360 数据库心跳正常，时钟偏移 +0.009s（阈值 5s）
+    2026-12-07T12:23:28.693+08:00 INFO dfc.preflight role=api pid=73360 schema/manifest 校验通过
+    2026-12-07T12:23:28.877+08:00 INFO dfc.preflight role=api pid=73360 密钥门禁通过（active=630dcd29，密文行 0）
+    2026-12-07T12:23:28.878+08:00 WARNING dfc.runtime.transport.factory role=api pid=73360 未设置 DFC_BUS，默认使用本地总线（local）。本地总线只支持单机：位点与消息都在本机文件系统，无副本、无 broker 保留期。生产必须 DFC_BUS=nats（JetStream）。
+    2026-12-07T12:23:28.879+08:00 WARNING dfc.preflight role=api pid=73360 NATS 门禁：非生产环境使用 local 总线，跳过连通检查
+    2026-12-07T12:23:28.934+08:00 INFO dfc.preflight role=api pid=73360 bootstrap 只读校验通过（未写入任何种子）
+    Traceback (most recent call last):
+    ...
+      File "C:\Users\black\Desktop\WorkerSpace\DFC\dfc\app.py", line 555, in _serve
+        make_http_server(app, ssl_options=ssl_options).listen(args.port, args.host)
+        ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^
+      File "C:\Users\black\AppData\Local\Programs\Python\Python313\Lib\site-packages\tornado\tcpserver.py", line 183, in listen
+        sockets = bind_sockets(
+            port,
+        ...<4 lines>...
+            reuse_port=reuse_port,
+        )
+      File "C:\Users\black\AppData\Local\Programs\Python\Python313\Lib\site-packages\tornado\netutil.py", line 162, in bind_sockets
+        sock.bind(sockaddr)
+        ~~~~~~~~~^^^^^^^^^^
+    OSError: [WinError 10048] 通常每个套接字地址(协议/网络地址/端口)只允许使用一次。
+
+判读
+1. 旧实例（另一任务在 8899 上运行的实例）冲突前后 `/health` 均为 200：真实端口竞争，首实例既未被抢占也未受影响。
+2. 新实例在冲突前已通过全部前置门禁（环境/时钟/schema/密钥/bootstrap 六行日志），随后在 `dfc/app.py:555 listen()` 处失败；无 listener、无残留进程、无半启动产物（退出码 1）。
+3. 缺口：`OSError(WinError 10048)` 未被捕获，直接回溯；`dfc/app.py:525` 注释声称“失败路径绝不会执行到 listen()”，但端口占用并不在校验门禁内。若文档把“启动失败=约定错误码”写成通用结论，此处不成立。
+   `dfc/app.py` 不在本任务允许修改的写域（仅 `dfc/services/system/`、`dfc/cli/`、`dfc/services/node/`、`dfc/runtime/worker/`、`tests/`），故本轮只记录证据与修复建议：`_serve` 内对 `listen()` 的 `OSError` 做 fail-closed 处理（一行结论 + 退出码 2）。

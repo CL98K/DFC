@@ -1,0 +1,6 @@
+   role    |  scope   |        owner_instance_id        | epoch | held 
+-----------+----------+---------------------------------+-------+------
+ resource  | schedule | scheduler@LAPTOP-VRCP42O5:80232 |     2 | f
+ scheduler | main     | scheduler@LAPTOP-VRCP42O5:80232 |     2 | t
+(2 rows)
+

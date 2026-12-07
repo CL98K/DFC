@@ -1,0 +1,78 @@
+条目 41 a24 启动四项中的「控制服务退出」证据
+采集时间：2026-12-07 11:57 +0800   采集人：ops-real
+
+一、结论
+--------------------------------------------------------------------------------
+可闭合（监督器/控制服务退出这一层）：原先记的「控制服务退出未执行」现在有真实执行证据。
+用真实子进程当被监督的控制服务，跑真实的 `dfc.cli.monitor` 监督逻辑，5 个用例全绿，覆盖：
+
+  * 控制进程 **exit 0** = 正常停止，不重启（不当作崩溃）；
+  * 连续崩溃 → 退避重启（`EXIT_BACKOFF=5` 秒），且 **任何时刻不会同时跑两个实例**；
+  * 全部控制被放弃（超重启上限）→ 监督器自己退出，不再空转；
+  * 只放弃一个控制 → 监督器继续监督其余控制（不误停）；
+  * 运行超过 `stable_seconds` → 失败计数清零（不会把长期正常后的偶发崩溃累加成放弃）。
+
+边界（如实标注，不算本条目缺口但要说清）：本机是 Windows，`dfc/cli/servicectl.py:942-946`
+明写「Windows 上的 start 尚未实现：请用服务管理器（WinSW）启动受管程序」，且本机没有安装
+WinSW 服务，所以「由 Windows 服务管理器拉起/停止受管控制进程」的退出链路在本机**没有执行**，
+只执行了监督器层（真实子进程 + 真实退出码 + 真实重启决策）。POSIX 侧该路径由
+`servicectl.start` 继承锁 fd + `start.sh` flock 覆盖，不在本机可验证范围。
+
+二、命令与数字
+--------------------------------------------------------------------------------
+cd /c/Users/black/Desktop/WorkerSpace/DFC
+DFC_ENV=test DFC_PGPW=111111 DFC_TEST_DB=dfc_ops_real DFC_OP_SANDBOX_ALLOW_PARTIAL=1 \
+  python -m pytest tests/integration/test_monitor_supervise.py -q -o addopts=""
+  -> 5 passed in 51.32s
+
+  --durations 明细（同一轮真实耗时）：
+    25.41s test_one_abandoned_control_does_not_stop_the_supervisor
+    22.32s test_all_controls_abandoned_stops_the_supervisor
+     1.23s test_crash_loop_backs_off_and_never_runs_two_instances
+     0.84s test_running_past_stable_seconds_resets_the_failure_counter
+     0.36s test_exit_zero_is_a_normal_stop_without_restart
+
+三个文件一起跑（互不干扰的回归）：
+DFC_ENV=... python -m pytest tests/integration/test_monitor_supervise.py \
+  tests/integration/test_reporter_ingest_roundtrip.py tests/integration/test_runtime_worker.py \
+  -q -o addopts=""
+  -> 22 passed in 124.67s
+
+三、本机现状（真实进程，2026-12-07 11:57）
+--------------------------------------------------------------------------------
+Get-CimInstance Win32_Process 过滤 dfc.cli：
+  69380  -m dfc.cli.scheduler
+  85720  -m dfc.cli.resource
+  74240  -m dfc.cli.node_agent
+  93660  -m dfc.cli.worker --node-id node_604263002285 --interval 60
+  50760  -m dfc.cli.monitor --no-supervise     <- 只做探针与自报，不监督、不拉起四个控制
+（即：本机 dev 环境是「各控制独立起、monitor 不监督」的形态，所以控制退出不会触发任何重启，
+  这正是要区分「正常停止」与「崩溃」的原因）
+
+四、相关代码事实（读取位置）
+--------------------------------------------------------------------------------
+- dfc/cli/monitor.py:278   EXIT_BACKOFF = 5（有控制被放弃后的退避秒数）
+- dfc/cli/monitor.py:44     --no-supervise 语义说明；:2473 起实现「探针 + 自报，不拉起控制」
+- dfc/cli/monitor.py:2547   status() 输出 "supervise": not no_supervise 与 "configuration_blocked"
+- dfc/cli/monitor.py:2591-2612 优雅停止：STOP_GRACE_SECONDS 内逐轮轮询，超时才强停
+- dfc/cli/monitor.py:1771   稳定窗口过后失败计数清零（与上方用例 5 对应）
+- dfc/cli/servicectl.py:942-946 Windows start 未实现（本机无法验证服务管理器层退出）
+- dfc/cli/servicectl.py:61/:644 Windows 停止走 TerminateProcess（不是 SIGTERM）
+
+五、条目 41 其余三项（此前已验，此处只给复核用的真实证据）
+--------------------------------------------------------------------------------
+1) 64 MiB / 14 天保留：`dfc/services/system/service_log.py:112/114/118`；
+   50 个单测 + 真实回收演练曾验（历史证据见 task11-a24-four-items.txt）。
+2) report TLS：`dfc/cli/reporter.py report_tls_context()`——https 强制 CERT_REQUIRED + check_hostname，
+   可选 DFC_REPORT_CA_FILE，明文仅放行 127.0.0.1/localhost/::1；`tests/unit/test_reporter_tls.py` 7 passed。
+   本次另有一份现场复核（条目 39 探针里顺带跑出来的真实行为）：
+   不给传输层时，http 控制面被判定 `transport_disabled reason='tls_required'`，
+   `LogUploader.run_once -> exit=3`，不降级明文上送。见 task39-runtime-log-chain-20261207.txt 第三节。
+3) NATS 受管进程身份：`dfc/cli/servicectl.py:130 COMPONENTS=("nats","worker","report")`、
+   `dfc/services/node/winsw.py:60 SERVICE_IDS{"nats":"dfc-nats"}`；
+   `pytest -k "winsw or servicectl or nats"` -> 266 passed（历史证据同上）。
+
+六、未执行项
+--------------------------------------------------------------------------------
+- Windows 服务管理器（WinSW）层面的「停服务 → 受管进程退出 → 不再被拉起」：本机未安装 WinSW 服务，未执行。
+- POSIX systemd / start.sh 的退出链路：本机无 Linux 部署环境，未执行。

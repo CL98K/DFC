@@ -1,0 +1,198 @@
+任务：DCG 函数目录 2.4.0/64 项 → 2.5.0/65 项 机械重导
+依据：docs/design/数织云DFC架构设计.md §C.1.2「2026-12-07 裁决」(:5169)、:5171-5175 摘要合同；docs/design/接口契约.md :1059/:1866
+执行时间：2026-12-07（本地 Asia/Shanghai）
+改动范围（只这 4 个源文件 + 本证据文件）：
+  M dfc/services/operator/dcg_catalog.py
+  M dfc/services/operator/dcg_controls.py
+  M tests/unit/test_dcg_catalog.py
+  M tests/unit/test_dcg_controls.py
+  未改动 docs/impl/文档与实现差异.md；未 git commit / push。
+
+================================================================================
+1. 制品指纹（已装 dcg 2.5.0，全部由生产字节现场重算）
+================================================================================
+$ python -c "import hashlib,dcg,dcg.jx.policy as p,dcg.runtime as r,dcg.codegen as c; ..."
+  dcg.__version__ = 2.5.0
+  policy.py  9782006663915ab02fc9f77700d57ae20b4cc91a6775713908e01ef2a9436819
+             C:\Users\black\AppData\Local\Programs\Python\Python313\Lib\site-packages\dcg\jx\policy.py
+  runtime.py da6dc72099793e54f85394fdaf5eb7681ec8820a506cf58a8bc09c6bac706e23
+  codegen.py 49a95f2d372e90f2fabbedbc06fa95b6f261688aca68f9658b7259db0e4b7e5f
+dist 制品：C:\Users\black\Desktop\WorkerSpace\DCG\dist
+  dcg-2.5.0-py3-none-any.whl.sha256 内记录：
+  74ac1463b47e871a6872b7352b735880cd90124896f8ef47eea121710e2667e4  dcg-2.5.0-py3-none-any.whl
+
+================================================================================
+2. 2.4.0 → 2.5.0 摘要对照
+================================================================================
+                          2.4.0（原常量，git tag v2.4.0 复核）   2.5.0（本次重算）
+policy.py  sha256         35b0c16d4d8e70a2f25d3941c6d81e6b9d42398e5dfa937a987f656b1c90e9b4
+                          9782006663915ab02fc9f77700d57ae20b4cc91a6775713908e01ef2a9436819
+runtime.py sha256         d798c228eb187e323f9d99aad08ca5f4930aee6ec97a139a01adc22384f0ad92
+                          da6dc72099793e54f85394fdaf5eb7681ec8820a506cf58a8bc09c6bac706e23
+codegen.py sha256         a550d1f77f0aa1649e317a8dbdf55a218dec4afa449add418dc411d938e8bf35
+                          49a95f2d372e90f2fabbedbc06fa95b6f261688aca68f9658b7259db0e4b7e5f
+REGISTRY_VERSION          dcg-2.4.0                           dcg-2.5.0
+identities                64                                  65
+class A / B / C           55 / 6 / 4                          55 / 7 / 4   （$sort 在 A∩B 重叠 1 次，只计一次）
+per_category higher_order 6                                   7
+catalog_digest            ae1f5154d6658161837db3d85f3f854252e72eb593c7935b22a8696efc6e2534
+                          fe7bc7ea2c7e409060c308b2da905270298ca001342c14b782650e500cdcd91b
+REGISTRY_SHA256           f57a1b5aadc7ab5bb02037147fa6ea7fd130ff6ff8dd0d307aa4902aa97e97ad（历史导出器，形状不可复现）
+                          0d2e3084b7441ef3309226576ad925e8fa6d0ae31de768bbdd4caee6f489f6ed（新口径，可复算）
+ENVIRONMENT_SHA256        59545b70e1e6c1d2ce5f752eedf336bfdcdc6d7cb9a6a0ac28a21cf284cb9465  ← 本次未重算（见 §4）
+
+2.4.0 / 2.5.0 唯一语义差异：新增高阶算子 $groupby。
+  证据：dcg/jx/policy.py 的 HIGHER_ORDER 与 _HIGHER_ORDER_BASE 各加 $groupby（源码顺序
+        $each,$filter,$groupby,$map,$reduce,$sift,$sort）；ROW_FUNCS 仍 55、NONDETERMINISTIC 4、
+        BARE_CALL_ALIASES 仍 6 条；dcg/codegen.py 映射 "$groupby": ("_gb", 2)。
+  实现：dcg/runtime.py:1977 def _gb(a, f) —— UNDEF→UNDEF；len(a) 抛 TypeError 时标量提升为 (a,)；
+        逐元素 k=f(v,i)，k is UNDEF 跳过；键经 _S(k) 归一（1 与 '1' 同组）；按首次出现顺序；
+        返回 {键:[元素,...]}。
+  文档佐证：DCG 接口实现细节文档.md:335,351；JSONata 语法.md:632,779,875。
+  $groupby 的 implementation_sha256 = sha256(dcg.runtime.SOURCE["_gb"]) =
+        d91706f3f1f4aad9687d90c601bd216fceb9c6ab0b5c678b84ed655fea31a20c
+        implementation_qualname = "dcg.runtime._gb"；signature = "$groupby(array: A, function: F(value,index))"
+        category_id = "cls_dcg_higher_order"；min_args=max_args=2；deterministic=True；
+        undefined_policy="propagate"（与 $map/$filter 同口径）
+  $lookup 的编译器源码位置随 codegen 变动：[2244,2339] → [2245,2341]
+        （inspect.getsourcelines(dcg.codegen._Gen.lookup_plan)，源码摘要不变：
+         9ea5539d4f30cc6b11b565d46c855b21f7b9f1ead1cc899c31a236adf2a09190）
+        同步点：dfc/services/operator/dcg_controls.py 的 call_spec("$lookup")["source"]["lines"]
+        与 tests/unit/test_dcg_controls.py::test_lookup_public_compiler_source_not_obsolete_object_lookup_helper
+
+================================================================================
+3. REGISTRY_SHA256：新口径（可复算）
+================================================================================
+设计 :5171 规定 registry_sha256 = H({schema_version,dcg_version,policy_sha256,runtime_sha256,functions,aliases})，
+负载键闭集见 dfc/common/dcg_manifest.py REGISTRY_PAYLOAD_KEYS，哈希原语 hash_json（RFC8785 canonical JSON）。
+
+2.4.0 的 f57a…97ad 无法复现（不伪造，按用户指定降级路径记录）：
+  - git grep -l f57a1b5a 全仓只命中 dfc/services/operator/dcg_catalog.py 自身；deploy/、docs/ 无归档清单；
+    仓库仅 1 个提交（b65d674 local snapshot），无历史导出器脚本。
+  - DCG 仓库 git grep 'registry_sha256|dfc-dcg-manifest' 零命中（DCG 侧不产出 DFC 清单）。
+  - 多轮穷举合计上万组合、命中 0（文本变体笛卡尔积 4×3×4×3×4×5×2×2 = 11,520，另加数百组结构化 JSON 变体）。覆盖维度：dcg_version ∈ {2.4.0, dcg-2.4.0}；callable_name ∈ {op, 去$,
+    helper 名, 完整 qualname}；classification_id ∈ {category_id, 去 cls_dcg_ 前缀, 类字母}；
+    signature ∈ {条目 signature, 结构化 JSON(call_spec 族), JSON(加 returns/constraints)}；
+    return_contract ∈ {returns, undefined_policy, JSON}；semantics ∈ {constraints, JSON(classes/deterministic),
+    JSON(+display_name/category_id), JSON(+higher_order/nondeterministic)}；
+    implementation_files ∈ {[["dcg/runtime.py", helper 摘要]], [["dcg/runtime.py", 整文件摘要]],
+    [["dcg/codegen.py",整文件],["dcg/runtime.py",整文件]] 两种顺序, $lookup 用 codegen}；aliases ∈ {6 条, 空}。
+  详见 dcg_catalog.py 模块 docstring「## 摘要口径」小节。
+
+2.5.0 采用的形状（写在 dcg_catalog.py，可现场复算）：
+  functions[] 每项恰 6 键（= dfc/common/dcg_manifest.py FUNCTION_KEYS）：
+    callable_name        = item.op
+    classification_id    = item.category_id
+    signature            = item.signature
+    return_contract      = item.returns
+    semantics            = item.constraints
+    implementation_files = [["dcg/runtime.py", RUNTIME_SHA256]]，$lookup 例外
+                           = [["dcg/codegen.py", CODEGEN_SHA256], ["dcg/runtime.py", RUNTIME_SHA256]]
+    （即「实际实现及其传递辅助代码」，按路径 UTF-8 字节升序）
+  functions 按 callable_name 的 UTF-8 字节升序；aliases = sorted(POLICY_BARE_CALL_ALIASES.items()) → 6 条 [别名, canonical]
+  dcg_version = "2.5.0"；schema_version = 1
+
+$ python -c "from dfc.services.operator import dcg_catalog as c; print(c.recompute_registry_sha256())"
+0d2e3084b7441ef3309226576ad925e8fa6d0ae31de768bbdd4caee6f489f6ed
+$ python -c "...dfc.common.dcg_manifest.build_manifest(dcg_version='2.5.0', policy_sha256=..., runtime_sha256=...,
+            functions=c.manifest_functions(), aliases=..., environment={...}, compiler={...})['registry_sha256']"
+0d2e3084b7441ef3309226576ad925e8fa6d0ae31de768bbdd4caee6f489f6ed   # 与 recompute 一致，键闭集校验通过
+落库复核（dcg65_db）：dfc_dcg_function_version 全部 65 行的 registry_version=dcg-2.5.0、
+registry_sha256 去重后仅 1 个值 = 0d2e…f6ed。
+回归锁：tests/unit/test_dcg_catalog.py::test_registry_digest_matches_recorded_caliber
+（断言 payload 键集 == REGISTRY_PAYLOAD_KEYS、65 项、每项键 == FUNCTION_KEYS、hash_json(payload)==REGISTRY_SHA256）。
+
+================================================================================
+4. ENVIRONMENT_SHA256：本次未重算（保留 2.4.0 值 59545b70…9465）
+================================================================================
+原因（设计文档口径，不是我方取舍）：
+  :5171「DFC 接入构建器补入实际 environment/compiler 并验证后归档……不得以当前宿主环境替代实际构建环境」
+  :5174「compiler 为 {generator_version,codegen_files,mode,inline_all,options}……不得把未观测环境填成 unknown」
+  :5175「不能把播种目录上的 environment_sha256 当实际执行环境证明」
+本机是开发/测试宿主（Python 3.13.3 + 本地 psql），不是产出该 2.5.0 制品的构建环境；用本机
+Python/OS/依赖实算出来的 environment 摘要会顶替真正的构建环境清单，属伪造，因此不重算。
+唯一正确路径：由持有 2.5.0 实际构建环境清单的构建流程调用
+dfc/common/dcg_manifest.py:474 build_manifest(environment=..., compiler=...) 重算并归档。
+→ 这是本次交付的未完成项，不是测试通过项。登记风险：当前 REGISTRY_SHA256(2.5.0) 与
+  ENVIRONMENT_SHA256(2.4.0 环境) 处于不同代，清单语义上是「2.5.0 目录 + 尚未刷新的环境证明」。
+
+================================================================================
+5. 65 项清单与计数核对
+================================================================================
+$ python -c "from dfc.services.operator import dcg_catalog as c; import json; print(json.dumps(c.self_check(), ensure_ascii=False, indent=2, sort_keys=True))"
+{
+  "catalog_digest": "fe7bc7ea2c7e409060c308b2da905270298ca001342c14b782650e500cdcd91b",
+  "categories": 8,
+  "class_a": 55,
+  "class_b": 7,
+  "class_c": 4,
+  "identities": 65,
+  "per_category": {
+    "cls_dcg_aggregate": 4, "cls_dcg_collection": 14, "cls_dcg_datetime": 2,
+    "cls_dcg_higher_order": 7, "cls_dcg_logic": 4, "cls_dcg_nondeterministic": 4,
+    "cls_dcg_number": 11, "cls_dcg_string": 19
+  },
+  "registry_sha256": "0d2e3084b7441ef3309226576ad925e8fa6d0ae31de768bbdd4caee6f489f6ed",
+  "registry_version": "dcg-2.5.0",
+  "sort_overlap": 1
+}
+分类合计 = 4+14+2+7+4+4+11+19 = 65；A|B|C 去重 = 55+7+4-1 = 65。
+与制品逐字一致由 tests/unit/test_dcg_catalog.py 的源码对照用例保证（2.5.0 已装，_skip_if_dcg_source_extended
+不再触发）：ROW_FUNCS / HIGHER_ORDER / NONDETERMINISTIC / BARE_CALL_ALIASES / ROW_FUNCS 分组参数表
+全部等于 policy.py 与 codegen._FN/_HIGHER 的实际内容。
+
+落库核对（DFC_TEST_DB=dcg65_db，psql -tAc）：
+  select count(*) from dfc_dcg_function_version;                       → 65
+  select distinct registry_version, count(distinct registry_sha256) ...→ dcg-2.5.0 | 1
+  select count(*) from dfc_dcg_function_version where callable_name='$groupby'; → 1
+  select count(*) from dfc_operator;                                   → 65
+  select count(*) from dfc_operator where category_id='cls_dcg_higher_order'; → 7
+
+================================================================================
+6. 测试结果（真实输出尾部）
+================================================================================
+$ python -m pytest tests/unit/test_dcg_catalog.py tests/unit/test_dcg_controls.py tests/unit/test_dcg_manifest.py -q -o addopts=""
+........................................................................ [ 85%]
+.................................................                        [100%]
+330 passed, 7 skipped in 6.02s
+  （7 skip = 缺少 DFC_PGPW 的 DB 用例；见第 3 条命令用 DFC_PGPW 全跑）
+
+$ DFC_ENV=test DFC_PGPW=111111 DFC_TEST_DB=dcg65_db python -m pytest tests/integration/test_error_catalog.py -q -o addopts=""
+.........                                                                [100%]
+9 passed in 7.73s
+
+$ DFC_ENV=test DFC_PGPW=111111 DFC_TEST_DB=dcg65_db python -m pytest tests/unit/test_dcg_catalog.py -q -o addopts=""
+...............                                                          [100%]
+15 passed in 31.56s
+  （15 = 8 个纯目录用例 + 7 个真实 PostgreSQL 用例：65 行落库、版本唯一冻结、分类归属、列表可见 65 项等，无 skip）
+
+================================================================================
+7. diff 概要（git diff --stat，仅本任务 4 个文件）
+================================================================================
+ dfc/services/operator/dcg_catalog.py  | 172 ++++++++++++++++++++++++++++++----
+ dfc/services/operator/dcg_controls.py |   8 +-
+ tests/unit/test_dcg_catalog.py        |  82 +++++++++-------
+ tests/unit/test_dcg_controls.py       |  19 ++--
+ 4 files changed, 217 insertions(+), 64 deletions(-)
+
+dcg_catalog.py：docstring/摘要口径小节；POLICY_HIGHER_ORDER +$groupby；DCG_VERSION/CODEGEN_SHA256 新增；
+  POLICY_SHA256/RUNTIME_SHA256/REGISTRY_SHA256 更新 + ENVIRONMENT_SHA256 保留并注明；REEXPORT_STEPS 5→8 条；
+  CATALOG +$groupby（插在 $fromMillis 与 $indexOf 之间，即 op 排序位）；manifest_functions()/
+  manifest_registry_payload()/recompute_registry_sha256() 新增并进 __all__；self_check() 65/A55/B7/C4。
+dcg_controls.py：docstring 2.4.0→2.5.0；_PARAMETERS +"$groupby": [array:A|V, F(value,index)]
+  （插在 $fromMillis 后，与 policy 顺序及 CATALOG 位次一致）；_CODEGEN_SHA256 → 2.5.0；
+  call_spec("$lookup")["source"]["lines"] → [2245, 2341]。
+tests/unit/test_dcg_catalog.py：64→65 断言与用例名；新增 test_registry_digest_matches_recorded_caliber。
+tests/unit/test_dcg_controls.py：_EXPECTED/_CALLBACKS +$groupby、64→65、registry_version/runtime_sha256/
+  compiler_sha256/lines 同步 2.5.0。
+（未改 docs/impl/文档与实现差异.md；未 git commit。文件换行沿用各文件原有约定：dcg_catalog.py 与
+ test_dcg_catalog.py 保持 CRLF，dcg_controls.py 与 test_dcg_controls.py 保持 LF。）
+
+================================================================================
+8. 未完成项与风险
+================================================================================
+1) ENVIRONMENT_SHA256 未重算（§4），需由 2.5.0 实际构建环境重跑 build_manifest 后归档；这是唯一未完成项。
+2) docs/impl/文档与实现差异.md 未动（本次禁改）。若该文档仍写 64 项/2.4.0，与实现已产生新的偏差，需另派任务同步。
+3) 目录条目的 signature/returns/constraints 文本按设计 :5169 由制品源码导出，非猜测；但 environment 未刷新，
+   清单（若现在导出）会呈现「2.5.0 目录 + 旧环境证明」的过渡态。
+4) 未做：git commit/push、未改 docs/design 与 docs/impl、未触碰 web/ 与其它模块。

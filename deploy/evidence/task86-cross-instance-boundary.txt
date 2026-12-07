@@ -1,0 +1,47 @@
+任务 86 证据：跨实例边界（租约/组件状态/分页快照的跨实例语义）
+生成时间：2026-12-07 11:42:14
+
+0) 结论
+   - 受支持拓扑是 api/sched/resource/node 各**单实例**（运维 §1）；readiness 不声明 HA：
+     dependencies.high_availability = {"state": "not_provided", "detail": "单一 PostgreSQL 实例，未提供复制/故障切换；readiness 不构成 HA 声明"}
+   - 每个 role/scope 的主权由 dfc_role_lease 的 PRIMARY KEY (role, scope) + epoch 保证：
+     同一 scope 只有一行、只有一个 owner；换 owner 才 +1，旧代续期/写入被 WHERE epoch= 挡掉。
+   - 分页快照是**进程内**缓存（bus_snapshot._snapshots + 进程启动代 _INCIDENT 进 snapshot_id），
+     跨实例/重启后的旧 cursor 一律 409 bus.snapshot_stale（带 retry_after_s），客户端重新取快照；
+     这是边界观察，不是共享存储缺口，也不构成数据缺口。
+   - 组件状态同理：每 (component, instance) 一行，不跨实例合并，也没有跨实例共享缓存。
+
+1) 真实 API：跨实例分页游标（本机只有单实例，用「换掉启动代」模拟另一实例）
+   GET /bus/overview?limit=1 -> 200, snapshot_id=179661498-f098a6222f8f8cc8-f889b595bb75bb45-5, items=0, has_more=False
+   GET /bus/overview?limit=1&cursor=179661498-deadbeefdeadbeef-f889b595bb75bb45-5.0 -> 409 bus.snapshot_stale data={"retry_after_s": 10}
+   GET /bus/overview?limit=1&cursor=not-a-cursor -> 400 common.bad_param
+   GET /bus/overview?limit=1&cursor=179661498-f098a6222f8f8cc8-f889b595bb75bb45-5.0（同实例旧 cursor） -> 200 ok
+
+2) 真实 readiness 的角色与实例（单实例证据）
+   {'role': 'api', 'instance_id': 'api@LAPTOP-VRCP42O5:77148', 'state': 'active', 'last_heartbeat_at': None}
+   {'role': 'sched', 'instance_id': 'scheduler@LAPTOP-VRCP42O5:69380', 'state': 'active', 'last_heartbeat_at': None}
+   {'role': 'resource', 'instance_id': 'resource@LAPTOP-VRCP42O5:85720', 'state': 'active', 'last_heartbeat_at': None}
+   {'role': 'node', 'instance_id': 'node@LAPTOP-VRCP42O5:74240', 'state': 'active', 'last_heartbeat_at': None}
+   注：roles 里每个 role 只有一行；instance 后缀是 pid，不是第二个在任实例。
+
+3) 真实 dfc_role_lease（开发库）
+   $ SELECT role, scope, owner_instance_id, epoch FROM dfc_role_lease ORDER BY role, scope;
+   node | main | node@LAPTOP-VRCP42O5:74240 | 1
+   resource | schedule | resource@LAPTOP-VRCP42O5:85720 | 2
+   scheduler | main | scheduler@LAPTOP-VRCP42O5:69380 | 1
+   worker | node_604263002285 | node_604263002285:93660 | 1
+   主键：PRIMARY KEY (role, scope)（见 task87 证据里的 pg_constraint 输出）。
+
+4) 真实 dfc_component_status（每 component 一行，不跨实例合并）
+   dfc-api | api@LAPTOP-VRCP42O5:77148 | service | valid
+   dfc-monitor | monitor@LAPTOP-VRCP42O5:50760 | service | valid
+   dfc-node | node@LAPTOP-VRCP42O5:74240 | service | valid
+   dfc-resource | resource@LAPTOP-VRCP42O5:85720 | service | valid
+   dfc-scheduler | scheduler@LAPTOP-VRCP42O5:69380 | service | valid
+
+5) 未验证 / 边界
+   - 多实例并行（同时起两个 api）没有在本机做：受支持拓扑明确为单实例，
+     且该试验与本条「不授权共享存储/路由粘滞/HA 扩张」的结论相冲突。
+   - 撤权/失效只测到 token 级：logout 后同 token 401 auth.required；
+     workspace 撤权后的快照失效走同一 409 bus.snapshot_stale 路径（见 bus.py _snapshot_stale），
+     未做真实 workspace 权限变更演练。

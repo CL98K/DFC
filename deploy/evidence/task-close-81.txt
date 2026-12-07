@@ -1,0 +1,58 @@
+条目 81：缺配置按入口分别处理——真实行为证据
+==============================================
+时间：2026-12-07  库：DFC_TEST_DB=dfc_close_78（临时库，仅本轮）
+被测对象：
+  - 保留期配置缺键：dfc/services/setting.py:368 CONFIG_NOT_READY="setting.config_not_ready"；
+    :398-420 get_all(strict_retention=True) 缺键/非法直接 raise ApiError(409)，不伪造默认值；:418 返回 keys/problems 安全明细
+  - 清理暂停：dfc/cli/startup_gates.py:214-226 _probe_settings → GateResult("failed","setting_config_not_ready")
+  - 角色级阻断：dfc/cli/monitor.py:1724-1747 config_blocked（仅阻断该角色、重试前重新校验，无 crash budget）
+  - 保留期 run_once 缺键 → 该类别暂停 + 平台告警
+差异文档：第 81 条【实施/验证缺口·非新增设计】缺配置按入口分别处理。
+判定口径（合同三件事）：
+  a) 必需角色 env 不合法：仅阻断该角色、进入 config_blocked，不影响其他角色，且显式重试会重新校验；
+  b) 保留配置缺失/非法：暂停相关类别清理并告警，GET /settings 返回 409 setting.config_not_ready，带安全 keys/problems；
+  c) 不得把全部缺键统一改成整平台启动失败或仅告警继续清理；不回显配置值或秘密。
+
+—— 命令 1：角色级 config_blocked + 保留期 409 相关回归 ——
+cd /c/Users/black/Desktop/WorkerSpace/DFC
+DFC_ENV=test DFC_PGPW=111111 DFC_TEST_DB=dfc_close_78 DFC_OP_SANDBOX_ALLOW_PARTIAL=1 PYTHONIOENCODING=utf-8 \
+  python -m pytest tests/integration/test_startup_gates.py tests/integration/test_settings_contract.py \
+    tests/integration/test_settings_api.py tests/unit/test_monitor_role_environment.py -q -o addopts=""
+（原文输出）
+........................................................................ [ 94%]
+....                                                                     [100%]
+76 passed in 38.74s
+
+—— 命令 2：保留键缺失 → 409 + 该类别暂停 + 告警 + S 修复后恢复 ——
+cd /c/Users/black/Desktop/WorkerSpace/DFC
+DFC_ENV=test DFC_PGPW=111111 DFC_TEST_DB=dfc_close_78 DFC_OP_SANDBOX_ALLOW_PARTIAL=1 PYTHONIOENCODING=utf-8 \
+  python -m pytest "tests/integration/test_retention.py::test_missing_retention_key_raises_config_not_ready" -q -o addopts=""
+（原文输出）
+.                                                                        [100%]
+1 passed in 4.76s
+
+"tests/integration/test_retention.py:435 test_missing_retention_key_raises_config_not_ready" 逐条断言了本条目合同：
+  - GET /settings 缺 retention_exec_log_days → 409 err=="setting.config_not_ready"，data.keys 含该键、data.problems 有原因；
+  - retention.run_once 中该类别不在 counts（清理暂停），3 条过期行不动，其余类别照常；
+  - 平台告警 dfc_alert type=retention.ALERT_TYPE_CONFIG scope=platform，safe_message 含该键；
+  - S 用正确 If-Match PUT 修回 7 天 → 200，再 GET 200，下一轮清理把 3 行删净。
+
+tests/unit/test_monitor_role_environment.py:78 test_config_block_is_local_no_budget_and_explicit_retry_revalidates 断言：
+  - 仅缺 role env 的 resource 进入 config_blocked（pid=None，exits/failures 不增加，无 crash budget），
+    健康 node 角色照常启动（len(spawned)==1）；
+  - report() controls 里该角色 state=="config_blocked"，且 report JSON 不含 master secret；
+  - 写坏 role 文件后 tick 不自增重试；显式 supervisor.start("resource") 返回 monitor_config_blocked；
+  - 修好 role 文件后 start → monitor_spawn，config_blocked 清空。
+
+结论：可闭合（三个入口的真实行为均已用真实输出验证）
+------------------------------------------------------
+1) 角色 env 不合法：仅阻断该角色、进入 config_blocked、不进 crash budget；其他角色不受影响；
+   显式重试前重新校验（monitor_role_environment 用例实证，命令 1）。
+2) 保留配置缺失/非法：GET /settings 409 setting.config_not_ready + keys/problems 安全明细（脱敏，不回显配置值）；
+   该类别清理暂停、其余照常、平台告警（命令 2 实证）。
+3) 未把缺键统一改成整平台启动失败，也未仅告警继续清理——两档入口行为各自独立成立。
+偏差/局限：
+  - dfc/cli/startup_gates.py:214 _probe_settings 的 setting_config_not_ready 分支目前无独立单测直接命中
+    （其调用路径与 setting.get_all 的 409 分支行为一致，已由命令 1/2 间接覆盖）；本轮不改产品代码。
+  - 告警 DTO 未新增字段（合同要求不新增 DTO），本轮未改。
+本轮未改任何产品代码。

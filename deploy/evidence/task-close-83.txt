@@ -1,0 +1,85 @@
+差异文档第 83 条（接口契约 §9.13.0 独立节点心跳 wire）——心跳独立 wire 是否真的不与
+`/reports` 共用游标、且普通 report 不再延命节点
+
+判定：可闭合（服务端两条通道的持久游标已实测独立；独立发送循环的进程级守护仍属安装实施）
+
+一、结论一句
+真实 PostgreSQL + 真实 HTTP 下，只发心跳从不发报告时心跳游标 `dfc_node_heartbeat_cursor`
+推进到 seq=3 而报告游标 `dfc_node_report_cursor` **一行都没有**；心跳 seq=1..3 与报告
+seq=1..2 交错推进时两个游标各自停在自己的序号（心跳 3 / 报告 2），互不推进——独立心跳
+wire 与 reports 游标确实是两条独立持久通道，普通 report 不再推进 `heartbeat_at`。
+
+二、真实命令与真实输出
+
+命令（新增用例，单独跑）：
+  cd /c/Users/black/Desktop/WorkerSpace/DFC
+  DFC_ENV=test DFC_PGPW=111111 DFC_TEST_DB=dfc_close_83 DFC_OP_SANDBOX_ALLOW_PARTIAL=1 \
+  PYTHONIOENCODING=utf-8 python -m pytest tests/integration/test_node_heartbeat_wire_83.py \
+  -q -o addopts=""
+
+真实输出（deploy/evidence/.t83.log）：
+  ..                                                                       [100%]
+  2 passed in 10.89s
+  [exit code 0]
+
+命令（新用例 + 既有心跳 wire 用例一起跑，证明没破坏既有断言）：
+  DFC_ENV=test DFC_PGPW=111111 DFC_TEST_DB=dfc_close_83 DFC_OP_SANDBOX_ALLOW_PARTIAL=1 \
+  PYTHONIOENCODING=utf-8 python -m pytest tests/integration/test_node_heartbeat_wire_83.py \
+  tests/integration/test_node_heartbeat_wire.py -v -o addopts=""
+
+真实输出（deploy/evidence/.t83-v.log，nodeid 与结果原样）：
+  tests/integration/test_node_heartbeat_wire_83.py::test_heartbeat_alone_never_creates_report_cursor PASSED [  7%]
+  tests/integration/test_node_heartbeat_wire_83.py::test_heartbeat_and_report_cursors_are_independent PASSED [ 15%]
+  tests/integration/test_node_heartbeat_wire.py::test_heartbeat_accepted_advances_heartbeat_at PASSED [ 23%]
+  tests/integration/test_node_heartbeat_wire.py::test_replay_returns_original_receipt_without_refreshing PASSED [ 30%]
+  tests/integration/test_node_heartbeat_wire.py::test_same_seq_different_body_conflicts PASSED [ 38%]
+  tests/integration/test_node_heartbeat_wire.py::test_backwards_seq_and_closed_boot_are_out_of_order PASSED [ 46%]
+  tests/integration/test_node_heartbeat_wire.py::test_clock_skew_rejected_without_writing_cursor PASSED [ 53%]
+  tests/integration/test_node_heartbeat_wire.py::test_malformed_body_and_identity_failures PASSED [ 61%]
+  tests/integration/test_node_heartbeat_wire.py::test_heartbeat_restores_lost_node_online PASSED [ 69%]
+  tests/integration/test_node_heartbeat_wire.py::test_concurrent_same_seq_commits_once PASSED [ 76%]
+  tests/integration/test_node_heartbeat_wire.py::test_report_alone_does_not_advance_heartbeat_at PASSED [ 84%]
+  tests/integration/test_node_heartbeat_wire.py::test_heartbeat_advances_without_any_report PASSED [ 92%]
+  tests/integration/test_node_heartbeat_wire.py::test_components_status_reports_the_frozen_threshold PASSED [100%]
+  ============================= 13 passed in 49.34s =============================
+  [exit code 0]
+
+三、新增用例断言了什么（两个测试各自的真实断言）
+1. `test_heartbeat_alone_never_creates_report_cursor`
+   - 新节点 `dfc_node_report_cursor` 起点为空 `[]`；
+   - 连发 3 次心跳全 202 且回执 `heartbeat_seq == 1/2/3`；
+   - 心跳游标恰好 1 行且 `last_heartbeat_seq == 3`；
+   - **核心**：`_report_rows(api_db, node_id) == []`——只发心跳绝不创建报告游标；
+   - `GET /nodes/{id}`：`heartbeat_at is not None` 且 `sampled_at is None`（心跳不冒充采样）。
+2. `test_heartbeat_and_report_cursors_are_independent`
+   - 心跳 1 → 报告 1 → 心跳 2 → 报告 2 → 心跳 3，全部 202；
+   - 心跳游标 1 行 `last_heartbeat_seq == 3`；报告游标 1 行 `last_report_seq == 2`；
+   - `heartbeat_at` 与 `sampled_at` 都非空。
+
+四、依据（源码/契约位置）
+- `dfc/store/schema/base.sql:2146-2156` 报告游标表 `dfc_node_report_cursor` 列
+  `(node_id, principal, boot_id, last_report_seq, last_received_at, payload_sha256, last_receipt, closed_at)`。
+- `dfc/store/schema/delta.sql:2161-2173` 心跳游标表 `dfc_node_heartbeat_cursor`
+  `last_heartbeat_seq / last_nonce / ...`，列注释明确「§9.13.0 独立游标」。
+- `dfc/services/node/identity.py:1321-1322` 注释：`heartbeat_at` 不在这里——
+  「普通 reports 永不推进 heartbeat_at 或续租，节点活着由独立心跳通道证明」；
+  `:1392-1393` 同义；`:1877`「只确认合法 receipt + 推进防重放游标，绝不用客户端时间刷新
+  sampled_at/heartbeat_at/租约」。
+- `dfc/services/node/heartbeat_ingest.py:10` 心跳独立游标
+  `last_heartbeat_seq / last_nonce / payload_sha256 / last_receipt`，闭 boot 留 tombstone。
+- `docs/impl/文档与实现差异.md:259` 第 83 行正文与 `:360` 验收矩阵（按指标阻塞、重放、
+  PG 重启、告警原子性、任务租约分离）。
+
+五、仍阻塞 / 未验证（属条目 83 的其余验收面，不在本次可闭合范围）
+- 「dfc-report 独立发送循环不等待指标采集」的**真进程**证据（指标采集卡住时心跳仍推进）：
+  既有 `tests/unit/test_b5_node_heartbeat_wire.py` 用纯协议层覆盖了序号/nonce/原样重发，
+  但没有起真实 dfc-report 进程 + 真实卡住采集的端到端故障注入。
+- 按指标阻塞、PG 重启、告警原子性、任务租约分离矩阵的真机故障注入未做（需受控故障注入
+  环境，非本机 dev 可复现范围）。
+- 生产者 / NODE OS 守护是否重选（`:259` 末句「产生者及 NODE OS 守护不重选」）：属安装实施与
+  双 OS 实证，未验证。
+
+六、改了哪些文件
+- 新增：tests/integration/test_node_heartbeat_wire_83.py（2 个真实集成用例）
+- 新增：deploy/evidence/task-close-83.txt（本文件）
+- 未改任何既有测试断言、未改 dfc/ 源码。

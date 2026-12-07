@@ -1,0 +1,57 @@
+条目 38 NODE 准入 / 组件状态 / 派工表 证据（补充件）
+采集时间：2026-12-07 11:56-12:00 +0800   采集人：ops-real
+
+一、三条子项的当前真实状态
+--------------------------------------------------------------------------------
+1) 「心跳只落 dfc_role_lease、dfc_component_status 无行」——**已解释并复现**：
+   心跳端点按契约只推进心跳游标（不进 dfc_component_status、不推进 sampled_at）；
+   组件行由**报告**通道写入。真实复现见 task38-real-chain-20261207.txt：
+     心跳 202 之后该节点 node 作用域组件行 = 0；报告 202 之后立即出现 3 行
+     （nats=unknown / report=alive / worker=alive，instance_id 带真实 pid，quality=valid）；
+     同批重放 200 后 3 行逐字段相同（evidence_revision 不变）。
+   即：差异文档当初观察到的「无 worker 行」来自只打了心跳、没打报告，不是写实现缺失。
+
+2) 「六表为 0」——**不是派工链路缺失，是 dev 库没有发布过的 flow/执行**。真实计数：
+
+   dev 库 `dfc`（2026-12-07 12:00）：
+     dfc_flow=0  dfc_execution=0  dfc_exec_step=0
+     dfc_stage_admission=0  dfc_stage_node_reservation=0
+     （dfc_node=1  dfc_component_status=5，即节点/组件表有数据，派工表是空的）
+
+   自建库 `dfc_ops_real`（跑完 tests/integration/test_runtime_worker.py 后残留，真实行不是造数）：
+     dfc_execution: ('exec-62dff21357af', 'succeeded')
+     dfc_exec_step: ('exec-62dff21357af', 's1', 'succeeded', attempt=1)
+     dfc_source_chunk: 4 行
+   说明：真 worker 进程真跑一个 step 时，这些表**会**被写成 succeeded；
+   那次运行的 execution/step 行是测试夹具种下的（不是 API 发布出来的），所以它证明的是
+   「worker 执行链」，不是「API 发布 → 派工」链路。
+
+3) 「旧探针 exit 1」——**新探针 exit 0**（见 task38-real-chain-20261207.txt 头部命令与 EXIT=0）。
+
+二、准入（NODE admission）证据
+--------------------------------------------------------------------------------
+DFC_ENV=test DFC_PGPW=111111 DFC_TEST_DB=dfc_ops_real python -m pytest \
+  tests/unit/test_worker_admission.py -q -o addopts=""
+  -> 17 passed in 1.09s
+
+实现位置：dfc/runtime/worker/supervisor.py `_ADMISSION_NODE_SQL` / `_admission_rejection_reason` /
+`NodeNotAdmitted(code=worker.node_not_registered)` / `require_node_admission()`；
+`acquire_lease` 在 `scope == node_id` 时校验准入（未准入直接拒绝，不存在「先跑起来再补登记」）。
+真实服务端对未登记节点的拒绝由两组集成用例覆盖（本轮真跑）：
+  tests/integration/test_node_reporter_api.py -> 7 passed in 60.91s
+  tests/integration/test_node_local_claim_absent.py -> 6 passed in 16.07s
+
+三、仍阻塞的缺口（如实标注，与本条目 39 同源）
+--------------------------------------------------------------------------------
+API 发布链路（发布 flow → `POST /api/v1/executions` → scheduler `place_step` 写计划 →
+worker 执行 → stage/派工表出现行）**没有在本机端到端驱动**：dev 库没有发布过的 flow，
+`dfc_flow`/`dfc_execution` 全 0；`dfc/runtime/worker/placement.py:499 build_plan` 需要执行受理时
+冻结的求值上下文与冻结的 release 快照（`eval_context_service.for_step` + `_release_snapshot`），
+没有发布产物就无法构造真实计划。要闭合这一段只能先跑一遍发布受理，属于编排侧动作，
+不在本条的写域内（本次未做，不做替代性断言）。
+
+四、本次新增/使用的文件
+--------------------------------------------------------------------------------
+- deploy/evidence/task38-report-chain-probe.py（探针，可重跑）
+- deploy/evidence/task38-real-chain-20261207.txt（真实输出，66 行）
+- 本文件（派工表计数 + 准入数字 + 缺口说明）
