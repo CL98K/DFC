@@ -25,6 +25,8 @@ from typing import Sequence
 
 from dfc import config
 from dfc.cli import common
+from dfc.runtime import assembly as runtime_assembly
+from dfc.runtime import ports as runtime_ports
 from dfc.runtime.worker import dispatch, placement
 from dfc.runtime.worker.supervisor import LeaseHeld, WorkerSupervisor
 from dfc.runtime.transport import factory as bus_factory
@@ -82,7 +84,13 @@ def build_parser() -> argparse.ArgumentParser:
     return parser
 
 
-async def _run_file(supervisor: WorkerSupervisor, path: Path, *, worker: str) -> None:
+async def _run_file(
+    supervisor: WorkerSupervisor,
+    path: Path,
+    *,
+    worker: str,
+    ports: runtime_ports.RuntimePorts,
+) -> None:
     """跑一个计划文件；结果一律落成 stdout 事件，失败也继续跑下一个（§6.4 不整机连坐）。"""
     try:
         plan = dispatch.load_plan(path)
@@ -95,7 +103,7 @@ async def _run_file(supervisor: WorkerSupervisor, path: Path, *, worker: str) ->
     # 子进程只从 IPC 拿到补好的计划，自己不连元数据库（§2.2）。
     try:
         await placement.attach_credentials(
-            supervisor.db, plan, keyring=config.load_keyring()
+            supervisor.db, plan, keyring=config.load_keyring(), ports=ports
         )
     except placement.PlacementError as exc:
         common.emit("plan_rejected", plan=str(path), kind=exc.kind, detail=str(exc))
@@ -156,12 +164,13 @@ async def _drain(
     limit: int,
     worker: str,
     shutdown: common.Shutdown,
+    ports: runtime_ports.RuntimePorts,
 ) -> int:
     plans = dispatch.discover_plans(directory, limit=limit)
     for path in plans:
         if shutdown.requested:
             break
-        await _run_file(supervisor, path, worker=worker)
+        await _run_file(supervisor, path, worker=worker, ports=ports)
     return len(plans)
 
 
@@ -184,7 +193,10 @@ async def _serve(
         )
         raise config.ConfigError(exc.message) from exc
     db = await common.open_database(dsn, role="worker")
-    supervisor = WorkerSupervisor(db, dsn, node_id=node_id, require_bus=True)
+    ports = runtime_assembly.runtime_ports_from_services()
+    supervisor = WorkerSupervisor(
+        db, dsn, node_id=node_id, require_bus=True, ports=ports
+    )
     try:
         epoch = await supervisor.acquire_lease()
         common.emit(
@@ -201,7 +213,7 @@ async def _serve(
         for raw in args.plan:
             if shutdown.requested:
                 break
-            await _run_file(supervisor, Path(raw), worker=node_id)
+            await _run_file(supervisor, Path(raw), worker=node_id, ports=ports)
 
         directory = Path(args.plan_dir) if args.plan_dir else default_plan_dir(node_id)
         if args.plan_dir or not args.plan:
@@ -215,6 +227,7 @@ async def _serve(
                     limit=max(1, int(args.batch)),
                     worker=node_id,
                     shutdown=shutdown,
+                    ports=ports,
                 )
                 if handled == 0 and args.once:
                     break

@@ -1,26 +1,76 @@
 # -*- coding: utf-8 -*-
-"""DCG 表达式函数的**冻结目录**：64 个唯一 canonical callable（架构设计 :3081/:5510/:5519）。
+"""DCG 表达式函数的**冻结目录**：65 个唯一 canonical callable（架构设计 :5169 的 2026-12-07 裁决）。
 
 为什么要有这份常量表：
 
-- 设计要求 `dcg_dcg_function_version`/算子资产头覆盖源码白名单里的 **64 个唯一函数身份**
-  （55 项 A 类行内、6 项 B 类高阶、4 项 C 类非确定，`$sort` 在 A/B 重叠一次），并且每个
-  身份都要有 workspace/业务分类归属与一份不可变版本；
+- 设计要求 `dcg_dcg_function_version`/算子资产头覆盖源码白名单里的 **65 个唯一函数身份**
+  （55 项 A 类行内、7 项 B 类高阶、4 项 C 类非确定，`$sort` 在 A/B 重叠一次；2.5.0 相对
+  2.4.0 只新增 B 类高阶 `$groupby`），并且每个身份都要有 workspace/业务分类归属与一份
+  不可变版本；
 - 播种发生在服务启动路径（`ensure_builtin_operators`），**不能**在那个时刻 import 隔壁
   `DCG` 源码树：DCG 是独立工程、部署时不一定在本机，也不是本仓可 import 的依赖。所以
   这里把「机械导出」的**结果**固化成常量表，模块导入不依赖 DCG；
 - 表格内容来自三处，逐项对得上：
   1. 白名单与别名 —— `DCG/dcg/jx/policy.py` 的 `ROW_FUNCS`/`HIGHER_ORDER`/
      `NONDETERMINISTIC`/`BARE_CALL_ALIASES`（身份与 A/B/C 归属）；
-  2. 签名/出参/约束 —— 设计文档附录 C.1.2 的 64 行表（公开签名语义）；
+  2. 签名/出参/约束 —— 设计文档附录 C.1.2 的 65 行表（公开签名语义）；`$groupby` 的签名与
+     语义取自 2.5.0 制品本身（`DCG/dcg/runtime.py` 的 `_gb`、`DCG/dcg/codegen.py` 的
+     `"$groupby": ("_gb", 2)`），因为设计 :5169 明确「本文不猜测其签名」；
   3. 实现函数 —— `DCG/dcg/codegen.py` 的 `_FN`/`_HIGHER` 表指向的
      `DCG/dcg/runtime.py` 顶层 helper；`$lookup` 则冻结生成器 `_Gen.lookup_plan`（qualname 与实现摘要）。
 
 重新生成：`DCG` 白名单变动时按同样三处重跑导出（`REEXPORT_STEPS` 记录了步骤），
 不要手改单个条目——手改最容易漏项，而漏项正是这份表要防的事。
 
-自检：`self_check()` 断言「64 个唯一身份 / A 55 / B 6 / C 4 / `$sort` 只算一次 /
-分类合计 64 / 无裸名别名身份」，返回可断言的计数字典。
+自检：`self_check()` 断言「65 个唯一身份 / A 55 / B 7 / C 4 / `$sort` 只算一次 /
+分类合计 65 / 无裸名别名身份」，返回可断言的计数字典。
+
+## 摘要口径（2.4.0 → 2.5.0 重导的实测记录）
+
+- `POLICY_SHA256` / `RUNTIME_SHA256`：整文件 SHA256（`dcg/jx/policy.py`、`dcg/runtime.py`
+  的原始字节），由已安装的 2.5.0 制品重算，可随时复核：
+
+      python -c "import hashlib,dcg.jx.policy as p;print(hashlib.sha256(open(p.__file__,'rb').read()).hexdigest())"
+
+- `REGISTRY_SHA256`：按 `dfc/common/dcg_manifest.py` 的键闭集
+  （`schema_version/dcg_version/policy_sha256/runtime_sha256/functions/aliases`）复算，
+  `functions` 由本模块的 `manifest_functions()` 生成（逐键口径见该函数 docstring），
+  aliases 取 `POLICY_BARE_CALL_ALIASES` 的 `[别名, canonical]` 升序对，规范序列化用
+  `dfc.common.dcg_manifest.hash_json`（RFC 8785 风格：键按 UTF-16 码元序、无空白）。
+  复算入口 `recompute_registry_sha256()`，与常量一致由
+  `tests/unit/test_dcg_catalog.py::test_registry_digest_matches_recorded_caliber` 断言。
+- **2.4.0 的历史摘要 `f57a1b5a…97ad` 无法用现有数据复现，属「历史导出器产物、形状不可留档」**：
+  仓库内没有导出器与归档清单（`git grep` 该摘要只命中本文件本身），DCG 侧也没有清单导出
+  脚本；`signature`/`return_contract`/`semantics` 在清单里是**规范声明文本**，历史取值没有
+  留下。已穷举上万种组合（callable_name 4 种 × classification_id 3 × signature 4 ×
+  return_contract 3 × semantics 4 × implementation_files 5 × aliases 2 × dcg_version 2）
+  仍不命中（文本变体笛卡尔积 11,520 组，另加数百组结构化 JSON 变体），
+  因此不伪造、不硬凑：2.4.0 摘要只作为该目录版本的历史身份字面量存在，
+  2.5.0 起按上面这套**已记录、可复算**的口径产生新值。
+- **`ENVIRONMENT_SHA256` 本次未重算，保留 2.4.0 历史值**：它覆盖的 `environment`/`compiler`
+  是**实际构建环境**的事实，设计 :5174 要求直接用冻结清单、「不得把未观测环境填成
+  unknown」，:5171 禁止「以当前宿主环境替代实际构建环境」。本机既不是 2.5.0 制品的构建
+  环境，也没有归档清单可查，重算任何值都只能是编造，故保持常量原值并在证据文件里记为
+  未完成项，待真实构建产出清单后由版本流程替换。由此该常量（及其内嵌的 2.4.0
+  `registry_sha256`）**不能**当作 2.5.0 实际执行环境的证明（设计 :5175 同旨）。
+
+## 2.5.0 → 2.6.1 重导（2026-12-07，用户裁决「DCG 有高版本用高版本」）
+
+- 制品：`C:/Users/black/Desktop/WorkerSpace/DCG/dist/dcg-2.6.1-py3-none-any.whl`（内置安装后
+  `dcg.__version__ == "2.6.1"`）；按模块「摘要口径」重算：
+  - `policy.py` / `runtime.py` 原始字节摘要与 2.5.0 **完全相同**
+    （97820066…6819 / da6dc720…6e23）→ 55/7/4 白名单、`BARE_CALL_ALIASES`、99 个
+    `runtime.SOURCE` helper 实现、`_FN`/`_HIGHER` 映射三处身份集合均未变；
+  - `codegen.py` 变了：49a95f2d…7e5f → 86237894…f91a5，但 `_Gen.lookup_plan` 的
+    `inspect.getsource` 字节未变，故 **65 个实现摘要逐一比对 0 差异**；
+  - `$groupby` 签名仍为 `$groupby(array: A, function: F(value,index))`（`_HIGHER` 映射
+    `('_gb', 2)`），`$sort` 仍指向 `_so`。
+- 跟踪文件 `DCG/dcg/{codegen,runtime}.py` 有**未提交**的性能实验改动（`_so` 快路径、
+  `_SO_FAST_N`），不在 2.6.1 制品里；本目录按「精确制品」口径只认 wheel，不认工作区源码。
+  与制品比对时须 `DCG_SRC=<site-packages 目录>`（或解包 wheel），不要指向该工作区源码树，
+  否则 `$sort` 摘要会误报不一致。
+- `REGISTRY_SHA256` 因 `dcg_version` 键变化而重算为下方常量；`ENVIRONMENT_SHA256` 仍不可
+  重算（本机不是 2.6.1 构建环境），保持历史值并继续标注不可作执行环境证明。
 """
 
 from __future__ import annotations
@@ -45,10 +95,12 @@ __all__ = [
     "POLICY_NONDETERMINISTIC",
     "POLICY_BARE_CALL_ALIASES",
     "REGISTRY_VERSION",
+    "DCG_VERSION",
     "REGISTRY_SHA256",
     "ENVIRONMENT_SHA256",
     "POLICY_SHA256",
     "RUNTIME_SHA256",
+    "CODEGEN_SHA256",
     "DFC_EXPRFUNCS_MISSING",
     "REEXPORT_STEPS",
     "identities",
@@ -56,6 +108,9 @@ __all__ = [
     "class_members",
     "categories",
     "catalog_digest",
+    "manifest_functions",
+    "manifest_registry_payload",
+    "recompute_registry_sha256",
     "self_check",
 ]
 
@@ -176,6 +231,8 @@ POLICY_ROW_FUNCS: tuple[str, ...] = (
 POLICY_HIGHER_ORDER: tuple[str, ...] = (
     "$each",
     "$filter",
+    # 2.5.0 新增：policy.HIGHER_ORDER 与 _HIGHER_ORDER_BASE 各加一项（源码顺序落在 $filter 之后）。
+    "$groupby",
     "$map",
     "$reduce",
     "$sift",
@@ -192,10 +249,16 @@ POLICY_BARE_CALL_ALIASES: dict[str, str] = {"abs": "$abs", "bool": "$boolean", "
 
 #: DCG 注册表版本与摘要：源码白名单的规范摘要 + registry/环境摘要。
 #: `dfc_dcg_function_version.registry_*` 用它固定「这一版目录来自哪份白名单」。
-REGISTRY_VERSION = "dcg-2.4.0"
-POLICY_SHA256 = "35b0c16d4d8e70a2f25d3941c6d81e6b9d42398e5dfa937a987f656b1c90e9b4"
-RUNTIME_SHA256 = "d798c228eb187e323f9d99aad08ca5f4930aee6ec97a139a01adc22384f0ad92"
-REGISTRY_SHA256 = "f57a1b5aadc7ab5bb02037147fa6ea7fd130ff6ff8dd0d307aa4902aa97e97ad"
+#: 摘要口径与历史差异见模块 docstring 的「摘要口径」一节。
+DCG_VERSION = "2.6.1"
+REGISTRY_VERSION = "dcg-2.6.1"
+POLICY_SHA256 = "9782006663915ab02fc9f77700d57ae20b4cc91a6775713908e01ef2a9436819"
+RUNTIME_SHA256 = "da6dc72099793e54f85394fdaf5eb7681ec8820a506cf58a8bc09c6bac706e23"
+#: `dcg/codegen.py` 整文件摘要：清单里 `$lookup` 的实现文件在 codegen（`_Gen.lookup_plan`），
+#: 其余 64 项都在 runtime，故两者都要留摘要。
+CODEGEN_SHA256 = "86237894eb80e6fcbaf2ca8db05d3fc5e7c204b0cc453ee1b3d61faeda7f91a5"
+REGISTRY_SHA256 = "d493238159c01298cf813afbc5371beab62e7ab65c40b3a84c13fc7f171064ac"
+#: 2.4.0 的历史环境摘要，**本次未重算**（理由见模块 docstring 与证据文件「未完成项」）。
 ENVIRONMENT_SHA256 = "59545b70e1e6c1d2ce5f752eedf336bfdcdc6d7cb9a6a0ac28a21cf284cb9465"
 
 #: DFC 运行时注册表 `dfc.runtime.operators.exprfuncs` 里**缺**的 canonical 身份。
@@ -206,10 +269,13 @@ DFC_EXPRFUNCS_MISSING: tuple[str, ...] = ("$abs")
 #: 重新导出的步骤（人可复核；导出脚本本身不入库）。
 REEXPORT_STEPS: tuple[str, ...] = (
     "1) 读 DCG/dcg/jx/policy.py 的 ROW_FUNCS/HIGHER_ORDER/NONDETERMINISTIC/BARE_CALL_ALIASES",
-    "2) 读设计文档附录 C.1.2 的 64 行签名/出参/约束表",
+    "2) 读设计文档附录 C.1.2 的 65 行签名/出参/约束表；该表未给签名的新算子（$groupby）按 :5169 从制品导出",
     "3) 读 _FN/_HIGHER 映射 runtime helper；$lookup 单独定位 dcg.codegen._Gen.lookup_plan",
     "4) helper 用 runtime.SOURCE[helper]；lookup 用 inspect.getsource(_Gen.lookup_plan)，按 UTF-8 字节计算 SHA256",
     "5) 读设计文档附录 E.1.1 的 8 条初始分类，填 category_id",
+    "6) POLICY_SHA256/RUNTIME_SHA256 用已装制品的 policy.__file__/runtime.__file__ 原始字节重算",
+    "7) REGISTRY_SHA256 用 manifest_functions()+POLICY_BARE_CALL_ALIASES 组成 registry 负载后 make hash_json（recompute_registry_sha256()）",
+    "8) ENVIRONMENT_SHA256 只能由持有实际构建环境清单（environment/compiler）的构建流程重算；本机不得替代",
 )
 
 CATEGORIES: tuple[DcgCategory, ...] = (
@@ -600,6 +666,21 @@ CATALOG: tuple[DcgFunction, ...] = (
         deterministic=True,
         implementation_qualname="dcg.runtime._fms",
         implementation_sha256="3417f02af2b85636e37dea428a358d46035e8cb2c0233cea08126827e6680c2d",
+    ),
+    DcgFunction(
+        op="$groupby",
+        classes=('B',),
+        display_name="分组",
+        signature="$groupby(array: A, function: F(value,index))",
+        returns="O<A<V>>，值为同组元素数组（键按首次出现顺序）；或 U",
+        constraints="输入 `U` 返回 `U`；标量按单元素数组处理（`len()` 抛 `TypeError` 时提升为 `(value,)`）；回调键为 `U` 的元素跳过；键归一为字符串（`1` 与 `'1'` 同组），组内保持原序；回调错误传播。",
+        category_id="cls_dcg_higher_order",
+        min_args=2,
+        max_args=2,
+        undefined_policy="propagate",
+        deterministic=True,
+        implementation_qualname="dcg.runtime._gb",
+        implementation_sha256="d91706f3f1f4aad9687d90c601bd216fceb9c6ab0b5c678b84ed655fea31a20c",
     ),
     DcgFunction(
         op="$indexOf",
@@ -1223,7 +1304,7 @@ IDENTITIES: tuple[str, ...] = tuple(item.op for item in CATALOG)
 
 
 def identities() -> tuple[str, ...]:
-    """64 个 canonical 身份（注册顺序，去重后的源码白名单）。"""
+    """65 个 canonical 身份（注册顺序，去重后的源码白名单）。"""
     return IDENTITIES
 
 
@@ -1243,7 +1324,7 @@ def categories() -> tuple[DcgCategory, ...]:
 
 
 def catalog_digest() -> str:
-    """目录整体摘要：用于证明「库里那 64 行 = 这份冻结表」。"""
+    """目录整体摘要：用于证明「库里那 65 行 = 这份冻结表」。"""
     payload = json.dumps(
         [
             {
@@ -1266,15 +1347,84 @@ def catalog_digest() -> str:
     return hashlib.sha256(payload.encode("utf-8")).hexdigest()
 
 
+def manifest_functions() -> list[dict[str, Any]]:
+    """registry 负载里的 `functions`：把目录机械投影成清单要求的 6 键条目。
+
+    逐键口径（2.5.0 重导采用，模块 docstring「摘要口径」有出处）：
+
+    - `callable_name` = `op`（canonical `$name`；裸名别名不建身份，只进 `aliases`）；
+    - `classification_id` = `category_id`（业务分类归属）；
+    - `signature` / `return_contract` / `semantics` = 目录里的签名、出参、语义约束文本；
+    - `implementation_files` = 实现文件的原字节摘要：`[["dcg/runtime.py", RUNTIME_SHA256]]`，
+      `$lookup` 例外（实现冻结在 `dcg/codegen.py` 的 `_Gen.lookup_plan`），取
+      `[["dcg/codegen.py", CODEGEN_SHA256], ["dcg/runtime.py", RUNTIME_SHA256]]`（按路径
+      UTF-8 字节升序）；两项都列，因为 codegen 是 runtime 的传递辅助代码（设计 :5173）。
+
+    返回按 `callable_name` 的 UTF-8 字节序排好序的新列表，满足 `validate_manifest` 的序
+    约束；元素是新 dict，改它不影响 `CATALOG`。
+    """
+    functions: list[dict[str, Any]] = []
+    for item in CATALOG:
+        if item.implementation_qualname.startswith("dcg.codegen."):
+            implementation_files = [
+                ["dcg/codegen.py", CODEGEN_SHA256],
+                ["dcg/runtime.py", RUNTIME_SHA256],
+            ]
+        else:
+            implementation_files = [["dcg/runtime.py", RUNTIME_SHA256]]
+        functions.append(
+            {
+                "callable_name": item.op,
+                "classification_id": item.category_id,
+                "signature": item.signature,
+                "return_contract": item.returns,
+                "semantics": item.constraints,
+                "implementation_files": implementation_files,
+            }
+        )
+    functions.sort(key=lambda entry: entry["callable_name"].encode("utf-8"))
+    return functions
+
+
+def manifest_registry_payload() -> dict[str, Any]:
+    """registry 摘要的载荷：键闭集与 `dfc.common.dcg_manifest.REGISTRY_PAYLOAD_KEYS` 一致。
+
+    `dcg_version` 取制品包版本 `DCG_VERSION`（`dcg.__version__`），不复用 DFC 侧的
+    `REGISTRY_VERSION` 前缀形式；`aliases` 取 `POLICY_BARE_CALL_ALIASES` 的
+    `[别名, canonical]` 对并按别名升序。
+    """
+    from dfc.common.dcg_manifest import SCHEMA_VERSION
+
+    return {
+        "schema_version": SCHEMA_VERSION,
+        "dcg_version": DCG_VERSION,
+        "policy_sha256": POLICY_SHA256,
+        "runtime_sha256": RUNTIME_SHA256,
+        "functions": manifest_functions(),
+        "aliases": [[alias, callable_name] for alias, callable_name in sorted(POLICY_BARE_CALL_ALIASES.items())],
+    }
+
+
+def recompute_registry_sha256() -> str:
+    """用当前常量表复算 `REGISTRY_SHA256`（`dcg_manifest.hash_json` 的规范序列化）。
+
+    2.4.0 的历史值由历史导出器产生、形状不可复现（见模块 docstring），从 2.5.0 起重导
+    一律以本函数的结果为准；`tests/unit/test_dcg_catalog.py` 断言它与常量一致。
+    """
+    from dfc.common.dcg_manifest import hash_json
+
+    return hash_json(manifest_registry_payload())
+
+
 def self_check() -> dict[str, Any]:
-    """自检：64 个唯一身份、A/B/C 数量正确、`$sort` 只算一次。
+    """自检：65 个唯一身份、A/B/C 数量正确、`$sort` 只算一次。
 
     返回可直接断言的计数字典；不一致抛 `AssertionError`（消息写清哪一处对不上）。
     这里只校验**表内部**的自洽，与 DCG 源码树逐字一致由
     `tests/unit/test_dcg_catalog.py` 在 DCG 存在时对源码复核。
     """
     ops = [item.op for item in CATALOG]
-    assert len(ops) == len(set(ops)) == 64, f"身份数必须是 64 个唯一值：{len(ops)}/{len(set(ops))}"
+    assert len(ops) == len(set(ops)) == 65, f"身份数必须是 65 个唯一值：{len(ops)}/{len(set(ops))}"
     assert set(ops) == set(POLICY_ROW_FUNCS) | set(POLICY_HIGHER_ORDER) | set(POLICY_NONDETERMINISTIC), (
         "目录与冻结白名单不一致："
         f"多 {sorted(set(ops) - (set(POLICY_ROW_FUNCS) | set(POLICY_HIGHER_ORDER) | set(POLICY_NONDETERMINISTIC)))}，"
@@ -1289,17 +1439,17 @@ def self_check() -> dict[str, Any]:
     assert a == set(POLICY_ROW_FUNCS), f"A 类必须是 ROW_FUNCS：{sorted(a ^ set(POLICY_ROW_FUNCS))}"
     assert b == set(POLICY_HIGHER_ORDER), f"B 类必须是 HIGHER_ORDER：{sorted(b ^ set(POLICY_HIGHER_ORDER))}"
     assert c == set(POLICY_NONDETERMINISTIC), f"C 类必须是 NONDETERMINISTIC：{sorted(c ^ set(POLICY_NONDETERMINISTIC))}"
-    assert len(a) == 55 and len(b) == 6 and len(c) == 4, (len(a), len(b), len(c))
+    assert len(a) == 55 and len(b) == 7 and len(c) == 4, (len(a), len(b), len(c))
     # `$sort` 在 A/B 重叠一次：并集只加一次，逐项计数才重复。
     assert a & b == {"$sort"}, sorted(a & b)
-    assert len(a | b | c) == 64, len(a | b | c)
-    assert len(a) + len(b) + len(c) - 1 == 64, "A+B+C 减去 $sort 的那一次重叠必须等于 64"
+    assert len(a | b | c) == 65, len(a | b | c)
+    assert len(a) + len(b) + len(c) - 1 == 65, "A+B+C 减去 $sort 的那一次重叠必须等于 65"
     cat_ids = {item.category_id for item in CATALOG}
     assert cat_ids == {item.id for item in CATEGORIES}, sorted(cat_ids ^ {item.id for item in CATEGORIES})
     per_cat = {cid: 0 for cid in cat_ids}
     for item in CATALOG:
         per_cat[item.category_id] += 1
-    assert sum(per_cat.values()) == 64, per_cat
+    assert sum(per_cat.values()) == 65, per_cat
     for item in CATALOG:
         assert item.display_name and item.signature and item.returns and item.constraints, item.op
         assert item.implementation_qualname.startswith("dcg."), item.op

@@ -1,4 +1,4 @@
-"""Frozen call-argument controls for the DCG 2.4.0 engine.
+"""Frozen call-argument controls for the DCG 2.5.0 engine.
 
 Domains below are DCG expression-value domains, never platform field types.
 Editors submit source to the expression compiler: a function or regex literal
@@ -16,7 +16,7 @@ from .dcg_catalog import CATALOG_BY_OP, REGISTRY_VERSION, RUNTIME_SHA256
 __all__ = ["call_spec"]
 
 _UNSET = object()
-_CODEGEN_SHA256 = "a550d1f77f0aa1649e317a8dbdf55a218dec4afa449add418dc411d938e8bf35"
+_CODEGEN_SHA256 = "49a95f2d372e90f2fabbedbc06fa95b6f261688aca68f9658b7259db0e4b7e5f"
 
 
 def _parameter(
@@ -112,6 +112,8 @@ _PARAMETERS: dict[str, list[dict[str, Any]]] = {
         }),
     ],
     "$fromMillis": [_parameter("milliseconds", "N"), _undefined("picture", "S|null", choices=_DATE_PICTURES)],
+    # 2.5.0 新增：`dcg/runtime.py` 的 `_gb`（`dcg/codegen.py` 映射 `"$groupby": ("_gb", 2)`）。
+    "$groupby": [_parameter("array", "A|V"), _function(arguments=("value", "index"))],
     "$indexOf": [_parameter("string", "S"), _parameter("substring", "V")],
     "$join": [_parameter("array", "A|V"), _parameter("separator", "S|null", choices=_SEPARATORS)],
     "$keys": [_parameter("value", "O|A")],
@@ -214,7 +216,7 @@ def call_spec(op: str) -> dict[str, Any]:
             "compiler_sha256": _CODEGEN_SHA256,
             "path": "DCG/dcg/codegen.py",
             "source_path": "DCG/dcg/codegen.py",
-            "lines": [2244, 2339],
+            "lines": [2245, 2341],
         })
     return deepcopy({
         "callable": op,

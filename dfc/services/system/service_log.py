@@ -820,7 +820,7 @@ def _enforce_global_budget(directory: Path, meta: dict[str, Any], now: datetime,
         meta.get("source_id"), projected, GLOBAL_QUOTA_BYTES,
     )
     _notify_capacity_alert("global_bytes", projected, GLOBAL_QUOTA_BYTES)
-    raise ApiError("common.rate_limited", "日志存储预算已满，请联系管理员")
+    raise ApiError("common.rate_limited")
 
 
 def _prune(directory: Path, meta: dict[str, Any], now: datetime, *,
@@ -1132,7 +1132,7 @@ def _register_checks(directory: Path, meta: dict[str, Any]) -> None:
             directory.name,
         )
         _notify_capacity_alert("sources", len(metas), MAX_SOURCES)
-        raise ApiError("common.rate_limited", "日志来源登记已达上限，请联系管理员")
+        raise ApiError("common.rate_limited")
     total = sum(
         int(item.get("bytes") or 0) + int(item.get("retired_bytes") or 0)
         for item in metas
@@ -1141,7 +1141,7 @@ def _register_checks(directory: Path, meta: dict[str, Any]) -> None:
         log.warning("service_log: 全局 spool 预算已满，拒绝新来源")
         _notify_capacity_alert("global_bytes", total + int(meta.get("bytes") or 0),
                                GLOBAL_QUOTA_BYTES)
-        raise ApiError("common.rate_limited", "日志存储预算已满，请联系管理员")
+        raise ApiError("common.rate_limited")
 
 
 def _apply_batch(directory: Path, meta: dict[str, Any], *,
@@ -1234,7 +1234,7 @@ async def ingest_slot(node_id: str):
     """每节点 ≤2、全局 ≤8 的在途上传名额；满即 429（不排队）。"""
     global _INGEST_TOTAL
     if _INGEST_SLOTS.get(node_id, 0) >= _INGEST_MAX_PER_NODE or _INGEST_TOTAL >= _INGEST_MAX_TOTAL:
-        raise ApiError("common.rate_limited", "日志上传并发已满，请稍后重试")
+        raise ApiError("common.rate_limited")
     _INGEST_SLOTS[node_id] = _INGEST_SLOTS.get(node_id, 0) + 1
     _INGEST_TOTAL += 1
     try:

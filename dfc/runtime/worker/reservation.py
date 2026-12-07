@@ -30,9 +30,8 @@ from dataclasses import dataclass, replace
 from typing import Any, Sequence
 
 from dfc.common import ids
+from dfc.runtime import ports as runtime_ports
 from dfc.runtime.worker import stage_admission, stage_policy
-from dfc.services.node import identity as identity_service
-from dfc.services.release import release as release_service
 
 log = logging.getLogger(__name__)
 
@@ -65,7 +64,9 @@ RESERVATION_PREFIX = "rsv_"
 # --------------------------------------------------------------------------- #
 # 阶段切分（纯计算，复用发布域算法）
 # --------------------------------------------------------------------------- #
-def stage_slots(snapshot: dict[str, Any]) -> dict[str, list[str]]:
+def stage_slots(
+    snapshot: dict[str, Any], *, ports: runtime_ports.RuntimePorts
+) -> dict[str, list[str]]:
     """把发布快照切成阶段：`{stage_id: [stage 内按拓扑序排好的 step_id]}`。
 
     阶段 = `role='stream'` 边的弱连通分量；阶段槽位 = 该阶段驻留步数（`len(ordered)`）。
@@ -74,19 +75,21 @@ def stage_slots(snapshot: dict[str, Any]) -> dict[str, list[str]]:
     """
     nodes_snap = snapshot.get("nodes") or []
     step_ids = [str(node.get("step_id")) for node in nodes_snap]
-    edges = release_service._snapshot_edges(snapshot)
-    stream_edges = [edge for edge in edges if edge["role"] == release_service.ROLE_STREAM]
+    edges = ports.release.snapshot_edges(snapshot)
+    stream_edges = [edge for edge in edges if edge["role"] == ports.release.ROLE_STREAM]
     stages: dict[str, list[str]] = {}
-    for index, members in enumerate(release_service._components(step_ids, stream_edges), start=1):
-        stages[f"stage-{index}"] = release_service._order_within(members, stream_edges)
+    for index, members in enumerate(ports.release.components(step_ids, stream_edges), start=1):
+        stages[f"stage-{index}"] = ports.release.order_within(members, stream_edges)
     return stages
 
 
-def stage_index(snapshot: dict[str, Any]) -> dict[str, str]:
+def stage_index(
+    snapshot: dict[str, Any], *, ports: runtime_ports.RuntimePorts
+) -> dict[str, str]:
     """`{step_id: stage_id}` 反查表，供「这个 step 属于哪个阶段」的判定使用。"""
     return {
         step_id: stage_id
-        for stage_id, members in stage_slots(snapshot).items()
+        for stage_id, members in stage_slots(snapshot, ports=ports).items()
         for step_id in members
     }
 
@@ -158,7 +161,9 @@ class ReservationOutcome:
         return {item.node_id: item for item in self.reservations}
 
 
-async def pick_node_for_stage(db: Any, conn: Any, *, slots: int) -> dict[str, Any] | None:
+async def pick_node_for_stage(
+    db: Any, conn: Any, *, ports: runtime_ports.RuntimePorts, slots: int
+) -> dict[str, Any] | None:
     """只按**预留账**挑节点：`quota - 未释放预留槽位 >= 阶段槽位` 才有资格接这个阶段。
 
     与旧的 `dispatch.pick_node` 的区别就在这里：旧函数用 `running < quota` 判准入，
@@ -182,7 +187,7 @@ async def pick_node_for_stage(db: Any, conn: Any, *, slots: int) -> dict[str, An
             "  ) r ON r.node_id = n.id"
             " WHERE n.status = 'online' AND n.quota > 0 AND n.quota_revision >= 1"
             "   AND NOT "
-            + identity_service.isolation_block_sql("n.id")
+            + ports.identity.isolation_block_sql("n.id")
             + "   AND n.quota - COALESCE(r.slots, 0) >= %s"
             " ORDER BY COALESCE(r.slots, 0) ASC, n.id ASC LIMIT 1",
             (limit,),
@@ -191,7 +196,7 @@ async def pick_node_for_stage(db: Any, conn: Any, *, slots: int) -> dict[str, An
     return dict(row) if row else None
 
 
-async def candidate_node_ids(db: Any) -> list[str]:
+async def candidate_node_ids(db: Any, *, ports: runtime_ports.RuntimePorts) -> list[str]:
     """当前可作为 stage 候选的节点集合（与 `pick_node_for_stage` 同一套节点门禁）。
 
     设计 §6.2.5.1 把候选定义为「冻结候选 ∩ 能力/制品约束」。仓库目前**没有**逐 step 的
@@ -204,7 +209,7 @@ async def candidate_node_ids(db: Any) -> list[str]:
         "SELECT n.id FROM dfc_node n"
         " WHERE n.status = 'online' AND n.quota > 0 AND n.quota_revision >= 1"
         "   AND NOT "
-        + identity_service.isolation_block_sql("n.id")
+        + ports.identity.isolation_block_sql("n.id")
         + " ORDER BY n.id"
     )
     return [str(row["id"]) for row in rows]
@@ -218,6 +223,7 @@ def resolve_policy(policy: str | None = None) -> str:
 async def reserve_stage(
     db: Any,
     *,
+    ports: runtime_ports.RuntimePorts,
     execution_id: str,
     node_ids: Sequence[str],
     stage_id: str,
@@ -255,7 +261,7 @@ async def reserve_stage(
         node_rows = await (
             await conn.execute(
                 "SELECT id, name, status, quota, quota_revision, running, "
-                + identity_service.isolation_block_sql("dfc_node.id")
+                + ports.identity.isolation_block_sql("dfc_node.id")
                 + " AS isolation_blocked"
                 " FROM dfc_node"
                 " WHERE id = ANY(%s) AND deleted_at IS NULL ORDER BY id FOR UPDATE",
@@ -402,16 +408,20 @@ async def release_stage(db: Any, *, reservation_id: str, generation: int) -> boo
     return int(changed or 0) > 0
 
 
-async def release_finished_reservations(db: Any, *, limit: int = 50) -> list[str]:
+async def release_finished_reservations(
+    db: Any, *, ports: runtime_ports.RuntimePorts, limit: int = 50
+) -> list[str]:
     """补释放「阶段内全部 step 已终态但仍 active」的预留（自愈，返还有效预留 id）。"""
     async with db.transaction() as conn:
-        released = await _release_finished_within(conn, limit=limit)
+        released = await _release_finished_within(conn, ports=ports, limit=limit)
     for reservation_id in released:
         log.info("stage reservation released id=%s", reservation_id)
     return released
 
 
-async def _release_finished_within(conn: Any, *, limit: int = 50) -> list[str]:
+async def _release_finished_within(
+    conn: Any, *, ports: runtime_ports.RuntimePorts, limit: int = 50
+) -> list[str]:
     rows = await (
         await conn.execute(
             "SELECT id, execution_id, stage_id, node_id, generation"
@@ -428,7 +438,7 @@ async def _release_finished_within(conn: Any, *, limit: int = 50) -> list[str]:
         if execution_id not in snapshots:
             loaded = await load_execution_snapshot(None, execution_id, conn=conn)
             snapshots[execution_id] = (loaded or {}).get("snapshot") or {}
-        members = stage_slots(snapshots[execution_id]).get(stage_id)
+        members = stage_slots(snapshots[execution_id], ports=ports).get(stage_id)
         if members:
             counts = await (
                 await conn.execute(
@@ -468,6 +478,7 @@ async def _release_finished_within(conn: Any, *, limit: int = 50) -> list[str]:
 async def lease_stage_steps(
     db: Any,
     *,
+    ports: runtime_ports.RuntimePorts,
     limit: int = 20,
     lease_seconds: float = 120.0,
     node_id: str | None = None,
@@ -501,7 +512,7 @@ async def lease_stage_steps(
         loaded = await load_execution_snapshot(db, execution_id)
         if not loaded or not loaded.get("snapshot"):
             continue  # 没有冻结快照 → 交给调用方回退旧路径
-        stages = stage_slots(loaded["snapshot"])
+        stages = stage_slots(loaded["snapshot"], ports=ports)
         if not stages:
             continue
         pending = set(step_ids)
@@ -513,15 +524,16 @@ async def lease_stage_steps(
             async with db.transaction() as conn:
                 node = None
                 if node_id:
-                    node = await pick_node_for_stage(db, conn, slots=need)
+                    node = await pick_node_for_stage(db, conn, ports=ports, slots=need)
                     if node is not None and str(node["id"]) != node_id:
                         node = None
                 else:
-                    node = await pick_node_for_stage(db, conn, slots=need)
+                    node = await pick_node_for_stage(db, conn, ports=ports, slots=need)
             if node is None:
                 continue
             outcome = await reserve_stage(
                 db,
+                ports=ports,
                 execution_id=execution_id,
                 node_ids=[str(node["id"])],
                 stage_id=stage_id,
@@ -546,6 +558,7 @@ async def lease_stage_steps(
                 reservation_id=reservation.id,
                 execution_id=execution_id,
                 step_ids=members,
+                ports=ports,
             )
             if not pointers:
                 # 一个 step 都没领到（别人抢先了）：把这一笔预留还原，不留悬空占位。
@@ -673,6 +686,7 @@ def _stage_facts(
 async def _enqueue_ready_stages(
     db: Any,
     *,
+    ports: runtime_ports.RuntimePorts,
     nodes: Sequence[stage_policy.NodeFacts],
     node_ids: Sequence[str],
     limit: int,
@@ -688,7 +702,7 @@ async def _enqueue_ready_stages(
         loaded = await load_execution_snapshot(db, execution_id)
         if not loaded or not loaded.get("snapshot"):
             continue
-        stages = stage_slots(loaded["snapshot"])
+        stages = stage_slots(loaded["snapshot"], ports=ports)
         if not stages:
             continue
         known = await stage_admission.load_admissions(db, execution_id)
@@ -743,6 +757,7 @@ def _owner_from_control(control: dict[str, Any] | None) -> stage_policy.Protecti
 async def dispatch_stage_steps(
     db: Any,
     *,
+    ports: runtime_ports.RuntimePorts,
     limit: int = 20,
     lease_seconds: float = 120.0,
     node_id: str | None = None,
@@ -769,7 +784,7 @@ async def dispatch_stage_steps(
     version = resolve_policy(policy)
     if version == stage_policy.POLICY_FIRST_FIT:
         legacy = await lease_stage_steps(
-            db, limit=limit, lease_seconds=lease_seconds, node_id=node_id
+            db, ports=ports, limit=limit, lease_seconds=lease_seconds, node_id=node_id
         )
         if legacy is None:
             return None
@@ -790,8 +805,10 @@ async def dispatch_stage_steps(
         return None
 
     node_facts = await stage_admission.load_node_facts(db)
-    candidates = await candidate_node_ids(db)
-    await _enqueue_ready_stages(db, nodes=node_facts, node_ids=candidates, limit=limit)
+    candidates = await candidate_node_ids(db, ports=ports)
+    await _enqueue_ready_stages(
+        db, ports=ports, nodes=node_facts, node_ids=candidates, limit=limit
+    )
 
     stamp = float(now) if now is not None else time.time()
     batch = max(1, _int(limit))
@@ -831,7 +848,7 @@ async def dispatch_stage_steps(
         loaded = snapshots[execution_id]
         if not loaded or not loaded.get("snapshot"):
             continue
-        members = stage_slots(loaded["snapshot"]).get(stage_id)
+        members = stage_slots(loaded["snapshot"], ports=ports).get(stage_id)
         if not members:
             continue
         if execution_id not in pendings:
@@ -944,6 +961,7 @@ async def dispatch_stage_steps(
         for target, step_ids in sorted(by_node.items()):
             outcome = await reserve_stage(
                 db,
+                ports=ports,
                 execution_id=ctx["execution_id"],
                 node_ids=[target],
                 stage_id=ctx["stage_id"],
@@ -969,6 +987,7 @@ async def dispatch_stage_steps(
                 reservation_id=reservation.id,
                 execution_id=ctx["execution_id"],
                 step_ids=sorted(step_ids),
+                ports=ports,
             )
             if not pointers:
                 # 别人抢先领走了：把这一笔预留还原，不留悬空占位。
@@ -1041,7 +1060,9 @@ async def dispatch_stage_steps(
 # --------------------------------------------------------------------------- #
 # 每 60 秒对账
 # --------------------------------------------------------------------------- #
-async def reconcile_reservations(db: Any, *, limit: int = 50) -> dict[str, Any]:
+async def reconcile_reservations(
+    db: Any, *, ports: runtime_ports.RuntimePorts, limit: int = 50
+) -> dict[str, Any]:
     """按设计 :1445 对账：锁节点 → 新语句快照汇总预留槽位与活跃 step 数 → 自愈补释放。
 
     两个量分别统计、分别记录（`reserved` 是预留槽位、`active_steps` 是活跃 step 数），
@@ -1059,7 +1080,7 @@ async def reconcile_reservations(db: Any, *, limit: int = 50) -> dict[str, Any]:
         ]
         # 先自愈补释放（比较后更新），再在新语句快照里汇总——这样报出的 reserved 就是
         # 补释放之后的真实占用，不会把刚释放的槽位仍算作已占。
-        released = await _release_finished_within(conn, limit=limit)
+        released = await _release_finished_within(conn, ports=ports, limit=limit)
         reserved = {
             str(row["node_id"]): _int(row["slots"])
             for row in (

@@ -22,6 +22,7 @@ import inspect
 import logging
 from typing import Any, Callable, Iterable, Mapping, Sequence
 
+from dfc.runtime import ports as runtime_ports
 from dfc.runtime.worker import ipc
 
 log = logging.getLogger("dfc.runtime.worker.lookup")
@@ -70,26 +71,21 @@ def base_key(base: Any) -> str:
 
 
 def _pin_version(value: Any) -> str:
-    """从一条冻结绑定里取出**版本号**（`{"version_id","resource_id"}` / `[v, r]` / `"v"`）。
+    """从一条已经过 `lookup_pin` 校验的绑定里取**版本号**（路由器只按版本号分派）。
 
-    路由器只要版本号；「必须与资源号一起查」由 `version_binding` 在 `open_provider` 里
-    强制。两处职责不同：如果这里也要求 `resource_id`，一份只带版本号的旧计划会在**构造**
-    路由器时就炸，把「未冻结」这个真正的口径掩盖成参数错误。
+    「必须与资源号/基表/表名一起给」由 `lookup_pin` 在 `open_provider` 与
+    `LookupRouter.__init__` 里强制；这里不再做形状兼容。
     """
-    if isinstance(value, Mapping):
-        return _text(value.get("version_id") or value.get("version"))
-    if isinstance(value, (tuple, list)) and len(value) == 2:
-        return _text(value[0])
-    return _text(value)
+    return _text(value["version_id"]) if isinstance(value, Mapping) else _text(value)
 
 
 def _pin_table(value: Any) -> str:
-    """绑定里冻结的 `table` 名（没有就返回空串：那一路不在这里核）。"""
+    """绑定里冻结的 `table` 名（已校验的绑定必有）。"""
     return _text(value.get("table")) if isinstance(value, Mapping) else ""
 
 
 def _pin_base(value: Any) -> str:
-    """绑定里冻结的 `base` 名（没有就返回空串）。"""
+    """绑定里冻结的 `base` 名（已校验的绑定必有）。"""
     return _text(value.get("base")) if isinstance(value, Mapping) else ""
 
 
@@ -108,9 +104,12 @@ class LookupRouter:
         resolve_base: Callable[[str], str | None] | None = None,
     ) -> None:
         self.provider = provider
-        self.pins = {base_key(k): _pin_version(v) for k, v in dict(pins or {}).items()}
+        # 每条 pin 都先过 `lookup_pin`：即使调用方绕过计划文件直接构造 router，缺 version/
+        # resource/base/table 的旧形态也在构造时明确失败，不会拖到查表时误报「未命中」。
+        entries = {base_key(k): lookup_pin(v) for k, v in dict(pins or {}).items()}
+        self.pins = {key: pin["version_id"] for key, pin in entries.items()}
         #: `base -> 冻结的 table 名`：换表必须重新发布，不能拿同一个版本去查别的表。
-        self.tables = {base_key(k): _pin_table(v) for k, v in dict(pins or {}).items()}
+        self.tables = {key: pin["table"] for key, pin in entries.items()}
         self._resolve_base = resolve_base
         self.calls = 0
 
@@ -200,18 +199,13 @@ def _translate(exc: BaseException, *, version: str) -> LookupUnavailable:
     )
 
 
-def resolver_factory() -> Callable[..., Any]:
-    """拿资源层的 `build_resolver(db, resource_version_id, *, ...)`；没交付就明确失败。"""
-    try:
-        from dfc.services.resource import lookup as resource_lookup  # 延迟导入：依赖方向
-    except ImportError as exc:
-        raise LookupUnavailable(
-            KIND_RESOLVER_ABSENT,
-            "资源层维表解析器还未交付（dfc/services/resource/lookup.py："
-            "MaterializedLookupResolver / build_resolver）：按 C.2.4.3 在这里明确失败，"
-            "不以空维表继续",
-        ) from exc
-    factory = getattr(resource_lookup, "build_resolver", None)
+def resolver_factory(ports: runtime_ports.RuntimePorts) -> Callable[..., Any]:
+    """拿资源层的 `build_resolver(db, resource_version_id, *, ...)`；没交付就明确失败。
+
+    构建器由 `ports.lookup.builder` 提供（装配点在 `dfc.runtime.assembly`）：执行层不
+    import 资源层，也就不存在「延迟导入」这种把依赖方向再藏回去的写法。
+    """
+    factory = ports.lookup.builder
     if factory is None:
         raise LookupUnavailable(
             KIND_RESOLVER_ABSENT,
@@ -220,42 +214,63 @@ def resolver_factory() -> Callable[..., Any]:
     return factory
 
 
-def version_binding(value: Any, *, where: str = "lookup_pins") -> tuple[str, str]:
-    """把一条冻结绑定规整成 `(resource_version_id, resource_id)`。
+#: 一条冻结 lookup 绑定的精确四键（形状见 `docs/design/数织云DFC架构设计.md:320`）。
+_PIN_KEYS: tuple[str, ...] = ("version_id", "resource_id", "base", "table")
 
-    资源层的 `build_resolver(db, version_id, *, resource_id=…)` **要求两者一起给**：
-    只按版本号查会把「被改指到别人资源」的版本读成自己的维表。所以这里不接受
-    「只有版本号」的旧形态——那不是省事，是把版本与资源脱钩。
 
-    支持两种写法：
+def lookup_pin(value: Any, *, where: str = "lookup_pins") -> dict[str, str]:
+    """把一条冻结绑定规整成精确四键 `{version_id, resource_id, base, table}`。
 
-    * `{"dim": {"version_id": "ver-1", "resource_id": "res-1"}}`（推荐）；
-    * `{"dim": ("ver-1", "res-1")}` / `{"dim": ["ver-1", "res-1"]}`（紧凑写法）。
+    设计裁决（`docs/design/数织云DFC架构设计.md:320`「lookup生产接线裁决（2026-12-07）」）：
+    前两键标识不可变资源，`base`/`table` 是本次目标 worker 经验证的物化位置与表绑定。
+    **不兼容仅版本号、别名或其他旧绑定形态**：只给版本号会把版本与资源/基表脱钩，
+    只给版本+资源号则等于让运行期自己猜要查哪张表——两者都必须在打开材料之前拒绝。
+
+    缺项/别名/二元组统一抛 `lookup_unfrozen`（不是 `lookup_index_absent`）：这是
+    「编排侧没把绑定冻结全」，不是「索引不存在」，运维处置手段不同。
     """
-    if isinstance(value, Mapping):
-        version = _text(value.get("version_id") or value.get("version"))
-        resource = _text(value.get("resource_id") or value.get("resource"))
-    elif isinstance(value, (tuple, list)) and len(value) == 2:
-        version, resource = _text(value[0]), _text(value[1])
-    else:
-        version, resource = _text(value), ""
-    if not version:
-        raise LookupUnavailable(
-            KIND_UNFROZEN, f"{where} 里的冻结绑定缺少 version_id：无法确定维表版本"
-        )
-    if not resource:
+    if not isinstance(value, Mapping):
         raise LookupUnavailable(
             KIND_UNFROZEN,
-            f"{where} 里版本 {version} 的冻结绑定缺少 resource_id：资源层解析器要求"
-            "「资源号 + 版本号」一起查（防止被改指的版本读到别的表），只给版本号不构造",
+            f"{where} 里的冻结绑定必须是精确四键 {list(_PIN_KEYS)} 的对象，实际是 "
+            f"{type(value).__name__}：只给版本号/二元组/别名的旧形态不兼容（换绑定必须重新发布）",
         )
-    return version, resource
+    given = {str(name) for name in value}
+    missing = [name for name in _PIN_KEYS if name not in value]
+    extra = sorted(given - set(_PIN_KEYS))
+    if missing or extra:
+        raise LookupUnavailable(
+            KIND_UNFROZEN,
+            f"{where} 里的冻结绑定必须是精确四键 {list(_PIN_KEYS)}：实际键 "
+            f"{sorted(given)}，缺 {missing}，多 {extra}；`version`/`resource` 别名与"
+            "「只给版本号」都不再兼容（换绑定必须重新发布）",
+        )
+    pin = {name: _text(value.get(name)) for name in _PIN_KEYS}
+    blank = [name for name, text in pin.items() if not text]
+    if blank:
+        raise LookupUnavailable(
+            KIND_UNFROZEN, f"{where} 里的冻结绑定四键有空值 {blank}：不能让 worker 猜物化位置或表名"
+        )
+    return pin
+
+
+def version_binding(value: Any, *, where: str = "lookup_pins") -> tuple[str, str]:
+    """把一条冻结绑定规整成 `(resource_version_id, resource_id)`（四键里的前两项）。
+
+    资源层的 `build_resolver(db, version_id, *, resource_id=…)` **要求两者一起给**：
+    只按版本号查会把「被改指到别人资源」的版本读成自己的维表。形状校验全在
+    `lookup_pin` 里（精确四键，见上）；这里只取其前两项给旧调用方。
+    """
+    pin = lookup_pin(value, where=where)
+    return pin["version_id"], pin["resource_id"]
+
 
 
 async def open_provider(
     db: Any,
     versions: Iterable[Any],
     *,
+    ports: runtime_ports.RuntimePorts,
     factory: Callable[..., Any] | None = None,
 ) -> Any:
     """按冻结绑定并发构造解析器，合成一个按版本号分派的 provider。
@@ -265,24 +280,22 @@ async def open_provider(
     「有时空」的对象。多个版本**并发**打开：它们各自是一份独立产物，串行只会让首行
     之前多等几个磁盘往返。
     """
-    build = factory or resolver_factory()
+    build = factory or resolver_factory(ports)
     wanted: dict[str, tuple[str, str, str]] = {}
     for item in versions:
-        version, resource = version_binding(item)
-        wanted.setdefault(version, (resource, _pin_base(item), _pin_table(item)))
+        pin = lookup_pin(item)
+        wanted.setdefault(
+            pin["version_id"], (pin["resource_id"], pin["base"], pin["table"])
+        )
     if not wanted:
         return VersionedProvider({})
 
     async def _one(version: str, resource: str, base: str, table: str) -> tuple[str, Any]:
-        kwargs: dict[str, Any] = {}
-        if base:
-            kwargs["base"] = base
-        if table:
-            kwargs["table"] = table
         try:
             # 资源层签名：`build_resolver(db, version_id, *, resource_id, base, table, ...)`
-            # `base`/`table` 是冻结身份：给了就由资源层核「这个版本属于哪张维表」。
-            resolver = build(db, version, resource_id=resource, **kwargs)
+            # 四键全部下传：`resource_id` 防「被改指到别人资源」，`base`/`table` 让资源层核
+            # 「这个版本属于哪张维表」——不能只拿版本号去打开材料。
+            resolver = build(db, version, resource_id=resource, base=base, table=table)
             if inspect.isawaitable(resolver):
                 resolver = await resolver
         except LookupUnavailable:
@@ -459,3 +472,135 @@ async def serve_lookup_call(router: LookupRouter | None, data: Mapping[str, Any]
             call_id, kind=KIND_RESOLVER_FAILED, error=f"{type(exc).__name__}: {exc}", step_id=step_id
         )
     return lookup_result(call_id, rows=rows, step_id=step_id)
+
+
+# ---------------------------------------------------------------------------
+# 执行内动态虚拟表：并联入口（不改上面四键语义，不放宽 version_binding）
+# ---------------------------------------------------------------------------
+#: 发布型 pins 里没有这个 base 时，动态表才会接手（pins 优先，绝不串槽）。
+KIND_DYNAMIC = "lookup_dynamic_unavailable"
+
+
+class DynamicLookupRouter:
+    """把「同一 execution 的动态维表」并到发布型 router 旁边，**不改**后者。
+
+    分工（设计 §4.3.2 第 6 步 / §8 D1）：
+
+    * ``base`` 在 ``pinned`` 里（``LookupRouter.pins`` 有该 base）→ **只**走发布 router，
+      动态表一律不接（同一 base 两种身份并存时以发布 pins 为准，不串槽）；
+    * ``base`` 不在 pins 里且本 execution 有同名动态表节点 → 走
+      ``DynamicTableMaterializer``；它自己核验已 ready、快照、索引，失败抛
+      ``DynamicTableUnavailable``，翻译成 ``KIND_DYNAMIC``（不变成「未命中空表」）；
+    * 两边都没有 → 原样交给发布 router，由它报 ``KIND_UNFROZEN``。
+
+    ``snapshot_id`` 在构造时钉住：同一次调用与后续重投都用同一个快照，动态表句柄
+    快照不符即明确失败（不换快照）。
+    """
+
+    def __init__(
+        self,
+        router: "LookupRouter | None",
+        dynamic: Any,
+        *,
+        snapshot_id: str | None = None,
+        dynamic_tables: Mapping[str, str] | None = None,
+    ) -> None:
+        self.router = router
+        self.dynamic = dynamic
+        self.snapshot_id = str(snapshot_id) if snapshot_id else None
+        #: ``base -> 期望的动态表名``（可选；不填则表名由 materializer 自证）。
+        self.dynamic_tables = {
+            base_key(k): _text(v) for k, v in dict(dynamic_tables or {}).items()
+        }
+        self.calls = 0
+        self.dynamic_calls = 0
+        self.published_calls = 0
+
+    # ---- 分流 -----------------------------------------------------------
+    def pinned(self, base: Any) -> bool:
+        return bool(self.router is not None and base_key(base) in self.router.pins)
+
+    def __call__(self, base: Any, table: Any, key: Any) -> list[dict]:
+        self.calls += 1
+        name = _text(table)
+        if self.pinned(base) or (
+            self.router is not None
+            and self.router._resolve_base is not None
+            and self.router.version_of(base)
+        ):
+            self.published_calls += 1
+            return self.router(base, table, key)
+        known = self.dynamic_tables.get(base_key(base))
+        if known and name and known != name:
+            raise LookupUnavailable(
+                KIND_RESOLVER_FAILED,
+                f"动态 base={base_key(base)} 的表名是 {known!r}，本次要查 {name!r}：换表必须重新钉",
+            )
+        try:
+            rows = self._dynamic_call(base, table, key)
+        except LookupUnavailable:
+            raise
+        except Exception as exc:  # 动态表不可用：翻译成明确的 kind，不退化成空表
+            kind = getattr(exc, "kind", "") or KIND_DYNAMIC
+            raise LookupUnavailable(kind, f"{type(exc).__name__}: {exc}") from exc
+        if rows or (self.router is None and not self._has_dynamic(base)):
+            self.dynamic_calls += 1
+            return rows
+        # 动态表不存在：交回发布 router（它会给出「未冻结」的明确原因）。
+        self.published_calls += 1
+        return self.router(base, table, key)
+
+    def _has_dynamic(self, base: Any) -> bool:
+        try:
+            self.dynamic.handle(str(base or ""))
+        except Exception:
+            return False
+        return True
+
+    def _dynamic_call(self, base: Any, table: Any, key: Any) -> list[dict]:
+        self.dynamic.handle(str(base or ""))  # 半成品/释放/残留 → 明确的动态 kind
+        self.dynamic_calls += 1
+        return self.dynamic.lookup(
+            base,
+            table,
+            key,
+            snapshot_id=self.snapshot_id,
+        )
+
+    # ---- 与发布侧同形的辅助入口 -----------------------------------------
+    def version_of(self, base: Any) -> str:
+        """动态表的身份不是资源版本：这里只回 ``dynamic:<execution>``，不回 version_id。"""
+        if self.pinned(base):
+            return self.router.version_of(base)
+        handle = self.dynamic.handle(str(base or ""))
+        return f"dynamic:{handle.execution_id}"
+
+
+def build_dynamic_router(
+    plan: Any,
+    dynamic: Any,
+    *,
+    provider: Any = None,
+    pins: Mapping[str, Any] | None = None,
+    snapshot_id: str | None = None,
+    dynamic_tables: Mapping[str, str] | None = None,
+    require_published: bool = True,
+) -> DynamicLookupRouter:
+    """父进程接点：``require_published`` 为真时仍要求发布 provider（保持现状语义）。
+
+    传 ``require_published=False`` 才允许「只有动态表」的执行（例如纯 vtable 上游的
+    execution）：这与 ``LOOKUP_RESOLVER_WIRED`` 无关，后者仍保持关闭。
+    """
+    router = None
+    if require_published or provider is not None:
+        router = build_router(
+            plan,
+            provider=provider,
+            pins=pins if pins is not None else getattr(plan, "lookup_pins", None) or {},
+        )
+    return DynamicLookupRouter(
+        router,
+        dynamic,
+        snapshot_id=snapshot_id,
+        dynamic_tables=dynamic_tables,
+    )

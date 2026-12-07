@@ -15,12 +15,12 @@ from dataclasses import replace
 from typing import Any
 
 from dfc.common import timeutil
+from dfc.runtime import ports as runtime_ports
 from dfc.runtime.worker.stop_evidence import (
     StopEvidence,
     evidence_complete,
     gate_stop_status,
 )
-from dfc.services.auth import audit as audit_service
 
 log = logging.getLogger("dfc.runtime.worker.finalize")
 
@@ -178,6 +178,7 @@ async def finalize_execution(
     db: Any,
     execution_id: str,
     *,
+    ports: runtime_ports.RuntimePorts,
     status: str | None = None,
     trace_id: str = "",
     stop_evidence: StopEvidence | None = None,
@@ -278,9 +279,7 @@ async def finalize_execution(
         # 执行结束（成功/失败/丢失/停止）：同一事务内把仍打开的更新请求收敛为 finished，
         # 已 adopted 的步骤保留 applied，其余 not_applied 并写入结束原因（设计 :4293）。
         if terminal:
-            from dfc.services.exec.resource_update import finish_open_updates
-
-            await finish_open_updates(
+            await ports.resource_update.finish_open_updates(
                 conn,
                 execution_id,
                 reason=f"execution {final_status}",
@@ -289,7 +288,7 @@ async def finalize_execution(
             # 执行域此前没有审计（D-229）：失败收尾最需要人追，在同一事务补一条
             # execution 级审计。只写状态与错误计数，不写快照、载荷或路径。
             if final_status == EXEC_FAILED:
-                await audit_service.record(
+                await ports.audit.record(
                     None,
                     conn=conn,
                     account="",
@@ -297,14 +296,14 @@ async def finalize_execution(
                     role="system",
                     action="执行失败",
                     target=execution_id,
-                    result=audit_service.RESULT_ERROR,
+                    result=ports.audit.RESULT_ERROR,
                     trace_id=trace_id or None,
                     target_kind="execution",
                     target_id=execution_id,
                     masked_summary=(
                         f"status={final_status} steps_failed={int(steps.get('failed') or 0)}"
                         f" steps_total={int(steps.get('total') or 0)}"
-                    )[: audit_service.SUMMARY_MAX],
+                    )[: ports.audit.SUMMARY_MAX],
                 )
 
     summary = {
@@ -338,9 +337,7 @@ async def finalize_execution(
     # 纪律：血缘是旁路产物，任何异常都只告警，绝不能让执行收尾失败。
     if final_status == EXEC_SUCCEEDED:
         try:
-            from dfc.services.lineage.writer import backfill_for_execution
-
-            counts = await backfill_for_execution(db, execution_id)
+            counts = await ports.lineage.backfill_for_execution(db, execution_id)
             log.info(
                 "血缘回填：执行 %s → release=%s steps=%s fields=%s unknown=%s",
                 execution_id,

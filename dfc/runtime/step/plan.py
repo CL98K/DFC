@@ -373,6 +373,15 @@ class StepPlan:
     #: 不得按墙钟或行内容重新生成（重启/接管/自动重试都要复现同一序列）。
     #: None = 旧计划或受理侧尚未持久化：只能走非重放默认，并如实标 `fallback`。
     eval_context: dict[str, Any] | None = None
+    #: 冻结的 lookup（维表）绑定：`base -> {version_id, resource_id, base, table}`。
+    #: 形状与口径见 `docs/design/数织云DFC架构设计.md:320`「lookup生产接线裁决（2026-12-07）」：
+    #: 前两键标识不可变资源，`base`/`table` 是本次目标 worker 经验证的物化位置与表绑定。
+    #: 四项只是定位绑定，**不能**替代原 hash/schema、完整 manifest、真实索引与准备收据。
+    #: 由编排侧（placement 冻结环节）从已发布的精确资源绑定产出；运行期只读、只核验，
+    #: **不从 current/latest 重解引用**，也不接受「只给版本号」或 `version`/`resource`
+    #: 别名等旧形态（`dispatch.plan_from_dict` 当场拒）。
+    #: 空 = 本 step 不用 lookup（旧计划文件同样落在空值上，行为不变）。
+    lookup_pins: dict[str, dict[str, str]] = field(default_factory=dict)
 
     #: 派发期注入（**不落计划文件**）：本 step 的数据块必须经数据总线传输。
     #: 父进程 provision 成功后才置真；`DFC_BUS` 未显式设置的单机开发/测试保持

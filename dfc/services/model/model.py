@@ -1560,6 +1560,13 @@ def _field_decls_problems(
             problem = _default_problem(field_label, kind, nullable, decl["default"])
             if problem:
                 problems.append(problem)
+        if "sample" in decl:
+            # 字段样例只作说明（结构树节点属性），不参与类型校验；但必须是文本且不超长
+            sample = decl["sample"]
+            if not isinstance(sample, str):
+                problems.append(f"{field_label}的字段样例必须是文本")
+            elif len(sample.strip()) > MAX_SUB:
+                problems.append(f"{field_label}的字段样例超过 {MAX_SUB} 个字符")
     return problems
 
 
@@ -1608,6 +1615,28 @@ def _samples_problems(label: str, spec: dict[str, Any]) -> list[str]:
     return problems
 
 
+def _merged_vtable_decls(spec: dict[str, Any]) -> list[Any]:
+    """vtable 列声明并集：`fields` 优先，`columns` 补缺。
+
+    vtable 的两个历史声明键都会被 `_field_decls_problems` 校验；主键/索引的
+    key/index 投影必须按**并集**核对，否则只写在 `columns` 里的列能带着错误投影
+    逃过保存门禁（接口契约 :1016「key/index 投影」）。
+    """
+    merged: list[Any] = []
+    seen: set[str] = set()
+    for key in ("fields", "columns"):
+        raw = spec.get(key)
+        if not isinstance(raw, list):
+            continue
+        for decl in raw:
+            name = decl.get("name") if isinstance(decl, dict) else None
+            if not isinstance(name, str) or not name or name in seen:
+                continue
+            seen.add(name)
+            merged.append(decl)
+    return merged
+
+
 def _node_field_problems(
     node_id: str,
     title: Any,
@@ -1640,6 +1669,13 @@ def _node_field_problems(
                 label, spec.get("fields"), require_business_name=require_business_name
             )
         )
+        # 主键/索引按接口契约 :1007-1050 的 dfc-vtable-index-v1 合同校验：列必须是
+        # 已声明字段，key/index 布尔投影必须与主键组/二级索引组一致；旧形状
+        # （columns/type/column）不迁移、不双读，`$primary` 保留值不许占用。
+        from dfc.build import vtable_index as _vtable_index
+
+        for item in _vtable_index.index_problems(spec, _merged_vtable_decls(spec)):
+            problems.append(f"{label}的主键/索引：{item}")
     elif node_type == "start":
         # 源节点仍用行内字段声明（`fields` + 样例），它不属于模型开放 I/O 合同
         problems.extend(
@@ -3479,6 +3515,13 @@ async def preview(
     legacy = flat_operator_problem(spec, node_view.get("title") or node_id)
     if legacy is not None:
         raise bad_param("nodes", legacy)
+    # 接口契约 :1038/:1046：试算与保存/发布走同一套合同。vtable 主键与索引若
+    # 还是旧形状或 key/index 投影不一致，说明这张图存下去也建不出索引，直接 400
+    # 定位拒绝，不拿样例/算子输出冒充可运行结果。
+    if node_view.get("type") == "vtable":
+        _check_node_field_decls(
+            node_view["id"], node_view.get("title") or "", "vtable", spec
+        )
     if _operator_pin(spec) is not None:
         # 节点绑了算子：真在沙箱里跑，跑不通就说清楚为什么，不回显样例
         columns, all_rows = await _preview_with_operator(

@@ -68,6 +68,21 @@ _WINDOWS_ABS_RE = re.compile(r"^[A-Za-z]:[\\/]")
 #: Windows 目录名里不允许出现的字符（其余控制字符由 ``_reject_bad_text`` 兜住）
 _WINDOWS_BAD_CHARS_RE = re.compile(r'[<>"|?*]')
 
+#: Windows 保留设备名（按 Win32 口径：名字本身或「名字.扩展名」都算，大小写不敏感，
+#: ``COM¹``/``LPT³`` 这类上标数字也算）。task-76 真机证据（``deploy/evidence/task76-paths.txt``）：
+#: 在 Windows 11 上 ``makedirs(r"D:\DFC\CON")`` → ``WinError 267 目录名称无效``；
+#: ``makedirs(r"D:\DFC\COM1")``、``r"D:\DFC\aux.txt"`` 同样 267；而
+#: ``makedirs(r"D:\DFC\NUL")`` 竟「成功」并 ``exists=True``——那是 NUL 设备，写进去的
+#: 文件会被静默丢弃。策略原先只查字符与段尾空格/点，这几种会被放行到执行期才炸，
+#: 所以安装目录一律在受理期拒绝。
+_WINDOWS_RESERVED_STEMS = frozenset(
+    {"con", "prn", "aux", "nul", "clock$"}
+    | {f"com{index}" for index in range(1, 10)}
+    | {f"lpt{index}" for index in range(1, 10)}
+    | {f"com{index}" for index in ("¹", "²", "³")}
+    | {f"lpt{index}" for index in ("¹", "²", "³")}
+)
+
 
 class InstallPolicyError(RuntimeError):
     """策略不满足（缺配置 / 解析不了 / 目录不允许）：调用方应拒绝安装。
@@ -318,6 +333,30 @@ def protected_paths(
     return tuple(merged)
 
 
+def _reserved_segment(part: str) -> str | None:
+    """该目录段名是否落在 Windows 保留设备名上；命中返回小写符号，否则 ``None``。
+
+    按 Win32 口径：大小写不敏感，``名字.扩展名`` 也命中（``aux.txt`` 就是 AUX 设备），
+    段内其余字符不参与判定。
+    """
+    stem = part.split(".", 1)[0].strip().lower()
+    return stem if stem in _WINDOWS_RESERVED_STEMS else None
+
+
+def _reject_windows_reserved(parts: Sequence[str], *, path: str) -> None:
+    """``parts`` 里任一段是 Windows 保留设备名就抛错（只用于 Windows 口径）。"""
+    for part in parts:
+        hit = _reserved_segment(part)
+        if hit is None:
+            continue
+        raise InstallPolicyError(
+            f"安装目录 {path} 里的目录名 {part} 是 Windows 保留设备名（CON、PRN、AUX、NUL、"
+            "COM1-9、LPT1-9，写成「名字.扩展名」也算）；目标机没法把它建成目录（CON/COM1 直接"
+            "报「目录名称无效」），NUL 更会被当成设备、写进去的文件被静默丢弃，所以这个位置"
+            "不能装。请让管理员换成普通目录名后再试"
+        )
+
+
 def normalize_install_dir(raw: str, *, windows: bool, source: str) -> str:
     """把一条登记路径规范化成目标 OS 的绝对路径（同时做完整格式校验）。
 
@@ -349,6 +388,7 @@ def normalize_install_dir(raw: str, *, windows: bool, source: str) -> str:
                 "导致登记的目录与实际创建的目录不一致，请让管理员改成不以空格或点结尾的"
                 "目录名后再试"
             )
+    _reject_windows_reserved(rest, path=path)
     return drive + "\\" + "\\".join(rest)
 
 
@@ -475,6 +515,11 @@ def check_install_dir(
             "安装目录不能是根目录（例如 / 或整个盘）；安装目录是要建出来的那层目录本身，"
             "请给到具体子目录，例如 /opt/dfc/nats 或 C:\\DFC\\nats"
         )
+    if windows:
+        # 目录名落在 Windows 保留设备名上：目标机建不出来（CON/COM1 报「目录名称无效」），
+        # NUL 还会变成设备、写入被丢弃（真机证据见 deploy/evidence/task76-paths.txt）。
+        # 受理期就拒绝，不留到拿到机器之后才炸。
+        _reject_windows_reserved(parts[1:], path=path)
 
     # ① 受保护目录：必须先能证明「碰不到」，否则不能受理（缺清单 = 拒绝）。
     blocked_paths = protected_paths(node_id, registered=registered)

@@ -22,6 +22,8 @@ from typing import Sequence
 
 from dfc import config
 from dfc.cli import common
+from dfc.runtime import assembly as runtime_assembly
+from dfc.runtime import ports as runtime_ports
 from dfc.runtime.resources import refresh as refresh_mod
 from dfc.runtime.resources.store import ResourceError
 from dfc.services.system import self_status
@@ -69,10 +71,12 @@ def build_parser() -> argparse.ArgumentParser:
     return parser
 
 
-async def _refresh_one(db, resource_id: str, *, keyring, max_rows: int) -> None:
+async def _refresh_one(
+    db, resource_id: str, *, ports: runtime_ports.RuntimePorts, keyring, max_rows: int
+) -> None:
     try:
         outcome = await refresh_mod.refresh_resource(
-            db, resource_id, keyring=keyring, max_rows=max_rows
+            db, resource_id, ports=ports, keyring=keyring, max_rows=max_rows
         )
     except ResourceError as exc:
         common.emit("resource_failed", resource_id=resource_id, kind=exc.kind, detail=str(exc))
@@ -85,6 +89,7 @@ async def _serve(
 ) -> None:
     owner = args.node_id or common.instance_id("resource")
     db = await common.open_database(dsn, role="resource")
+    ports = runtime_assembly.runtime_ports_from_services()
     reporter = self_status.SelfStatusReporter(
         db, "dfc-resource", probe=self_status.db_probe_for(db)
     )
@@ -134,11 +139,16 @@ async def _serve(
                     if shutdown.requested:
                         break
                     await _refresh_one(
-                        db, str(resource_id), keyring=keyring, max_rows=int(args.max_rows)
+                        db,
+                        str(resource_id),
+                        ports=ports,
+                        keyring=keyring,
+                        max_rows=int(args.max_rows),
                     )
             else:
                 outcomes = await refresh_mod.refresh_due(
                     db,
+                    ports=ports,
                     keyring=keyring,
                     max_rows=int(args.max_rows),
                     limit=max(1, int(args.limit)),

@@ -549,6 +549,47 @@ def iter_rows(
             file.close()
 
 
+def iter_batches(
+    source: Any,
+    *,
+    window_nodes: int | None = None,
+    scalar_limit: int | None = None,
+    window_memo: int | None = None,
+    max_depth: int | None = None,
+) -> Iterator[list[dict[str, Any]]]:
+    """逐**批**交付快照行（`iter_rows` 的批边界版本）。
+
+    物化侧需要「当前批」这个边界来做活动工作集判限：批末清零、批首重新计量。这里把
+    `_StreamingUnpickler.iter_batches()` 的批次原样交付，收尾核验与 `iter_rows` 完全一致
+    （根列表必须为空、STOP 之后不得有尾随字节），失败分类也一致（内容损坏 vs 工作集）。
+    """
+    unpickler, file, close = _make(
+        source,
+        window_nodes=window_nodes,
+        scalar_limit=scalar_limit,
+        window_memo=window_memo,
+        max_depth=max_depth,
+    )
+    try:
+        for batch in unpickler.iter_batches():
+            yield batch
+        root = unpickler.root
+        if not isinstance(root, list):
+            raise RestrictedPickleError(f"快照应为行列表，实际是 {type(root).__name__}")
+        if root:
+            raise RestrictedPickleError("快照根列表里出现了未按批交付的行（形状不合约定）")
+        trailing = file.read(1)
+        if trailing:
+            raise RestrictedPickleError("资源快照 STOP 之后还有尾随字节（拒绝忽略）")
+    except (GeneratorExit, KeyboardInterrupt, SystemExit):
+        raise
+    except BaseException as exc:  # noqa: BLE001 - 统一折成两级失败
+        raise _guard(exc) from (None if isinstance(exc, (RestrictedPickleError, ResourceWorksetError)) else exc)
+    finally:
+        if close:
+            file.close()
+
+
 def loads_rows(payload: Any, **limits: Any) -> list[dict[str, Any]]:
     """受限读取整表（兼容入口）：内部仍是流式，只是把行收进 list 交给调用方。
 

@@ -49,10 +49,11 @@ from dfc.runtime.step.plan import StepPlan
 from dfc.runtime.transport import factory as bus_factory
 from dfc.runtime.transport.protocol import BusManifest, TransportError, subject_for
 from dfc.runtime.worker import child as child_mod
+from dfc.runtime.worker.finalize import finalize_execution
 from dfc.runtime.worker import ipc
 from dfc.runtime.worker import lookup as worker_lookup
 from dfc.runtime.worker.stop_evidence import STOP_DRAIN_SECONDS, StopDrain, StopEvidence
-from dfc.services.auth import audit as audit_service
+from dfc.runtime import ports as runtime_ports
 
 log = logging.getLogger("dfc.runtime.worker")
 
@@ -349,8 +350,11 @@ class WorkerSupervisor:
         stop_drain_seconds: float | None = None,
         bus: Any = None,
         require_bus: bool = False,
+        ports: runtime_ports.RuntimePorts,
     ) -> None:
         self.db = db
+        #: 跨层能力（审计/心跳/身份/租约/维表…）。执行层只认端口，不认识服务模块。
+        self.ports = ports
         self.dsn = dsn
         self.node_id = node_id
         # D1（`文档与实现差异.md:2102`）：派发与结果回传都经数据总线。父进程只做
@@ -672,15 +676,15 @@ class WorkerSupervisor:
         outcome.elapsed_ms = int((time.monotonic() - started) * 1000)
 
         if finalize:
-            from dfc.runtime.worker.finalize import finalize_execution
-
             # A08：收尾必须带上本次排空的观察证据；没有停止意图（或一次观察都没拿到）时传
             # None，由 finalize 按「无活跃 step 才算排空完成」自行推断——绝不凭空断言排空。
             drain = self._stop_drain
             stop_evidence: StopEvidence | None = (
                 drain.to_evidence() if drain is not None and drain.observations else None
             )
-            await finalize_execution(self.db, plan.execution_id, stop_evidence=stop_evidence)
+            await finalize_execution(
+                self.db, plan.execution_id, ports=self.ports, stop_evidence=stop_evidence
+            )
             # D1：终态回收该执行的 stream，释放 JetStream 的 max_bytes 预留。
             if getattr(plan, "use_bus", False):
                 await self.cleanup_bus(plan.execution_id)
@@ -910,7 +914,7 @@ class WorkerSupervisor:
         from dfc.runtime.worker import dispatch as dispatch_mod
 
         try:
-            router = await dispatch_mod.open_lookup_router(self.db, plan)
+            router = await dispatch_mod.open_lookup_router(self.db, plan, ports=self.ports)
         except worker_lookup.LookupUnavailable as exc:
             log.warning(
                 "step=%s 维表解析器不可用：kind=%s %s", plan.step_id, exc.kind, exc.message
@@ -1490,7 +1494,7 @@ class WorkerSupervisor:
         summary = failed_audit_summary(fail_kind, reason)
         try:
             async with conn.transaction():
-                await audit_service.record(
+                await self.ports.audit.record(
                     None,
                     conn=conn,
                     account="",
@@ -1498,7 +1502,7 @@ class WorkerSupervisor:
                     role="system",
                     action=FAILED_AUDIT_ACTION,
                     target=f"{plan.execution_id}/{plan.step_id}",
-                    result=audit_service.RESULT_ERROR,
+                    result=self.ports.audit.RESULT_ERROR,
                     target_kind="step",
                     target_id=plan.step_id,
                     trace_id=plan.trace_id or None,

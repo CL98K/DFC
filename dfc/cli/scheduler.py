@@ -42,6 +42,8 @@ from typing import Any, Sequence
 from dfc import config
 from dfc.build import intent as intent_mod
 from dfc.cli import common
+from dfc.runtime import assembly as runtime_assembly
+from dfc.runtime import ports as runtime_ports
 from dfc.runtime.resources import refresh as refresh_mod
 from dfc.runtime.worker import build_consumer, dispatch, placement, reservation, stage_policy
 from dfc.runtime.worker.supervisor import LeaseHeld
@@ -139,6 +141,7 @@ def build_parser() -> argparse.ArgumentParser:
 async def _tick(
     db: Any,
     *,
+    ports: runtime_ports.RuntimePorts,
     owner: str,
     batch: int,
     do_build: bool,
@@ -207,7 +210,7 @@ async def _tick(
     # 节流方式与 `_serve` 里的保留期清理一致（monotonic 时间戳），保证 `--once` 首拍必然到期。
     global _next_reconcile_at
     if time.monotonic() >= _next_reconcile_at:
-        report = await reservation.reconcile_reservations(db, limit=batch)
+        report = await reservation.reconcile_reservations(db, ports=ports, limit=batch)
         _next_reconcile_at = time.monotonic() + RESERVATION_RECONCILE_SECONDS
         released = list(report.get("released") or ())
         summary["reconciled"] = len(released)
@@ -232,6 +235,7 @@ async def _tick(
     global _admission_cursor
     stage = await reservation.dispatch_stage_steps(
         db,
+        ports=ports,
         limit=batch,
         lease_seconds=STEP_LEASE_SECONDS,
         policy=policy or STAGE_POLICY,
@@ -274,10 +278,11 @@ async def _tick(
             )
     else:
         async with db.transaction() as conn:
-            node = await dispatch.pick_node(db, conn)
+            node = await dispatch.pick_node(db, conn, ports=ports)
         leased = (
             await dispatch.lease_pending_steps(
                 db,
+                ports=ports,
                 node_id=str(node["id"]),
                 limit=batch,
                 lease_seconds=STEP_LEASE_SECONDS,
@@ -310,6 +315,7 @@ async def _tick(
             try:
                 _, path = await placement.place_step(
                     db,
+                    ports=ports,
                     execution_id=pointer.execution_id,
                     step_id=pointer.step_id,
                     node_id=_target(pointer),
@@ -336,7 +342,7 @@ async def _tick(
                 requeued = False
                 if pointer.attempt >= dispatch.MAX_PLAN_ATTEMPTS:
                     terminal = await dispatch.fail_step_plan(
-                        db, pointer, reason=f"{kind}: {message}"
+                        db, pointer, reason=f"{kind}: {message}", ports=ports
                     )
                     if terminal:
                         await dispatch.release_node_slots(db, _target(pointer), count=1)
@@ -369,7 +375,7 @@ async def _tick(
                 operator=owner,
             )
 
-    finalized = await dispatch.finalize_ready_executions(db, limit=batch)
+    finalized = await dispatch.finalize_ready_executions(db, ports=ports, limit=batch)
     summary["finalized"] = len(finalized)
 
     # 无数据预警（契约 §9.15 `source.no_data`、D-100）：对在跑的执行各判定一次，
@@ -433,7 +439,11 @@ async def _tick(
             else:
                 try:
                     outcomes = await refresh_mod.refresh_due(
-                        db, keyring=keyring, limit=batch, emit_event=common.emit
+                        db,
+                        ports=ports,
+                        keyring=keyring,
+                        limit=batch,
+                        emit_event=common.emit,
                     )
                 finally:
                     await common.release_role_lease(
@@ -563,6 +573,8 @@ async def _serve(
 ) -> None:
     owner = args.node_id or common.instance_id("scheduler")
     db = await common.open_database(dsn, role="scheduler")
+    # 执行层只认端口，服务实现的绑定只在装配入口做一次。
+    ports = runtime_assembly.runtime_ports_from_services()
     reporter = self_status.SelfStatusReporter(
         db, "dfc-scheduler", probe=self_status.db_probe_for(db)
     )
@@ -621,6 +633,7 @@ async def _serve(
                 keeper.require_held()
             summary = await _tick(
                 db,
+                ports=ports,
                 owner=owner,
                 batch=max(1, int(args.batch)),
                 do_build=not args.no_build,

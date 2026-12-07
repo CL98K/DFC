@@ -65,6 +65,7 @@ _FIELD_KEYS = (
     "key",
     "index",
     "default",
+    "sample",
 )
 
 _MAPPING_KEYS = ("cardinality", "record_path", "bindings")
@@ -329,6 +330,16 @@ def _table_fields(raw: Any, *, node: str, budget: _Budget) -> list[dict[str, Any
                 entry[flag] = value
         if "default" in item:
             entry["default"] = _default(item["default"], field="字段 default", path=path)
+        if "sample" in item:
+            sample = item["sample"]
+            if not isinstance(sample, str):
+                _reject("sample 必须是字符串（字段样例只用于说明，不参与校验）", field="字段 sample", path=path)
+            sample = sample.strip()
+            if len(sample) > MAX_NAME_LENGTH:
+                _reject(f"字段样例不能超过 {MAX_NAME_LENGTH} 个字符", field="字段 sample", path=path)
+            # 空串表示「没写样例」：省略键，不用空串占位
+            if sample:
+                entry["sample"] = sample
         fields.append(entry)
     return fields
 

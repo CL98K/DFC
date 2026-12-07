@@ -51,10 +51,8 @@ from dfc.runtime.step.plan import (
     load_limits,
 )
 from dfc.runtime.transport.protocol import OUTPUT_EDGE, subject_for
+from dfc.runtime import ports as runtime_ports
 from dfc.runtime.worker import dispatch
-from dfc.services.exec import eval_context as eval_context_service
-from dfc.services.flow import flow as flow_service
-from dfc.services.meta.drivers import SOURCE_CLASS_SQL
 
 log = logging.getLogger(__name__)
 
@@ -183,7 +181,7 @@ def _nodes_by_step(snapshot: dict[str, Any]) -> dict[str, dict[str, Any]]:
     return nodes
 
 
-def _kind(node: dict[str, Any]) -> str:
+def _kind(node: dict[str, Any], *, ports: runtime_ports.RuntimePorts) -> str:
     """节点的阶段：优先 `kind`，否则按 `role` 兜底（两者在快照里都写了）。"""
     kind = str(node.get("kind") or "").strip().lower()
     if kind:
@@ -216,7 +214,11 @@ def _parents(snapshot: dict[str, Any], nodes: dict[str, dict[str, Any]]) -> dict
 
 
 def declared_output_edges(
-    snapshot: dict[str, Any], step_id: str, execution_id: str
+    snapshot: dict[str, Any],
+    step_id: str,
+    execution_id: str,
+    *,
+    ports: runtime_ports.RuntimePorts,
 ) -> list[str]:
     """本步**已声明**的输出边（R11）：快照 `topic_out` 与冻结 stream 出边必须一致。
 
@@ -233,7 +235,7 @@ def declared_output_edges(
     node = nodes.get(step_id)
     if node is None:
         raise PlacementError("step_missing", f"release 快照里没有 step：{step_id}")
-    if _kind(node) == flow_service.KIND_LOAD:
+    if _kind(node, ports=ports) == ports.flow.KIND_LOAD:
         # 装载步骤把数据写进目标库，不往总线发块：`topic_out` 在快照里恒为 None。
         return []
     topic_out = str(node.get("topic_out") or "").strip()
@@ -241,7 +243,7 @@ def declared_output_edges(
         edge
         for edge in snapshot.get("edges") or []
         if str((edge or {}).get("from") or "") == step_id
-        and str((edge or {}).get("role") or flow_service.ROLE_STREAM) == flow_service.ROLE_STREAM
+        and str((edge or {}).get("role") or ports.flow.ROLE_STREAM) == ports.flow.ROLE_STREAM
     ]
     if topic_out and not out_edges:
         raise PlacementError(
@@ -348,19 +350,19 @@ def _keyring_or_none(keyring: Any) -> Any:
         return None
 
 
-async def _identity(db: Any, ds_id: str, *, keyring: Any) -> dict[str, Any]:
+async def _identity(
+    db: Any, ds_id: str, *, keyring: Any, ports: runtime_ports.RuntimePorts
+) -> dict[str, Any]:
     """`ds_id` → `{ds_type, ds, secret}`（口令只在这里解密一次，不进日志、不进审计）。"""
     if not ds_id:
         raise PlacementError("no_datasource", "节点配置缺少 ds_id，无法定位数据源")
     row = await refresh_mod.load_datasource(db, ds_id)
-    from dfc.services.crypto import CredentialError, unpack_credentials
-
     blob = row.get("cred_cipher")
     secret = ""
     if blob:
         try:
-            secret = refresh_mod.secret_of(unpack_credentials(keyring, ds_id, blob))
-        except CredentialError as exc:
+            secret = refresh_mod.secret_of(ports.crypto.unpack_credentials(keyring, ds_id, blob))
+        except ports.crypto.credential_error as exc:
             raise PlacementError("credential_broken", f"数据源 {ds_id} 凭据解不开：{exc}") from exc
     return {
         "ds_type": str(row.get("type") or ""),
@@ -388,7 +390,9 @@ def _plan_identities(plan: StepPlan) -> list[dict[str, Any]]:
     return identities
 
 
-async def attach_credentials(db: Any, plan: StepPlan, *, keyring: Any = None) -> StepPlan:
+async def attach_credentials(
+    db: Any, plan: StepPlan, *, ports: runtime_ports.RuntimePorts, keyring: Any = None
+) -> StepPlan:
     """把源/目标口令从元库现解进计划（**worker 父进程**调用）。
 
     §3.4.1：凭据不落库、不落日志。计划文件只带 `ds_id`（见 `dispatch._identity_for_disk`），
@@ -402,25 +406,27 @@ async def attach_credentials(db: Any, plan: StepPlan, *, keyring: Any = None) ->
         ds_id = _plan_ds_id(identity)
         if not ds_id:
             continue
-        resolved = await _identity(db, ds_id, keyring=keyring)
+        resolved = await _identity(db, ds_id, keyring=keyring, ports=ports)
         identity["ds_type"] = resolved["ds_type"]
         identity["ds"] = resolved["ds"]
         identity["secret"] = resolved["secret"]
     return plan
 
 
-def _source_class_of(identity: dict[str, Any]) -> str:
+def _source_class_of(identity: dict[str, Any], *, ports: runtime_ports.RuntimePorts) -> str:
     """从 `_identity` 的 `ds` 文档里取 `source_class`；拿不到就当关系型。
 
     「当关系型」是保守选择：只有关系型才会被 `schema.table` 切分，取不到类别时保持
     历史行为，避免存量 SQL 流程（`public.t` 形式）无声改变语义。
     """
     ds = identity.get("ds") or {}
-    return str(ds.get("source_class") or SOURCE_CLASS_SQL)
+    return str(ds.get("source_class") or ports.vocabulary.SOURCE_CLASS_SQL)
 
 
 # ---- 读/写规格 ----------------------------------------------------------
-def _split_sql_table(table: str, source_class: str) -> tuple[str, str]:
+def _split_sql_table(
+    table: str, source_class: str, *, ports: runtime_ports.RuntimePorts
+) -> tuple[str, str]:
     """`schema.table` 只在**关系型**源上切分。
 
     MQ 的 topic、NoSQL 的 namespace 都允许带点（实测 Kafka 主题 `dfc.smoke`）。
@@ -428,7 +434,7 @@ def _split_sql_table(table: str, source_class: str) -> tuple[str, str]:
     connector 于是去订阅一个不存在的主题，`read_chunks` 空转到封口时限、静默读 0 行
     （execution `exe_f6c9344733f5` 的 `read_spec` 就是这样来的）。
     """
-    if source_class == SOURCE_CLASS_SQL and "." in table:
+    if source_class == ports.vocabulary.SOURCE_CLASS_SQL and "." in table:
         schema, rest = table.split(".", 1)
         return schema, rest
     return "", table
@@ -448,11 +454,18 @@ def _declared_row_schema(read: dict[str, Any]) -> dict[str, Any] | None:
 
 
 def _read_spec(
-    node: dict[str, Any], limits: ChunkLimits, *, source_class: str = SOURCE_CLASS_SQL
+    node: dict[str, Any],
+    limits: ChunkLimits,
+    *,
+    ports: runtime_ports.RuntimePorts,
+    source_class: str | None = None,
 ) -> dict[str, Any]:
     """释放快照的 `read` → `ReadSpec` 的 JSON 形状（块上限在这里就夹住，§3.6.1）。"""
     read = dict(node.get("read") or {})
-    schema, table = _split_sql_table(str(read.get("table") or ""), source_class)
+    if source_class is None:
+        # 用 `is None` 而不是 `or`：显式空串（"类别未知"）不能被当成"没给"。
+        source_class = ports.vocabulary.SOURCE_CLASS_SQL
+    schema, table = _split_sql_table(str(read.get("table") or ""), source_class, ports=ports)
     return {
         "schema": schema,
         "table": table,
@@ -474,11 +487,17 @@ def _read_spec(
 
 
 def _write_spec(
-    node: dict[str, Any], limits: ChunkLimits, *, source_class: str = SOURCE_CLASS_SQL
+    node: dict[str, Any],
+    limits: ChunkLimits,
+    *,
+    ports: runtime_ports.RuntimePorts,
+    source_class: str | None = None,
 ) -> dict[str, Any]:
     """释放快照的 `write` → `WriteSpec` 的 JSON 形状；只允许 UPSERT（§3.7）。"""
     write = dict(node.get("write") or {})
-    schema, table = _split_sql_table(str(write.get("table") or ""), source_class)
+    if source_class is None:
+        source_class = ports.vocabulary.SOURCE_CLASS_SQL
+    schema, table = _split_sql_table(str(write.get("table") or ""), source_class, ports=ports)
     match_keys = [str(item) for item in (write.get("match_keys") or [])]
     if not match_keys:
         # connector 层同样会拒（`write_chunks` 只做 UPSERT），这里提前给出可读原因
@@ -499,6 +518,7 @@ def _write_spec(
 async def build_plan(
     db: Any,
     *,
+    ports: runtime_ports.RuntimePorts,
     execution_id: str,
     step_id: str,
     node_id: str,
@@ -516,11 +536,11 @@ async def build_plan(
     # 新受理的执行缺它 → 拒绝派工（`eval_context_missing`），不允许静默退化成
     # 「用了行内容种子、看起来能跑、其实不可重放」；历史执行只有运维显式放行才继续。
     try:
-        eval_context = eval_context_service.for_step(
-            eval_context_service.dispatch_context(execution, execution_id=execution_id),
+        eval_context = ports.eval_context.for_step(
+            ports.eval_context.dispatch_context(execution, execution_id=execution_id),
             step_id=step_id,
         )
-    except eval_context_service.EvalContextError as exc:
+    except ports.eval_context.error as exc:
         raise PlacementError(exc.kind, exc.message) from exc
     step = await _step_row(db, execution_id, step_id)
     snapshot = await _release_snapshot(db, execution)
@@ -530,7 +550,7 @@ async def build_plan(
     if limits is None:
         limits = await load_limits(db)
 
-    kind = _kind(self_node)
+    kind = _kind(self_node, ports=ports)
     # A05：SourcePlan 只属于**提取阶段**。设计原文：
     # - `数据源块切分设计.md:19`「源读取使用冻结的 ReadPlan……计划在真正读取前原子写定，随后只读」；
     # - `数织云DFC架构设计.md:1717`「显式重放须冻结来源与范围」；`:1720`「变换输出身份关联输入块身份及输出序位」；
@@ -563,16 +583,18 @@ async def build_plan(
         # R11：本步**已声明**的输出边（快照 `topic_out` × 冻结 stream 出边，校验在
         # `declared_output_edges`）。运行期只往这些边发块，不按下游需要推断补边；
         # 装载步骤恒为空，保持「写目标库、不上总线」的既有形态。
-        output_edges=declared_output_edges(snapshot, step_id, execution_id),
+        output_edges=declared_output_edges(snapshot, step_id, execution_id, ports=ports),
     )
 
     if source_node is not None:
         read = dict(source_node.get("read") or {})
         if not read.get("sql") and not read.get("table"):
             raise PlacementError("no_source", f"step {step_id} 的 extract 节点没有 read 配置")
-        identity = await _identity(db, str(read.get("ds_id") or ""), keyring=keyring)
+        identity = await _identity(
+            db, str(read.get("ds_id") or ""), keyring=keyring, ports=ports
+        )
         read_spec = _read_spec(
-            source_node, limits, source_class=_source_class_of(identity)
+            source_node, limits, ports=ports, source_class=_source_class_of(identity, ports=ports)
         )
         if read_spec["row_schema"] is None:
             # R09：源块的行 schema 必须在发布快照里冻结（§6.3.3）。放置期不做「自动
@@ -635,7 +657,7 @@ async def build_plan(
         fields: list[dict[str, Any]] = []
         for upstream_id in chain:
             node = nodes[upstream_id]
-            if _kind(node) != "transform":
+            if _kind(node, ports=ports) != "transform":
                 continue
             ops, op_fields = _package_chain(node)
             if not fields:
@@ -658,9 +680,11 @@ async def build_plan(
 
     write = dict(self_node.get("write") or {})
     if write.get("table"):
-        identity = await _identity(db, str(write.get("ds_id") or ""), keyring=keyring)
+        identity = await _identity(
+            db, str(write.get("ds_id") or ""), keyring=keyring, ports=ports
+        )
         write_spec = _write_spec(
-            self_node, limits, source_class=_source_class_of(identity)
+            self_node, limits, ports=ports, source_class=_source_class_of(identity, ports=ports)
         )
         plan.sink = SinkPlan(
             execution_id=execution_id,
@@ -713,6 +737,7 @@ async def record_source_plan(db: Any, plan: StepPlan) -> bool:
 async def place_step(
     db: Any,
     *,
+    ports: runtime_ports.RuntimePorts,
     execution_id: str,
     step_id: str,
     node_id: str,
@@ -726,6 +751,7 @@ async def place_step(
     """
     plan = await build_plan(
         db,
+        ports=ports,
         execution_id=execution_id,
         step_id=step_id,
         node_id=node_id,
@@ -739,6 +765,7 @@ async def place_step(
     # 读冻结版本」静默降级成「没有输入」（D-229 路径②，task-143）。
     await dispatch.prepare_step_inputs(
         db,
+        ports=ports,
         execution_id=execution_id,
         step_id=step_id,
         node_id=node_id,

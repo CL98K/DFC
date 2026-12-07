@@ -33,10 +33,8 @@ from psycopg.types.json import Jsonb
 
 from dfc.common import timeutil
 from dfc.common.errors import ApiError
+from dfc.runtime import ports as runtime_ports
 from dfc.runtime.step.plan import SinkPlan, SourcePlan, StepPlan, TransformPlan
-from dfc.services.auth import audit as audit_service
-from dfc.services.node import heartbeat
-from dfc.services.node import identity as identity_service
 
 log = logging.getLogger(__name__)
 
@@ -108,6 +106,13 @@ def plan_to_json(plan: StepPlan) -> dict[str, Any]:
     output_edges = getattr(plan, "output_edges", None)
     if output_edges:
         payload["output_edges"] = [str(edge) for edge in output_edges]
+    # 冻结的 lookup 绑定随计划下发：每项精确 `{version_id, resource_id, base, table}`。
+    # 运行期只读、只核验，不从 current/latest 重解引用；旧形态（仅版本号、`version`/
+    # `resource` 别名、二元组）在序列化这一步就拒，不静默降级成缺键的绑定
+    # （设计 `数织云DFC架构设计.md:320`「lookup生产接线裁决（2026-12-07）」）。
+    pins = getattr(plan, "lookup_pins", None)
+    if pins:
+        payload["lookup_pins"] = lookup_pins_from_raw(pins)
     if plan.source is not None:
         payload["source"] = {
             "plan_id": plan.source.plan_id,
@@ -171,6 +176,11 @@ def plan_from_dict(raw: dict[str, Any]) -> StepPlan:
         ),
         # 旧计划没有这个键 → 空列表 = 不发布（老 worker 视角下行为不变，R11）。
         output_edges=[str(edge) for edge in (raw.get("output_edges") or [])],
+        # 冻结 lookup 绑定（每项精确四键）：旧计划没有这个键 → {}，行为不变；形状不符
+        # （只给版本号、`version`/`resource` 别名、二元组）当场拒，不猜着跑。
+        lookup_pins=lookup_pins_from_raw(
+            raw.get("lookup_pins"), where=f"计划 {execution_id}/{step_id} 的 lookup_pins"
+        ),
         source=(
             SourcePlan(
                 execution_id=execution_id,
@@ -586,7 +596,9 @@ async def reclaim_expired_steps(
         return pointers
 
 
-async def pick_node(db: Any, conn: Any) -> dict[str, Any] | None:
+async def pick_node(
+    db: Any, conn: Any, *, ports: runtime_ports.RuntimePorts
+) -> dict[str, Any] | None:
     """§6.2.5 最小可用放置：只挑在线且还有槽位的节点，最闲的优先。
 
     **不再作为配额授权依据。** 设计 §7.4（:1439-1445）把配额权威定为「未释放的阶段节点
@@ -611,7 +623,7 @@ async def pick_node(db: Any, conn: Any) -> dict[str, Any] | None:
             "SELECT id, quota, running FROM dfc_node"
             " WHERE status = 'online' AND quota > 0 AND running < quota"
             "   AND NOT "
-            + identity_service.isolation_block_sql("dfc_node.id")
+            + ports.identity.isolation_block_sql("dfc_node.id")
             + " ORDER BY running ASC, id ASC LIMIT 1"
         )
     ).fetchone()
@@ -621,6 +633,7 @@ async def pick_node(db: Any, conn: Any) -> dict[str, Any] | None:
 async def lease_pending_steps(
     db: Any,
     *,
+    ports: runtime_ports.RuntimePorts,
     node_id: str,
     limit: int = 20,
     lease_seconds: int = 120,
@@ -670,15 +683,15 @@ async def lease_pending_steps(
             )
         ).fetchone()
         node_policy_raw = dict(node_row)["heartbeat_policy"] if node_row else None
-        blocked = await identity_service.isolation_block_reason(conn, node_id)
+        blocked = await ports.identity.isolation_block_reason(conn, node_id)
         if blocked:
             # 隔离未确认（撤销后待确认 / 撤销结论未知）的节点一律不接新任务：与
             # `pick_node`、`reserve_stage` 同一判据（D-035，契约 :1637）。
             log.warning("节点 %s 隔离未确认，拒绝授租：%s", node_id, blocked)
             return []
         try:
-            node_policy = heartbeat.normalize_policy(node_policy_raw)
-        except heartbeat.HeartbeatPolicyError as exc:
+            node_policy = ports.heartbeat.normalize_policy(node_policy_raw)
+        except ports.heartbeat.policy_error as exc:
             log.error("节点 %s 的心跳策略快照非法，拒绝授租：%s", node_id, exc)
             return []
         if node_policy is None:
@@ -687,7 +700,7 @@ async def lease_pending_steps(
             )
             return []
         try:
-            step_policy = await heartbeat.snapshot_from_settings(conn)
+            step_policy = await ports.heartbeat.snapshot_from_settings(conn)
         except ApiError as exc:
             log.error("心跳配置不可用，拒绝授租（不能凭猜测的周期建租约）：%s", exc)
             return []
@@ -750,7 +763,7 @@ async def lease_pending_steps(
             )
     # 租约提交之后才做采用登记：登记自己要开事务、锁 scope 与请求行，留在派工事务
     # 里会嵌套取第二个连接（D-080）。
-    failures = await _register_resource_inputs(db, pointers, node_id=node_id)
+    failures = await _register_resource_inputs(db, pointers, node_id=node_id, ports=ports)
     if not failures:
         return pointers
     # 资源输入没准备好就不能把这一步交给子进程（D-160 残留洞 1，task-85）：判成终态失败
@@ -758,7 +771,7 @@ async def lease_pending_steps(
     failed = {(pointer.execution_id, pointer.step_id) for pointer, _ in failures}
     for pointer, reason in failures:
         terminal = await fail_step_plan(
-            db, pointer, reason=f"资源输入准备失败：{reason}"
+            db, pointer, reason=f"资源输入准备失败：{reason}", ports=ports
         )
         if terminal:
             await release_node_slots(db, node_id, count=1)
@@ -782,6 +795,7 @@ def _failure_reason(exc: BaseException) -> str:
 async def prepare_step_inputs(
     db: Any,
     *,
+    ports: runtime_ports.RuntimePorts,
     execution_id: str,
     step_id: str,
     node_id: str,
@@ -799,9 +813,7 @@ async def prepare_step_inputs(
 
     幂等：同一 attempt 重复调用时清单已经存在，`ensure_lease_inputs` 直接复用。
     """
-    from dfc.services.exec import resource_update
-
-    return await resource_update.register_lease_input(
+    return await ports.resource_update.register_lease_input(
         db,
         execution_id=execution_id,
         step_id=step_id,
@@ -815,7 +827,11 @@ async def prepare_step_inputs(
 
 
 async def _register_resource_inputs(
-    db: Any, pointers: Sequence[StepPointer], *, node_id: str
+    db: Any,
+    pointers: Sequence[StepPointer],
+    *,
+    node_id: str,
+    ports: runtime_ports.RuntimePorts,
 ) -> list[tuple[StepPointer, str]]:
     """派工后登记首采用（`ready → applied`，D-080）**并**准备好执行期资源输入（D-160）。
 
@@ -838,6 +854,7 @@ async def _register_resource_inputs(
         try:
             await prepare_step_inputs(
                 db,
+                ports=ports,
                 execution_id=pointer.execution_id,
                 step_id=pointer.step_id,
                 node_id=node_id,
@@ -860,39 +877,93 @@ async def _register_resource_inputs(
     return failures
 
 
+#: 一条冻结 lookup 绑定的精确四键（顺序即报错文案顺序）。
+_LOOKUP_PIN_KEYS: tuple[str, ...] = ("version_id", "resource_id", "base", "table")
+
+
+def _lookup_pin_dict(base: Any, value: Any, *, where: str) -> dict[str, str]:
+    """把一条冻结绑定规整成精确四键；缺键/多键/别名/旧形态一律拒（不静默补空）。
+
+    设计裁决（`docs/design/数织云DFC架构设计.md:320`）：每项精确
+    `{version_id, resource_id, base, table}`，**不兼容仅版本号、别名或其他旧绑定形态**。
+    拒绝点放在计划层是为了让「错绑定」在落盘/重载/派发之前就暴露，而不是到 worker
+    打开材料时才把「未冻结」误报成「未命中」。
+    """
+    key = str(base or "").strip()
+    if not key:
+        raise PlanError("bad_plan", f"{where} 里有空的 base 键：lookup 绑定必须按 base 索引，不能匿名")
+    if not isinstance(value, Mapping):
+        raise PlanError(
+            "bad_plan",
+            f"{where}[{key!r}] 的绑定是 {type(value).__name__}：只认精确四键 "
+            f"{list(_LOOKUP_PIN_KEYS)}，不接受只给版本号/二元组/别名的旧形态"
+            "（资源绑定必须重新发布，不在运行期猜）",
+        )
+    given = {str(name) for name in value}
+    missing = [name for name in _LOOKUP_PIN_KEYS if name not in value]
+    extra = sorted(given - set(_LOOKUP_PIN_KEYS))
+    if missing or extra:
+        raise PlanError(
+            "bad_plan",
+            f"{where}[{key!r}] 必须是精确四键 {list(_LOOKUP_PIN_KEYS)}："
+            f"实际键 {sorted(given)}，缺 {missing}，多 {extra}；"
+            "`version`/`resource` 别名与只给版本号的旧形态都不兼容",
+        )
+    pin = {name: str(value.get(name) or "").strip() for name in _LOOKUP_PIN_KEYS}
+    blank = [name for name, text in pin.items() if not text]
+    if blank:
+        raise PlanError(
+            "bad_plan",
+            f"{where}[{key!r}] 的四键有空值 {blank}：定位绑定必须完整，缺项不能当空表继续",
+        )
+    if pin["base"] != key:
+        raise PlanError(
+            "bad_plan",
+            f"{where}[{key!r}] 项内 base={pin['base']!r} 与键不一致："
+            "同一份绑定不能有两个 base（否则查表时按哪个分派都可能读错表）",
+        )
+    return pin
+
+
+def lookup_pins_from_raw(raw: Any, *, where: str = "lookup_pins") -> dict[str, dict[str, str]]:
+    """把计划里的 `lookup_pins` 规整成 `{base: 四键}`；`None` = 空（旧计划/本步不用 lookup）。"""
+    if raw is None:
+        return {}
+    if not isinstance(raw, Mapping):
+        raise PlanError(
+            "bad_plan",
+            f"{where} 必须是 {{base: {{version_id, resource_id, base, table}}}} 对象，"
+            f"实际是 {type(raw).__name__}",
+        )
+    return {str(base).strip(): _lookup_pin_dict(base, value, where=where) for base, value in raw.items()}
+
+
 def lookup_pins_of(plan: Any) -> dict[str, dict[str, str]]:
-    """本 step 冻结的 `base → {version_id, resource_id}`（维表版本钉子）。
+    """本 step 冻结的 `base → {version_id, resource_id, base, table}`（维表四键钉子）。
 
     来源是编排侧写进计划的 `lookup_pins`。**不在运行期按资源名现查「最新版本」**：那会让
     同一份已发布 flow 在两次重跑里读到不同维表，而账本只记 execution_id，事后无法解释
     「同一执行两段数据为什么不同」。
 
-    支持 `{"dim": {"version_id": "ver-1", "resource_id": "res-1"}}` 与
-    `{"dim": ["ver-1", "res-1"]}`；只有版本号的旧形态会被 `version_binding` 明确拒绝
-    （资源层要求版本号与资源号一起查）。当前 `StepPlan` 还没有这个字段，所以用 `getattr`
-    读：没有就是「没冻结」，`open_lookup_router` 会以 `lookup_unfrozen` 明确失败。
+    只认精确四键（设计裁决 `数织云DFC架构设计.md:320`）：仅版本号、`version`/`resource`
+    别名、`[version, resource]` 二元组等旧形态都明确拒绝；`resource_pins` 这个旧字段名
+    也不再回退。坏形状抛 `lookup_unfrozen`（而不是 `PlanError`），因为调用方
+    （`supervisor._lookup_router_for`）只把 `LookupUnavailable` 翻成 worker 的 lookup
+    失败口径；计划文件自身的形状在 `plan_from_dict` 已按 `PlanError` 拒过一遍。
     """
-    raw = getattr(plan, "lookup_pins", None)
-    if not isinstance(raw, Mapping):
-        raw = getattr(plan, "resource_pins", None)
-    pins: dict[str, dict[str, str]] = {}
-    for base, value in dict(raw or {}).items():
-        key = str(base or "").strip()
-        if not key:
-            continue
-        if isinstance(value, Mapping):
-            pins[key] = {
-                "version_id": str(value.get("version_id") or value.get("version") or "").strip(),
-                "resource_id": str(value.get("resource_id") or value.get("resource") or "").strip(),
-            }
-        elif isinstance(value, (tuple, list)) and len(value) == 2:
-            pins[key] = {"version_id": str(value[0] or "").strip(), "resource_id": str(value[1] or "").strip()}
-        else:
-            pins[key] = {"version_id": str(value or "").strip(), "resource_id": ""}
-    return pins
+    try:
+        return lookup_pins_from_raw(getattr(plan, "lookup_pins", None))
+    except PlanError as exc:
+        from dfc.runtime.worker import lookup as worker_lookup
+
+        raise worker_lookup.LookupUnavailable(
+            worker_lookup.KIND_UNFROZEN, exc.message
+        ) from exc
 
 
-async def open_lookup_router(db: Any, plan: Any) -> Any:
+async def open_lookup_router(
+    db: Any, plan: Any, *, ports: runtime_ports.RuntimePorts
+) -> Any:
     """父进程侧构造 `LookupRouter`：冻结绑定 → 资源层解析器 → 按 base 分派。
 
     三种「拿不到」全部是明确失败（不回空表）：计划里没有 `lookup_pins` → `lookup_unfrozen`；
@@ -909,7 +980,7 @@ async def open_lookup_router(db: Any, plan: Any) -> Any:
             "base→资源版本（lookup_pins）：编排侧必须把 lookup 用到的资源版本钉进计划；"
             "运行期不按资源名现查最新版本，也不以空维表继续。",
         )
-    provider = await worker_lookup.open_provider(db, pins.values())
+    provider = await worker_lookup.open_provider(db, pins.values(), ports=ports)
     return worker_lookup.build_router(plan, provider=provider, pins=pins)
 
 
@@ -959,7 +1030,11 @@ MAX_PLAN_ATTEMPTS = 3
 
 
 async def fail_step_plan(
-    db: Any, pointer: StepPointer, *, reason: str = ""
+    db: Any,
+    pointer: StepPointer,
+    *,
+    ports: runtime_ports.RuntimePorts,
+    reason: str = "",
 ) -> bool:
     """编排反复失败到上限后把 step 判成终态 `failed`（受控撤销，返回是否真的改了）。
 
@@ -1002,7 +1077,7 @@ async def fail_step_plan(
         if changed:
             # 同一事务写审计：判终态与「留下为什么」要么一起落库，要么都不落，
             # 不能出现「步骤已 failed 而审计缺失」的中间态。
-            await audit_service.record(
+            await ports.audit.record(
                 None,
                 conn=conn,
                 account="",
@@ -1010,10 +1085,10 @@ async def fail_step_plan(
                 role="system",
                 action="步骤派工失败",
                 target=f"{pointer.execution_id}/{pointer.step_id}",
-                result=audit_service.RESULT_ERROR,
+                result=ports.audit.RESULT_ERROR,
                 target_kind="exec_step",
                 target_id=f"{pointer.execution_id}/{pointer.step_id}",
-                masked_summary=str(reason or "")[:audit_service.SUMMARY_MAX],
+                masked_summary=str(reason or "")[: ports.audit.SUMMARY_MAX],
             )
     return changed > 0
 
@@ -1050,7 +1125,9 @@ async def sync_node_running(db: Any) -> list[str]:
     return [str(row["id"]) for row in rows]
 
 
-async def finalize_ready_executions(db: Any, *, limit: int = 20) -> list[dict[str, Any]]:
+async def finalize_ready_executions(
+    db: Any, *, ports: runtime_ports.RuntimePorts, limit: int = 20
+) -> list[dict[str, Any]]:
     """收尾「所有 step 都已终态但还没 finalized」的执行（§6.2.2 终态提交）。
 
     判定条件写在 SQL 里而不是内存里：收尾与 step 上报是并发进程，只有让数据库做
@@ -1070,7 +1147,9 @@ async def finalize_ready_executions(db: Any, *, limit: int = 20) -> list[dict[st
     )
     results: list[dict[str, Any]] = []
     for row in rows:
-        results.append(await finalize_execution(db, str(row["id"])))
+        results.append(
+            await finalize_execution(db, str(row["id"]), ports=ports)
+        )
     return results
 
 

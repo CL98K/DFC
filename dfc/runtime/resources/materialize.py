@@ -50,7 +50,7 @@ import msgpack
 
 from dfc.common import jsonx
 from dfc.common.errors import ApiError
-from dfc.runtime.resources import codec
+from dfc.runtime.resources import capacity, codec
 from dfc.runtime.resources.restricted import (
     ResourceWorksetError,
     RestrictedPickleError,
@@ -288,16 +288,23 @@ class _Spool:
             except OSError:
                 pass
 
-    def discard(self) -> None:
-        """关闭并删掉外排文件（安装成功后与任何失败路径都走这里）。"""
+    def discard(self, *, failed: bool = False) -> None:
+        """关闭并删掉外排文件（安装成功后与任何失败路径都走这里）。
+
+        `failed=True` 表示这是失败路径：`DFC_RESOURCE_FAILED_KEEP` 打开时**只关闭不删**，
+        把外排文件留在原地供诊断（它们不是产物，reader 看不到半成品）。
+        """
         handle, self._file = self._file, None
         if handle is not None:
             try:
                 handle.close()
             except OSError:
                 pass
-        if self.path:
-            _unlink_quiet(self.path)
+        if not self.path:
+            return
+        if failed and capacity.retain_failed():
+            return
+        _unlink_quiet(self.path)
 
 
 def _type_name(value: Any) -> str:
@@ -558,12 +565,16 @@ def _convert(
     digest: str,
     size_bytes: int,
     index_specs: Sequence[Mapping[str, Any]] = (),
+    budget: capacity.DiskBudget | None = None,
 ) -> tuple[dict[str, Any], _Spool, _Spool, list[_IndexTracker]]:
     """第二趟：逐行编码、外排行区与偏移，产出 meta（§3.2.1）。
 
     返回 `(meta, 偏移外排, 行区外排)`。用 `restricted.iter_rows` 而不是 `codec.decode`：
     整表解码会先拼出完整的 `list[dict]`，而 `codec.CodecError` 把「解析窗口不够」和
     「字节坏了」折成同一个异常，§3.2.3 要求分开报。
+
+    `budget`（来自 `capacity.disk_budget` 的预检）在这里**逐批**推进：每批按实际写出的
+    外排字节 `charge`，盘在物化期间被别人吃满也能停下来（容量级，不截断、不留半成品）。
     """
     registered = tuple(str(name) for name in (columns or ()))
     observed: dict[str, None] = {}  # 保序：首次出现的列序
@@ -577,28 +588,35 @@ def _convert(
         names: tuple[str, ...] = registered
         if not names:
             # 没有登记列时才需要先扫一趟拿列序：行数组必须按同一列序编码
-            for row in iter_rows(source):
-                for key in row:
-                    observed.setdefault(str(key), None)
+            for batch in capacity.iter_row_batches(source):
+                for row in batch:
+                    for key in row:
+                        observed.setdefault(str(key), None)
             source.seek(0)
             names = tuple(observed)
             kinds = {name: set() for name in names}
         offsets.write(_OFFSET.pack(0))
-        for row in iter_rows(source):
-            for key, value in row.items():
-                name = str(key)
-                observed.setdefault(name, None)
-                kinds.setdefault(name, set()).add(_type_name(value))
-                if registered and name not in registered:
-                    # §3.2.5 步骤 3：登记列之外出现新列就是换了材料
-                    _fail(_FIELD)
-            blob = _encode_row(names, row)
-            for tracker in trackers:
-                tracker.feed(row, row_count)
-            rows.write(blob)
-            cursor += len(blob)
-            row_count += 1
-            offsets.write(_OFFSET.pack(cursor))
+        for batch in capacity.iter_row_batches(source):
+            batch_bytes = _OFFSET.size * len(batch)
+            for row in batch:
+                for key, value in row.items():
+                    name = str(key)
+                    observed.setdefault(name, None)
+                    kinds.setdefault(name, set()).add(_type_name(value))
+                    if registered and name not in registered:
+                        # §3.2.5 步骤 3：登记列之外出现新列就是换了材料
+                        _fail(_FIELD)
+                blob = _encode_row(names, row)
+                for tracker in trackers:
+                    tracker.feed(row, row_count)
+                rows.write(blob)
+                cursor += len(blob)
+                batch_bytes += len(blob)
+                row_count += 1
+                offsets.write(_OFFSET.pack(cursor))
+            if budget is not None:
+                # 逐批增量：按**本批实测写出字节**推进目标盘预算（含偏移区）
+                budget = budget.charge(batch_bytes, directory)
         offsets.finish()
         rows.finish()
 
@@ -618,26 +636,31 @@ def _convert(
             "columns_observed": list(observed),
             "column_types": {name: sorted(kinds.get(name, set())) for name in names},
         }
+    except capacity.CapacityError as exc:
+        # 物理能力不足（目标盘空间/写入预算）：容量级，不是内容损坏，也不建议重发
+        offsets.discard(failed=True)
+        rows.discard(failed=True)
+        _fail(_CAPACITY.format(reason=str(exc)))
     except ResourceWorksetError:
-        offsets.discard()
-        rows.discard()
+        offsets.discard(failed=True)
+        rows.discard(failed=True)
         _fail(_CAPACITY.format(reason="当前解析/外排工作集超过本机实现上限"))
     except MemoryError:
-        offsets.discard()
-        rows.discard()
+        offsets.discard(failed=True)
+        rows.discard(failed=True)
         _fail(_CAPACITY.format(reason="内存不足"))
     except RestrictedPickleError:
-        offsets.discard()
-        rows.discard()
+        offsets.discard(failed=True)
+        rows.discard(failed=True)
         _fail(_UNDECODABLE)
     except (TypeError, ValueError):
         # msgpack 拒收的值类型（如未经 codec 归一化的 Decimal/日期）——内容不可解码
-        offsets.discard()
-        rows.discard()
+        offsets.discard(failed=True)
+        rows.discard(failed=True)
         _fail(_UNDECODABLE)
     except BaseException:
-        offsets.discard()
-        rows.discard()
+        offsets.discard(failed=True)
+        rows.discard(failed=True)
         raise
     return meta, offsets, rows, trackers
 
@@ -788,7 +811,7 @@ def _install_artifact(
     except OSError as exc:
         _fail(_WRITE_FAILED.format(reason=_io_reason(exc)))
     finally:
-        if staging:
+        if staging and not capacity.retain_failed():
             _unlink_quiet(staging)
 
 
@@ -1406,6 +1429,7 @@ def materialize(
     source, owned = _open_payload(payload)
     offsets: _Spool | None = None
     rows: _Spool | None = None
+    installed = False
     frozen_indexes = _normalise_index_specs(index_specs)
     try:
         digest, size = _digest_stream(source)
@@ -1446,6 +1470,15 @@ def materialize(
         except OSError as exc:
             _fail(_WRITE_FAILED.format(reason=_io_reason(exc)))
 
+        # 预检（§3.2.1 三阈值）：合同字节上限 → 目标盘剩余空间与写入预算。
+        # 这一步只看「源快照字节数」估出的量级，还没解码任何行；超限直接容量级拒绝，
+        # 不建外排文件、不留半成品、不触碰已存在的产物。
+        estimate = capacity.estimate_write(size, len(columns or ()))
+        capacity.check_capacity_bytes(estimate)
+        budget = capacity.disk_budget(
+            work_directory, estimate, index_estimate=capacity.reserve_for(len(frozen_indexes))
+        )
+
         # 第二趟：回到起点按块重读，逐行转换（不重读、不 seek 的源无法流式处理）
         try:
             source.seek(0)
@@ -1460,14 +1493,16 @@ def materialize(
             digest=digest,
             size_bytes=size,
             index_specs=frozen_indexes,
+            budget=budget,
         )
         _install_artifact(target, meta=meta, offsets=offsets, rows=rows, index_entries=trackers)
+        installed = True
         _register_built(target)
         return MaterializedVersion._open(target, keep=keep, verify=True)
     finally:
         for spool in (offsets, rows):
             if spool is not None:
-                spool.discard()
+                spool.discard(failed=not installed)
         if owned:
             source.close()
 
