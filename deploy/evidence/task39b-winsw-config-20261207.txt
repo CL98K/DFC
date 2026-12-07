@@ -1,0 +1,15 @@
+# task39b WinSW 三服务配置生成（静态侧，2026-12-07）
+
+## 实跑
+```
+$ python -m pytest tests/unit/test_servicectl.py tests/unit/test_servicectl_bootstrap.py tests/unit/test_servicectl_ownership.py -o addopts= -q
+161 passed, 1 skipped in 9.40s
+```
+
+## 覆盖到的东西（静态/夹具层）
+- `dfc/cli/servicectl.py`：`WINSW_SERVICE_DEPENDENCIES`、`WINSW_RESTART_POLICY`（`onfailure`）、`startmode=Manual` + `sc start` 的注册顺序、register → rollback → unregister 的所有权与回滚。
+- 生成的 `<service>.xml` 字段：`id/name/executable/arguments/workingdirectory/logpath/onfailure/startmode/depend`、`stoptimeout`、`delayedAutoStart`。
+
+## 明确未覆盖（仍 UNRUN）
+- 真机 `sc.exe qc` 呈现的 `AUTO_START`/`BINARY_PATH_NAME`、`sc.exe qfailure` 呈现的重启策略、服务实际拉起 nats/worker/report 三进程、停止后进程退出、unregister 后目录清理 —— 需要管理员会话在独立主机按 `deploy/evidence/task39-windows-real-machine-runbook.md` 执行。
+- 本机执行前置检查（`deploy/scripts/win-real-machine-preflight.ps1`）：`SUMMARY fail=5 warn=2 total=12`，fail 均为「非管理员 / 安装根不存在 / 三宿主缺失」，符合首装预期。
