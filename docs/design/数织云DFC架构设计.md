@@ -51,7 +51,7 @@ DFC（Data Fusion Cloud，数织云）是一个低代码数据加工融合平台
 | 口令与凭据 | 内存硬口令哈希 + 认证加密 | 口令不以明文或可逆形式落库；数据源凭据加密后入库 |
 | 数据源 | Connector SPI（八方法） | SQL、NoSQL、MQ、OBJECT、FILE 五类共用一套接口 |
 | 数据管道 | NATS JetStream | 每个 NODE 部署 nats-server 与 dfc-worker；代理按集群配置互连，实际流落点独立核验 |
-| 计算内核 | 当前DFC自有Python编译链；DCG 2.4.0候选 | 目录播种不等于完整DCG集成；固定实际制品与可复算清单，版本/生成选项升级须重建、复核并灰度，详见C.1.2 |
+| 计算内核 | 当前DFC自有Python编译链；DCG 2.5.0 / 65项集成目标 | 目录播种不等于完整DCG集成；固定实际制品与可复算清单，版本/生成选项升级须重建、复核并灰度，详见C.1.2 |
 | 日志 | 本地按天滚动 | 不引入集中式日志服务 |
 | 中间数据 | NATS、本地工作目录与 PG 恢复账 | NATS 负责传输；源准备完成后，PG 保存不可变载荷或已验证的重建资料，按恢复保留合同清理 |
 | 实时推送 | WebSocket `/api/v1/ws` | 接口面内 500ms 库 watcher 推增量与快照 |
@@ -237,10 +237,6 @@ web/                        Vue 页面、画布、HTTP/WS 客户端
 
 **内部信任与数据闭集。** 只接受受控资源发布/刷新生产者生成、经授权取得的精确版本；先核身份、版本绑定、字节数及全量摘要，再解析，hash 不能替代身份认证。外部上传/导入/API 均不接收 pickle。写入仅含 schema 规范化后的内建数据值（Decimal/时间等沿既定值 codec），禁止类实例、函数、全局对象与循环图；读取使用此数据闭集的专用受限解析器，不调用通用 `pickle.loads`/Unpickler 对象重建。拒绝 GLOBAL/STACK_GLOBAL、REDUCE、NEWOBJ/NEWOBJ_EX、INST/OBJ、BUILD、扩展注册、persistent ID、带外缓冲及其他未列入数据指令白名单的操作，不动态导入或执行对象钩子；缺少安全解析能力就拒绝该读取任务。该安全和有界实现仍待验证，现有源码使用 protocol 5 不等于已经满足。
 
-**历史 DFCMATL1 的处置定稿。** 它不是本版合法持久格式，不增加自动嗅探、双读兼容或原地迁移。先只读登记实际 resource/version、codec、原 bytes 的 size/SHA-256、冻结 schema、绑定 execution/step、全部 pins/备份/恢复引用及证据位置；未知项写 unknown，测试残留不当生产清单。存在活动引用时保持原版本/绑定和材料，只阻断依赖该不支持格式的读取/恢复，不阻断无关版本；不解 pin、删材料或换用 latest。无活动引用也须遵守既有保留/回收证明，不能因格式不支持直接删除。
-
-恢复顺序固定：有可信备份中的同一版本精确 bytes 则核身份/hash/codec 后恢复原物；若恢复出的仍是 DFCMATL1，仍保全并拒绝读取，不把“备份可找回”当作支持解码。有冻结源且能证明完整重建条件时，只能经正常发布产生新身份、按新材料门禁验证，再由明确的新执行/受控资源更新引用；不声称与旧不可变版本等价，不冒充原执行恢复。既无合法原物也不能按现行合同重建，维持 blocked，输出实际受影响清单；如业务确需读取旧格式，单独提交精确版本白名单、离线隔离转换、安全证明和可回滚方案供用户批准，本定稿不授权该例外。准入测试须证明活动引用保全、不支持读取失败关闭、无静默重编码/换版及半成品不就绪；真实清单仍是现场证据任务，不再是默认格式选择待定。
-
 #### 3.2.1 每机资源缓存
 
 数据库中的快照版本使用不可变版本身份。执行端不能把父进程里的 Python `list[dict]` 当作可由独立 step 子进程共享的对象；每台 worker 机按版本生成只读 mmap 快照文件与查找索引，step 子进程只读映射所需列与页，不得修改源文件。父进程校验内容摘要、管理引用与文件生命周期；跨主机不共享文件，worker 不连接客户源库。
@@ -253,9 +249,9 @@ web/                        Vue 页面、画布、HTTP/WS 客户端
 
 原 payload、派生文件、全部必需索引均验证完成后，flush/fsync 文件及支持时的目录并以同卷原子目录安装发布 ready 记录；不支持可靠原子安装的执行环境拒绝就绪。已存在版本只可在全 manifest 身份一致时复用，不覆盖活跃文件。失败/崩溃不发布 ready，只回收本次未安装 staging；重启核对完整安装记录与文件，半成品不能被 reader 发现；引用中的旧文件及 mmap/pin 保持有效。step 通过行偏移定位，按 schema 解析所需单元并返回独立值，不能把 MessagePack 字节直接当 Python 对象，按列访问不承诺列式零拷贝；lookup 索引返回稳定行 ordinal，保持 one/first/all 既定语义。完整性、内存、磁盘不足或单个值超工作集预算时明确失败，不推进更新/替换旧版本。
 
-这里的有限预算限定输入窗口、单值解码、索引外排批次及并发工作集，不限定资源总字节、行数或累计缓存容量；不得以资源超过某解码批次预算整体拒绝，也不得误套 transport 的 8 MiB/100000 行上限。存储引擎单值上限、磁盘/地址空间和 uint64 偏移仍是实际能力边界，超出须明确失败，不能宣称无限物理容量或静默截断。工作集参数须在相应准备/读取任务启动前有效，具体部署数值、真实峰值和跨平台落盘保证仍待实现验证。指令数/节点数只限制可释放的当前解析窗口，不对整份资源累计封顶；生产者批次边界和 memo 清理须与受限解析器配套验证，不能在既有整表解析器上仅重置计数伪装流式。512 MiB 一类实现常量不是合同容量上限，也不能用较宽行的 100 MiB 成功替代窄行同字节量、高行数和多批次取证。
+这里的有限预算限定输入窗口、单值解码、索引外排批次及并发工作集，不限定资源总字节、行数或累计缓存容量；不得以资源超过某解码批次预算整体拒绝，也不得误套 transport 的 8 MiB/100000 行上限。存储引擎单值上限、磁盘/地址空间和 uint64 偏移仍是实际能力边界，超出须明确失败，不能宣称无限物理容量或静默截断。**capacity_live裁决：超出单值/活动工作集或实际物理能力时，拒绝本次完整物化，不静默截断后发布部分资源；不得安装或发布ready、推进更新或替换旧版本，旧引用及pins保留。累计资源大小本身不是该拒绝条件，应以流式窗口及外排完成处理。** 工作集参数须在相应准备/读取任务启动前有效，具体部署数值、真实峰值和跨平台落盘保证仍待实现验证。指令数/节点数只限制可释放的当前解析窗口，不对整份资源累计封顶；生产者批次边界和 memo 清理须与受限解析器配套验证，不能在既有整表解析器上仅重置计数伪装流式。512 MiB 一类实现常量不是合同容量上限，也不能用较宽行的 100 MiB 成功替代窄行同字节量、高行数和多批次取证。
 
-新产物的唯一格式标识为 `manifest.json` 的 `format="dfc-resource-mmap-v1"`；这是目录布局，不是单文件 magic。`rows.bin` 与 `offsets.bin` 不写 `DFCMATL1` 前缀，也不另造同名 envelope；历史 `DFCMATL1` 仅用于识别并拒绝旧格式，保全政策仍按本节，不因此启用双读或迁移。
+本机派生物唯一由 `manifest.json` 的 `format="dfc-resource-mmap-v1"` 及上述封闭目录布局识别，不使用单文件 magic 或额外 envelope；格式或完整性不符即拒绝就绪和读取，不嗅探、转换或回退。
 
 #### 3.2.2 不以资源大小作缓存门禁
 
@@ -316,6 +312,8 @@ OBJECT 资源来源和文件目录扫描均列为后续扩展，不进入首发�
 存储与线性化合同见 §A.1.11.1、§A.1.5.2；接口见[接口契约](接口契约.md)的执行资源更新条款；运行及验收流程分别见[部署与运维](部署与运维.md)、[测试与验收](测试与验收.md)。
 
 **lookup 支持范围不降级。** `lookup` 算子与表达式中的 `$lookup` 均须在发布/受理能力门禁核实：冻结绑定、完整表材料、所需真实索引以及运行上下文的 resolver 已接线；不能只检查算子名称而漏掉嵌套表达式。无能力则在发布/执行受理前明确拒绝对应能力，不把“尚未实现”改为产品永久不支持，也不将缺 resolver 当空表/无匹配。运行打开材料时再次验证，失效明确失败且不提交输入成功。现有注入参数或空索引清单仅是接口骨架，不证明真实消费。
+
+**lookup生产接线裁决（2026-12-07）**：由placement冻结环节从已发布的精确资源绑定生成 `StepPlan.lookup_pins`，每个绑定项精确包含 `{version_id,resource_id,base,table}`；前两项标识不可变资源；`base` 是模型包内规范化后的资源节点稳定 id，`table` 是生成器冻结的逻辑表符号，均非物化路径、客户库表名或显示标题。唯一生产来源、快照形状及门禁见 §5.7.1；worker 的本地物化位置由可信存储配置及资源身份/内容摘要确定，不能写入 base/table。计划序列化、持久化、重载、派发及worker打开材料全链保留并核验，不从current/latest重解引用，不兼容仅版本号、别名或其他旧绑定形态。该四键形状仅用于已发布资源绑定；执行内动态虚拟表另按 §4.3.2 冻结生产者依赖、完成屏障后绑定快照，不能伪造 resource_id/version_id 或把尚未生成的表列入发布资源 pins。两类最终进入同一可信 resolver/tables 上下文，但身份与就绪时机不混用。四项只是定位绑定，不能替代原hash/schema、完整manifest、真实索引、准备完成收据及持久pins。`LOOKUP_RESOLVER_WIRED` 仅在该生产路径及嵌套表达式实际消费验证完成后启用；缺项、错绑定或材料未完成明确拒绝，不当空表/无匹配。API与worker同机显式配置同一 `DFC_RESOURCE_MMAP_DIR`；跨机在目标worker完成材料准备与身份验证后才能准入，字符串路径相同不证明共享材料，不强制共用文件系统。冻结短事务不执行网络/物化IO，先准备后锁内复核绑定及收据。
 
 ### 3.3 Connector SPI
 
@@ -608,11 +606,11 @@ many 的空 sequence 合法且产生零条记录；不得制造一条 NULL 行�
 | 业务名称 | ✓ | 保留在 schema 中；本期构建器暂不消费，落地前不得用于生成或校验 |
 | 数据类型 | ✓ | 七种标量：整数、浮点数、定精度十进制、限长字符串、布尔、日期、日期时间；内部中间结构另支持有明确元素类型的列表及有明确成员定义的对象，供常量、全量关联与展开使用。须冻结元素或成员结构，不默认可写入标量目标。十进制以规范字符串编码并运行期校验精度与小数位，见 C.4 |
 | 可空性 | | 默认允许为空；禁止为空时清洗链必须有兜底，否则自检报错 |
-| 业务主键 | | 本期 schema 保留但构建器不消费；不得据此宣称运行期唯一性或关联保证 |
-| 关联索引 | | 本期 schema 保留但构建器不消费；实际 `$lookup` 仅接受已建索引右键 |
+| 业务主键 | | 虚拟表按 §4.3.2 的显式主键组执行非空与全表唯一校验；字段 key 是该组成员投影，不表示每列各自唯一 |
+| 关联索引 | | 虚拟表按 §4.3.2 的显式索引组创建真实 DCG 索引；字段 index 只是成员投影，不能表达组、类别、模式和策略 |
 | 默认值 | | 本期 schema 保留但构建器不消费；空值填充不得依赖该属性 |
 
-字段 wire 形状按[接口契约](接口契约.md) §9.3：name/business_name/type 必填，nullable 缺省 true，key/index 缺省 false 且均为布尔。default 为显式 `{present:false}` 或 `{present:true,value}`，省略表示无默认；空串与 NULL/missing 分开，value 严格按声明类型和 C.4 codec 校验，不把前端字符串隐式改型。当前保留声明不构成运行期填充/唯一性/索引能力；请求依赖尚不支持的能力时构建/试算明确拒绝。字段“编码”由固定类型 codec 及冻结包/资源版本确定，不引入自由 codec 字段或用它改变实际字节解释。
+字段 wire 形状按[接口契约](接口契约.md) §9.3：name/business_name/type 必填，nullable 缺省 true，key/index 缺省 false 且均为布尔。default 为显式 `{present:false}` 或 `{present:true,value}`，省略表示无默认；空串与 NULL/missing 分开，value 严格按声明类型和 C.4 codec 校验，不把前端字符串隐式改型。业务名称/default 仍是保留声明，不构成运行期填充；虚拟表 key/index 则按下节消费，不再属于可忽略的保留属性。未实现主键、索引或所需执行适配时构建/试算/发布明确拒绝，不能静默忽略。字段“编码”由固定类型 codec 及冻结包/资源版本确定，不引入自由 codec 字段或用它改变实际字节解释。
 
 资源节点的唯一执行绑定为 `spec={resource_id,resource_version_id,sha256,alias}`，alias 同层唯一；源自 query 的资源与手工字典使用同一不可变版本合同。先完整刷新/发布再引用，不能通过 resource_kind=datasource 或 datasource_id/table 绕过版本、权限、schema/索引验证和 pin。旧 resource_version 不作兼容执行字段，不自动转换、双读或回填；模型输入仍不接数据源，流程 extract 是流式源入口。见接口 §9.3、§9.10，运行显式资源更新仍沿 §3.2.5，不从画布读取 current。
 
@@ -622,14 +620,33 @@ many 的空 sequence 合法且产生零条记录；不得制造一条 NULL 行�
 
 #### 4.3.2 关联与索引：直接用 DCG 的能力
 
-下表是候选 DCG 集成的目标映射，不是当前自有 Python 构建器已经消费画布 key/index 的证明，也不能覆盖 §4.3.1 的保留属性边界。当前 lookup 的实际右键/索引须来自已支持且冻结验证的合同；不从勾选推断已建索引。`$lookup` 与 Table 索引在独立 DCG 的能力说明见《DCG Join 能力设计》（外部代码库，不随本文档分发），集成前不得以外部能力替代本项目执行证据：
+**裁决（2026-12-07）：虚拟表完整加工结果可以成为动态资源表。** 它不是客户数据库实体表，也不自动发布为资源库资产；它在当前 execution 内完整物化、冻结后，和发布资源一样以只读 Table 及真实索引供下游 lookup。无需改 DCG 核心，但 DFC 必须实现下述配置、生成适配、完整性屏障与 resolver 链路；局部 helper 或 DCG 单独可运行不等于生产接通。
 
-| 界面勾选 | 对应 DCG | 行为 |
+**主键与索引的权威配置**见接口 §9.3 的 `dfc-vtable-index-v1`。`spec.pk_index` 显式分开 `primary_key`（null 或一个有序列组）与 `indexes`（0..32 个具稳定 id 的索引），索引数组首项没有特殊含义。**主键允许不选**，显式保存 `primary_key:null`；无主键、无索引可正常加工，无主键但有合法索引也可作为 lookup 右表。不自动用首列或首索引补主键，不把无主键当成允许忽略所需索引或默认 first；主键不参与其他输出落库目标的 match_keys 推断。单主键 `columns:["id"]`；复合主键 `columns:["tenant_id","id"]`，按所列顺序形成一个联合键，不是两条唯一约束。主键仅允许 `hash/strict/one`，所有分量必须声明 nullable=false，完整行数据中 missing/NULL/不可索引值或重复即物化失败；即便没有 lookup 使用也要验证。不能利用 DCG 跳过 NULL 键的行为绕过主键约束。
+
+| 维度 | 配置值 | DCG 对应与 DFC 约束 |
 |---|---|---|
-| 字段标 `key` | `$lookup` 的右键路径 | 关联按它匹配；复合键就是多个字段都标；任一分量为 `null` 即不匹配 |
-| 字段标 `index` | 右表该键的索引 | 这段结构被下游当维表用时按它建索引；没标又拿去关联，DCG 的 `bind` 会直接报缺索引 |
+| 索引类别 kind | `hash` | 等值索引：`Table.index(key,mode,strategy)`；单列 key 为字符串，多列为有序 tuple，绝不拼接字符串；复合键不提供前缀索引能力 |
+| 索引类别 kind | `range` | 区间索引：`Table.range(lo,hi,mode,strategy)`；v1 只收一个下界列与一个上界列，匹配 `lo <= x < hi`，不解释成普通复合等值键 |
+| 匹配模式 mode | `strict` | hash 按 DCG 实际类型/codec 比较，禁止 DFC 自行隐式改型；复合键须冻结逐分量同类型合同，不能仅凭 tuple 可哈希宣称逐分量强类型隔离 |
+| 匹配模式 mode | `loose` | 仅 hash；DCG 对键做 str（复合键先 tuple 化），可能合并整数/字符串等值；不允许主键使用，必须显式选择并冻结，不能当通用类型转换 |
+| 取值策略 strategy | `one` | hash 在完整表建索引时拒重复；range 须由 DFC 额外验证全表区间不重叠，不能假定 RangeIndex 会拒多重命中 |
+| 取值策略 strategy | `first` | 仅 hash；必须声明稳定全序 order_by 并以非空、已验证唯一键组作兜底，先按冻结顺序排列再建索引；range v1 拒绝 first，不能把内部倒序探测误称业务首行 |
+| 取值策略 strategy | `all` | hash 收集全部等值行；range 收集全部命中区间；整行返回列表，取列过滤 None 的规则见 C.2.4；必须冻结结果顺序 |
 
-以 DCG 文档为准、本文不复述的三件事：`one` / `first` / `all` 三种策略，`null` 键永不匹配，索引只存行引用不复制行。
+range 固定 strict；lo 必须非空有限且与 hi/左键具有同一声明的可比较标量类型，hi 的 NULL 仅表示正无穷，不等于缺列。拒 missing、NaN、反向或空区间；one 时相邻 `[a,b)`、`[b,c)` 合法，重叠和重复区间拒绝；all 允许重叠，按 lo 升序、相同 lo 按冻结源行序返回。hash 二级索引任一键分量 NULL 不入索引、不匹配；missing 仍按完整 schema 拒绝，不可哈希/不支持 codec 的键拒绝，不能静默漏行。主键不因 all/first 二级索引而放宽。主键以外的 one 索引只保证非 NULL 关联键唯一，不自动成为主键。
+
+字段 `key` 必须恰为 primary_key.columns 的成员集合，`index` 必须恰为 indexes 各项 columns 及 range.hi 的成员并集；顺序只由显式组决定。UI 勾选须同步生成/更新完整组，不能由服务端从多个 index=true 猜一组复合索引或各列独立索引。无声明时不得存在 true 投影；组、id、列或投影冲突保存即拒绝。不接受旧 `{columns,type:"lookup",indexes:[{columns}]}` 形状，也不把首索引提升为主键；历史原件隔离，用户显式重配，新合同不作迁移或双读。
+
+**生成与运行闭环（研发按此顺序实现）**：
+
+1. 保存/restore/构建统一校验完整 schema、上述配置及 lookup 的精确目标；lookup `base` 可以是有权引用的冻结资源别名，或同模型内严格上游虚拟表的稳定节点 id，不接受显示标题、歧义名字、自身、下游、环或未声明 table 依赖。同模型依赖必须实际连通且进入统一等待图；若只有逐块输出而没有完整输入边界/EOF，不允许作为右表。无限流只能先形成显式有界快照，不能把当前已到达部分当全表。
+2. 发布冻结的是上游模型包/节点、table 依赖、schema/codec、主键与全部索引规格及顺序，而不是尚不存在的动态 payload hash。运行中将上游完整加工后输出按 execution 隔离、有序物化，持久核齐所有分区/范围/摘要和独立 EOF，校验主键及全部声明索引后原子 ready。动态身份至少覆盖 execution_id、producer_step_id、vtable_node_id、snapshot_id、payload_sha256、schema_sha256、index_spec_sha256 及顺序证据；attempt/epoch 只作合法生产者 fencing，不以重试换逻辑快照。空表也须合法 schema 与完成清单。仍有消费者/恢复 pin 不得清理。
+3. 生成 DCG 结构时，表格不能误当 JSON 根数组。按冻结有序列名把内部二维行适配为 `dcg.Table([columns,rows])`，或逐行按列名映射为 dict 再构造 Table；两者只能选择经 codec 验证的同一视图，不丢列序、NULL 或类型。DCG output.shape=`list` 表示二维行，`rows` 表示 dict 行，二者不可互换；JSON 输出树另走显式树表适配，不能整树直接建右表。
+4. 结构化 lookup 配置选择一个明确的 primary 或 index id；DFC 图适配器按该项 kind/key/mode/strategy/hi 生成可匹配的 DCG 结构或等价受控索引调用。公开 `$lookup` 表达式仍恰为三参，只能使用与其默认 hash/strict/one 完全匹配的声明，不从同列 all 索引推断 one，也不悄悄添加第4至7参。range/loose/first/all 由图配置和冻结执行适配器承载；缺该适配器则拒绝对应 build，不能把上游扩展语法直接开放为 DFC 表达式合同。
+5. 对实际生成的下游 DCG schema 调 `dcg.specs_of(schema)`，取得按出现顺序的全模型规格 `{table,key,mode,strategy,kind,hi}`，与冻结的声明逐项精确比对。每个子进程为每个快照仅构造一份 Table；先建全部声明索引与主键约束，再一次 `dcg.prepare(specs,tables)` 绑定该模型全部表与全局 s0/s1 槽位，之后每块 `run(...,tables=prepared_tables)` 复用；显式受控调用也须登记同等需求。helper 的局部 specs/槽位不能替代生成器全模型规格，缺 table 或重新编号会错绑；bind 不应在每块临时补索引或吞错为空表。
+6. placement/dispatch 将冻结依赖传到 runner；动态快照尚未 ready 时计划记录待满足的 execution 依赖，不伪造资源 id/version。ready 后由可信物化结果及原冻结依赖原子绑定具体快照，runner/resolver 校验 execution、身份、完整清单、索引与 pins，再以冻结表符号注入同一 tables 上下文，覆盖 lookup 节点及嵌套表达式。首个消费输入前全部依赖/索引就绪；不得在同一调用或后续重投偷换快照，不共享另一个 execution 的动态表，不进入资源在线更新集合。
+7. 重启/重派只恢复同一已冻结快照与顺序、重建并核验索引；半成品继续按原恢复账补齐而不标 ready，无法证明同一完整内容就失败。错误定位 node/index/安全原因，不泄露业务键值。DCG 库能力验证、helper 单测、生产序列化/持久化/恢复/跨节点真实消费分别取证；在最后一项及嵌套消费验证前保持 `LOOKUP_RESOLVER_WIRED` 关闭，不仅凭文档把常量置真。
 
 #### 4.3.3 结构怎么变
 
@@ -659,7 +676,7 @@ many 的空 sequence 合法且产生零条记录；不得制造一条 NULL 行�
 - 发布校验每个出口与下游合同及汇节点列映射，缺列拒绝；目标预建、写入及未知结果合同见 §3.7。
 - 中间结果供 lookup 时声明虚拟表及 table 依赖，等待上游完整物化屏障（§5.4）。
 
-所有 `$lookup` 的目标都必须是已精确冻结的资源版本，或声明为 table 依赖并完成完整物化屏障的虚拟表；不能直接查询数据源当前表或一条流。“内存维表”只是该冻结材料的执行时只读装载视图，不是第三种可变来源。query 资源须先刷新/发布成新不可变版本，再显式改绑定并重新构建/发布；不定时偷换 current。索引需求由 lookup 的右键、mode、strategy 和冻结执行计划明确声明，画布保留 key/index 不等于建好索引；prepare 验证完整右表并建立真实索引，首块前失败即拒绝输入，刷新、更换版本或恢复后按同一冻结材料重建，详 C.2.4。
+所有 `$lookup` 的目标都必须是已精确冻结的资源版本，或声明为 table 依赖并完成完整物化屏障的虚拟表；不能直接查询数据源当前表或一条流。“内存维表”只是该冻结材料的执行时只读装载视图，不是第三种可变来源。query 资源须先刷新/发布成新不可变版本，再显式改绑定并重新构建/发布；不定时偷换 current。索引需求由 §4.3.2 的显式索引组、lookup 选择及冻结执行计划明确声明，字段 key/index 投影不等于建好索引；完整右表校验与真实索引准备成功后才接收消费输入。发布资源在构建/执行前核完整数据，动态虚拟表在运行期完整物化屏障核全部数据，不能在发布前伪证尚不存在的内容；刷新、更换版本或恢复后按同一冻结材料重建，详 C.2.4。
 
 虚拟表是模型结构，不在客户库建表。作为 table 输入时，上游输出按 execution 隔离物化为可恢复完整快照，记录完成标记、内容身份及保留引用；下游仅在屏障完成后装载只读 mmap 与索引句柄。按块生成并避免无必要整表复制，不设资源缓存容量门禁；实际分配失败明确报错。仍有消费者或恢复 pin 时不得回收资料（§3.2、§5.4）。
 
@@ -796,7 +813,7 @@ router 各分支结构相同、来源表达式独立。逐行按冻结顺序首�
 | 运行期 import | `dfc/runtime/` | worker 加载冻结产物，统一调用 run(data,tables=prepared_tables)；无 lookup 可传 None，有 lookup 必须传该 step 预建的 Table 映射 |
 | 版本校验 | worker 加载包前 | 冻结 DCG 版本、生成器版本、运行辅助代码摘要及完整制品/依赖字节摘要（§4.13）；任一不符拒绝执行，不以 patch 兼容或 warn 放行 |
 
-DCG集成候选为2.4.0，须按C.1.2清单及实际验证选择精确制品；当前DFC新构建使用自有Python内核。下文标明2.3.0的入口/行为仅为该外部制品的核对证据，不证明2.4.0等价或已部署。完整制品摘要覆盖运行辅助代码、查表实现、加载器及所选加速后端，不能只比版本字符串或局部摘要。旧包必须保留原冻结环境，否则拒绝执行。升级形成新包，重新自检、样例灰度及兼容/故障验证，全部候选就绪后才发布。基线投入运行前须具备 K-01 及 C-DCG-CANDIDATE 的实际安装、构建与执行证据。
+DCG集成目标为2.5.0及含 `$groupby` 的65个唯一函数，须按C.1.2清单及实际验证选择精确制品；当前DFC新构建使用自有Python内核。下文标明2.3.0的入口/行为仅为该外部制品的核对证据，不证明2.5.0等价或已部署。完整制品摘要覆盖运行辅助代码、查表实现、加载器及所选加速后端，不能只比版本字符串或局部摘要。旧包必须保留原冻结环境，否则拒绝执行。升级形成新包，重新自检、样例灰度及兼容/故障验证，全部候选就绪后才发布。基线投入运行前须具备 K-01 及 C-DCG-CANDIDATE 的实际安装、构建与执行证据。
 
 ---
 
@@ -954,7 +971,7 @@ DCG 与 Python 扩展共用 `dfc_operator` 资产头、真实空间与业务分�
 | batch | 有界批输入输出结构、参数及批预算 | 记录输入输出行数与行数效果，不用单行样例冒充批行为 |
 | expand | 输入输出结构、参数、0..N 行数效果及放大预算 | 校验零或多输出、类型及有界预算，不强制 1:1 |
 
-测试固定精确算子版本、代码、参数、调用形态、行数效果、结构及样例摘要、预算和环境，返回不可变测试标识与三关报告。发布指定同版本成功测试及幂等键，任一变化使报告过期。模型绑定保存算子身份、版本、代码摘要、形态、参数与发布测试的精确引用，不绑定“最新”或运行时猜测名称；构建再核验摘要、结构与环境。后续DCG集成须固定实际验证的精确候选制品、严格限定函数名和隔离执行器，并验证 `run(data,tables=prepared_tables)` 调用合同（§4.8、附录E）；2.3.0历史核对或2.4.0目录播种均不代替独立测试证据。
+测试固定精确算子版本、代码、参数、调用形态、行数效果、结构及样例摘要、预算和环境，返回不可变测试标识与三关报告。发布指定同版本成功测试及幂等键，任一变化使报告过期。模型绑定保存算子身份、版本、代码摘要、形态、参数与发布测试的精确引用，不绑定“最新”或运行时猜测名称；构建再核验摘要、结构与环境。后续DCG集成须固定实际验证的精确候选制品、严格限定函数名和隔离执行器，并验证 `run(data,tables=prepared_tables)` 调用合同（§4.8、附录E）；2.3.0历史核对或新目录播种均不代替独立测试证据。
 
 ## 第 5 章 · DAG 编排
 
@@ -1085,6 +1102,17 @@ union 按冻结 schema 对齐逐块消费，不保证跨边顺序；每输入 DA
 快照冻结可读模型引用、不可变包身份、相对包路径及内容 hash、环境 hash；源、结构和编译器等摘要仅保留诊断用途。启动步骤核对冻结内容与环境，不把可读别名重新解析为另一个包；身份缺失、内容或环境不符即拒绝，不能降级。
 
 包同步采用固定候选节点集合：发布期冻结候选节点及不可变 package 身份/指纹，逐节点同步至暂存目录、校验后原子就绪，并持久记录结果；仅就绪候选节点可获该 release 的租约。候选集之外或包缺失/指纹不符的节点不得临时承接，候选集变更须重新同步验证。失败不把未就绪节点算作发布可运行容量，不以一个节点已有文件推定全部节点可运行。
+
+#### 5.7.1 lookup 发布资源绑定的唯一生产合同（D2 裁决，2026-12-07）
+
+1. **来源只认模型包。** 资源节点属于 model 图；流程仍仅有 extract/transform/load，不新增 flow 资源节点。模型 build 从精确资源节点及 lookup 节点、嵌套表达式、生成 schema 的全部静态表需求生成包清单 `lookup_bindings`，并纳入 manifest 与内容 hash。每项精确为 `{node_id,resource_id,resource_version_id,base,table,sha256,schema_sha256,index_spec_sha256}`，全部必填非空，三个摘要按各自完整冻结材料计算。node_id 为模型资源节点稳定 id，base 必须等于 node_id；table 是该包内唯一逻辑表符号。UI 别名只能在 build 时无歧义地规范化为稳定 id，不在运行期再解析；动态计算目标无法静态枚举则拒绝 build。每项对应至少一个真实发布资源 lookup 需求，所有需求均须覆盖；未消费资源可保留在一般 dependencies，但不生成 lookup pin。动态虚拟表不进入此清单。
+2. **release 生成只读投影。** 发布解析每个 transform 的显式 model_ref，核模型版本、package/manifest 内容身份、引用权限、资源归属及完整材料/索引，将包内每项复制为 flow snapshot 根 `resources` 项：`{step_id,node_id,resource_id,resource_version_id,base,table,sha256,schema_sha256,index_spec_sha256}`。step_id 为逻辑 transform id，其余逐字等于该 step 精确包的清单项；按 `(step_id,base,table)` 的 UTF-8 字节序排序，空集合显式 `[]`。它是服务端派生冻结结果，不是 release/草稿请求的新可写字段，不从 flow inputs 中推断或从当前 model 草稿补齐；已有 resource-kind input 只作其已声明输入，不成为 lookup 身份来源。resources、dependencies、资源指纹与包清单必须相互对账，身份及全部摘要进入 snapshot content_hash 和发布 pins。
+3. **直接修改目标结构，不兼容旧结构。** model/flow 快照均保持 `schema_version:1`；flow 根 resources 必填，model 包 manifest 的 lookup_bindings 必填，无需求也必须显式 []。按 §A.1.12 唯一目标 schema 严格校验，不引入 v2、旧版解析分支、迁移、回填或双读。缺少必填绑定的旧快照/旧包直接拒绝用于发布、执行及完整恢复，不从当前依赖猜补，也不改写旧内容/hash；需从合法草稿重新构建、冻结新版本。本裁决不授权数据库操作或清理历史材料。
+4. **发布门禁先于 placement。** model build/publish 校验全部 lookup（包括嵌套表达式）的声明、目标及索引；flow validate/release 再核精确包及 resources 双向覆盖。缺绑定、缺摘要、重复/歧义目标、索引能力未接通均拒绝候选发布，不允许先发布再以空 pins 执行；缺运行材料仍在执行准备再次 fail-closed。无发布资源 lookup 的 step，其发布资源 pins 必须显式空映射：既包括完全无 lookup，也包括仅有已声明动态虚拟表依赖，后者仍受 §4.3.2 完成屏障门禁；不能用空映射豁免未解析需求。
+5. **不设版本优先级。** 同一 step 的 `(base,table)` 只允许一个精确 resource/version；重复项即便内容相同也拒绝，冲突不选 current/latest、最大版本或最后一项。同一 base 固定一个 table 以符合现有按 base 路由的四键合同，多表须在模型中声明不同资源节点 id；不同 step 可使用同名 base/table 并绑定不同精确版本，作用域由 step 隔离。同一资源版本可被多个不同 base 引用，不按 version_id 去重丢绑定。
+6. **placement 只复制，不重新解析。** execution 创建时复制 resources 与 snapshot_id/content_hash；展开运行 step 时通过冻结的逻辑 step→运行 step 映射，生成 `StepPlan.lookup_pins[base] = {version_id:resource_version_id,resource_id,base,table}`，无资源需求显式 `{}`。外层 key 必须等于内层 base，四键逐项等于该 step 的冻结投影；摘要、索引合同和准备收据沿原冻结材料核验，不塞进四键或以四键代替。序列化/持久化/恢复/dispatch 均不得丢项。物理材料可按资源版本复用，但逻辑 binding/resolver 路由须逐项保留；别名冲突、跨 step 串绑或仅按 version_id 合并均是错误。在线资源更新只经既有显式更新及输入边界冻结合同生效，不以重新解析 current/latest 代替更新事件。
+
+研发顺序为包清单生产 → release 冻结/门禁 → execution/placement 写入 → worker/runner 真实消费及恢复取证；现有四键消费单测不等于此生产路径已经接通。`LOOKUP_RESOLVER_WIRED` 在两类右表及嵌套表达式端到端证据齐备前保持 False。
 
 ### 5.8 关键设计点
 
@@ -3163,7 +3191,7 @@ PG、NATS 与外部 sink 不存在跨系统原子快照。恢复时先隔离旧�
 
 时间存储与展示分层：TIMESTAMPTZ 保存绝对瞬时，平台 PG 连接统一 `TimeZone=UTC`；Asia/Shanghai 只用于界面/报告展示。外部时间文本输入须显式声明来源时区并校验歧义/非法值。本节只定义全新结构初始化的目标合同，不提供历史数据转换、回填、双读或升级方案。仓库 SQL 是实现静态证据，不是现库清单或目标初始化脚本；当前代码状态另见[测试与验收](测试与验收.md) §1。
 
-每次启动校验冻结的目标 schema manifest（受管对象、列型、约束、索引、视图及版本/摘要）。单初始化者先以固定 schema、受保护 owner 与可信 manifest 校验归属，再取得 schema 级 PG advisory 排他锁；锁不依赖尚未存在的 role_lease/schema_version 行。其他角色等待并只读复核；全结构一致才允许 ready。缺失 DFC 表仅在专用 DFC schema 归属、全部依赖及现存结构校验通过后事务创建；结构不一致时 production（含未明确环境）fail closed，不删除。仅明确 dev/test 可事务重建整个专用受管 DFC schema，并明确丢弃其数据；不得只凭 dfc_ 前缀判归属，不得触碰同库其他应用，不得 CASCADE 越界。出现非 DFC 对象、外部依赖、权限或归属不明即拒绝；失败回滚且所有角色不进入半就绪。目标初始化不是历史迁移，不转换、回填或双读旧数据，也无页面清库 API。schema manifest 的版本与摘要由 dfc_schema_version 登记，不能用历史迁移文件已执行数量代替。摘要的唯一依据是可信构建产出的完整、版本化规范结构清单，启动从实际 PG catalog 按同一规则投影并逐对象复核；SQL 文件字节摘要仅校验制品，不作为结构摘要。规范化须保留标识符/类型、列顺序、默认与生成表达式、完整约束/索引定义、视图及全部受管对象和安全归属的有效语义；只忽略不改变结构的排版与 SQL 词法注释，不能以正则删注释、对象名集合相同或差异列表为空代替。无法完整解析、未覆盖对象/依赖、归属不明均 fail closed；具体规范与启动门禁见[部署与运维](部署与运维.md) §5.1.1。不手改 checksum，不因“仅注释”自动重登记旧摘要，也不提供生产增量迁移或旧摘要兼容通道。缺表创建不等于恢复证据已补齐；被缺失表承载的审计、恢复或 pin 证据仍为 unknown，须阻恢复、保留占用，不能用空表推断完成或释放 pin。业务 naive date/datetime 仍按附录 C.4 编解码。
+每次启动校验冻结的目标 schema manifest（受管对象、列型、约束、索引、视图及版本/摘要）。单初始化者先以固定 schema、受保护 owner 与可信 manifest 校验归属，再取得 schema 级 PG advisory 排他锁；锁不依赖尚未存在的 role_lease/schema_version 行。其他角色等待并只读复核；全结构一致才允许 ready。缺失 DFC 表仅在专用 DFC schema 归属、全部依赖及现存结构校验通过后事务创建；常规启动遇结构不一致时 production（含未明确环境）fail closed，不删除；本次用户另行授权的停机维护重建严格按[部署与运维](部署与运维.md) §5.1.2执行，不属于启动自动修复。仅明确 dev/test 可在启动受控流程事务重建整个专用受管 DFC schema，并明确丢弃其数据；不得只凭 dfc_ 前缀判归属，不得触碰同库其他应用，不得 CASCADE 越界。出现非 DFC 对象、外部依赖、权限或归属不明即拒绝；失败回滚且所有角色不进入半就绪。目标初始化不是历史迁移，不转换、回填或双读旧数据，也无页面清库 API。schema manifest 的版本与摘要由 dfc_schema_version 登记，不能用历史迁移文件已执行数量代替。摘要的唯一依据是可信构建产出的完整、版本化规范结构清单，启动从实际 PG catalog 按同一规则投影并逐对象复核；SQL 文件字节摘要仅校验制品，不作为结构摘要。规范化须保留标识符/类型、列顺序、默认与生成表达式、完整约束/索引定义、视图及全部受管对象和安全归属的有效语义；只忽略不改变结构的排版与 SQL 词法注释，不能以正则删注释、对象名集合相同或差异列表为空代替。无法完整解析、未覆盖对象/依赖、归属不明均 fail closed；具体规范与启动门禁见[部署与运维](部署与运维.md) §5.1.1。不手改 checksum，不因“仅注释”自动重登记旧摘要，也不提供生产增量迁移或旧摘要兼容通道。缺表创建不等于恢复证据已补齐；被缺失表承载的审计、恢复或 pin 证据仍为 unknown，须阻恢复、保留占用，不能用空表推断完成或释放 pin。业务 naive date/datetime 仍按附录 C.4 编解码。
 
 #### A.1.R 全表结构裁定与初始化依赖
 
@@ -3249,7 +3277,7 @@ PG、NATS 与外部 sink 不存在跨系统原子快照。恢复时先隔离旧�
 | `dfc_resource_preparation_outbox` | 新增，准备授权的规范控制指令与定向重投事实 | preparation FK，与授权同事务提交；最终准备收据或撤销/结束才关闭，无独立 claim/ACK |
 | `dfc_operator` | 保留并统一DCG/Python资产头 | workspace/category/kind/engine唯一归属，不另建catalog头 |
 | `dfc_operator_version` | 保留，Python typed不可变实现版本/IO hash | (op,version)且engine=python，不能覆写发布版 |
-| `dfc_dcg_function_version` | 新增，DCG typed版本、callable/registry hash/语义契约 | (op,version)且engine=dcg，64函数同一目录身份 |
+| `dfc_dcg_function_version` | 新增，DCG typed版本、callable/registry hash/语义契约 | (op,version)且engine=dcg，目标65函数逐项登记于同一冻结目录 |
 | `dfc_asset_snapshot` | 保留，完整内容hash/版本/空间归属 | 必须匹配publication的asset/revision，不与package混用 |
 | `dfc_publication_operation` | 保留，build/promote意图及条件修订 | 线上指针、operation、回执同事务 |
 | `dfc_publication_approval` | 保留，operation/revision/hash与reviewer绑定 | 不用任意approved_by字符串推导权力 |
@@ -3277,7 +3305,7 @@ PG、NATS 与外部 sink 不存在跨系统原子快照。恢复时先隔离旧�
 | `dfc_bus_metric_sample` | 取消，实时有界内存指标不持久历史采样 | 0028已取消源码结构，不恢复历史监控 |
 | `dfc_bus_metric_sample_default` | 取消，随采样父表取消的物理默认分区 | 不作为独立业务表或目标初始化对象 |
 
-初始化依赖顺序：先 manifest/角色/账户/节点及工作空间头，再模块/成员/分类/资产头，再草稿节点边与不可变 typed版本/快照，再发布/调度/执行，再各粒度恢复账、物料pin、操作回执和独立审计/恢复目录关联。循环指针先定义表后添加可延迟约束，初始化事务结束前校验；版本的空间、asset身份、engine及snapshot/package关联通过复合键/约束触发器及同事务服务校验保持，不能靠应用层展示字段冒充FK。snapshot/version/release/execution 必须绑定同一 workspace、asset、exact version 与 content_hash；多态引用用可延迟约束触发器核类型及身份，不允许只连 snapshot_id。publication approval 必须同时绑定 operation_id、reviewed_state_revision 与受审 evidence_hash；operation 当前审批指针不得指向别的提案或修订。Python/DCG typed 版本在统一资产头锁与 engine 约束触发器下互斥同一 (op,version)；冻结内容由受控数据库写权限及不可变约束触发器禁止原位 UPDATE/DELETE。reconciliation 必须复合绑定 delivery/execution/workspace，效果成员关联为唯一冻结权威，不并行维护可漂移的 effects_json 事实。冻结版本、release、package 和恢复材料的 FK 默认 NO ACTION；受控 GC 在核全部 pin 后按依赖顺序显式删除，不能借资产头删除级联销毁。初始化只生成一套最终结构，不提供旧表数据转换。dev/test重建与production拒绝政策见本节通用门禁；本轮未执行任何数据库写入。
+初始化依赖顺序：先 manifest/角色/账户/节点及工作空间头，再模块/成员/分类/资产头，再草稿节点边与不可变 typed版本/快照，再发布/调度/执行，再各粒度恢复账、物料pin、操作回执和独立审计/恢复目录关联。循环指针先定义表后添加可延迟约束，初始化事务结束前校验；版本的空间、asset身份、engine及snapshot/package关联通过复合键/约束触发器及同事务服务校验保持，不能靠应用层展示字段冒充FK。snapshot/version/release/execution 必须绑定同一 workspace、asset、exact version 与 content_hash；多态引用用可延迟约束触发器核类型及身份，不允许只连 snapshot_id。publication approval 必须同时绑定 operation_id、reviewed_state_revision 与受审 evidence_hash；operation 当前审批指针不得指向别的提案或修订。Python/DCG typed 版本在统一资产头锁与 engine 约束触发器下互斥同一 (op,version)；冻结内容由受控数据库写权限及不可变约束触发器禁止原位 UPDATE/DELETE。reconciliation 必须复合绑定 delivery/execution/workspace，效果成员关联为唯一冻结权威，不并行维护可漂移的 effects_json 事实。冻结版本、release、package 和恢复材料的 FK 默认 NO ACTION；受控 GC 在核全部 pin 后按依赖顺序显式删除，不能借资产头删除级联销毁。初始化只生成一套最终结构，不提供旧表数据转换。常规启动的dev/test受控重建与production拒绝政策见本节通用门禁；本次生产旧schema已选择另行停机维护重建而非数据迁移，边界与前置门禁见[部署与运维](部署与运维.md) §5.1.2，不由环境变量或启动参数放开。本轮未执行任何数据库写入。
 
 #### A.1.R.1 无 CREATE 示例的保留表关键约束
 
@@ -4103,7 +4131,7 @@ CREATE TABLE dfc_node (
   registered_at TIMESTAMPTZ NOT NULL
 );
 
--- 每节点唯一的安装归属；由迁移 0043 引入。操作表另冻结 install_dir 快照以保证维护目标不漂移。
+-- 每节点唯一的安装归属；操作表另冻结 install_dir 快照以保证维护目标不漂移。
 CREATE TABLE dfc_node_installation (
   node_id TEXT PRIMARY KEY REFERENCES dfc_node(id),
   install_dir TEXT NOT NULL,
@@ -4856,13 +4884,13 @@ CREATE INDEX idx_publication_reconcile ON dfc_publication_operation(phase,update
 CREATE INDEX idx_snapshot_asset ON dfc_asset_snapshot(workspace_id,asset_kind,asset_id,created_at DESC,snapshot_id);
 ```
 
-`snapshot_json.schema_version=1`必须等于行schema_version=1；未知版本拒绝读取/恢复，禁止按当前草稿补字段。schema是以asset_kind判别的联合：公共必填键为`{schema_version:1,workspace_id:string,asset_kind:'model'|'flow',asset_id:string,version:string,source_draft_revision:integer,header:{name:string,desc:string},settings_snapshot:object,layout:object,nodes:array,edges:array,dependencies:array,fingerprints:object}`；header.name为冻结时非空资产名称，header.desc为冻结时描述（无描述用空字符串），二者与图结构一起纳入content_hash；历史详情、diff及恢复新草稿均读取该header，禁止回读当前资产名称/描述补全。model分支另必填根键`package`，flow分支无package键。所列结构的键均必填，只有标注`|null`者可显式null，封闭结构拒绝未知键；spec/params/read_json/write_json/mapping/schema/settings_snapshot/layout及manifest按各自既有规格校验，不以此新增任意业务字段。身份/版本字符串非空，revision正整数，哈希为小写64位十六进制SHA-256，数组内身份唯一；dependencies为`[{kind:string,id:string,version:string,sha256:string}]`，fingerprints为`{operator:string,resource:string,file_input:string,package:string,environment:string}`（值为对应冻结集合哈希，空集合也计算哈希）。规范JSON按RFC 8785 canonicalization后以UTF-8计算content_hash=SHA-256；行身份、workspace、asset_kind/id、version、source_draft_revision必须逐一等于快照及绑定的version/release行，读取、promote、恢复前重算hash，不一致拒绝。
+`snapshot_json.schema_version` 必须等于行 schema_version，model/flow 均唯一为 1，按 asset_kind 区分下述封闭目标结构；缺必填键、未知键或其他版本均拒绝读取、发布、执行及恢复，不补字段、不转换或双读。公共必填键为 `{schema_version:integer,workspace_id:string,asset_kind:'model'|'flow',asset_id:string,version:string,source_draft_revision:integer,header:{name:string,desc:string},settings_snapshot:object,layout:object,nodes:array,edges:array,dependencies:array,fingerprints:object}`；header.name为冻结时非空资产名称，header.desc为冻结时描述（无描述用空字符串），二者与图结构一起纳入content_hash；历史详情、diff及恢复新草稿均读取该header，禁止回读当前资产名称/描述补全。model 分支另必填根键 `package`；flow 分支无 package 键，另必填根键 `resources`（无发布资源 lookup 需求时显式 []），元素为 §5.7.1 的封闭九字段对象。model 的包 manifest 必须显式携带 §5.7.1 `lookup_bindings`（无需求为 []），不得从旧 manifest 猜补；model 快照仍按已冻结 package/manifest hash 绑定该内容。所列结构的键均必填，只有标注`|null`者可显式null，封闭结构拒绝未知键；spec/params/read_json/write_json/mapping/schema/settings_snapshot/layout及manifest按各自既有规格校验，不以此新增任意业务字段。身份/版本字符串非空，revision正整数，哈希为小写64位十六进制SHA-256，数组内身份唯一；dependencies为`[{kind:string,id:string,version:string,sha256:string}]`，fingerprints为`{operator:string,resource:string,file_input:string,package:string,environment:string}`（值为对应冻结集合哈希，空集合也计算哈希）。规范JSON按RFC 8785 canonicalization后以UTF-8计算content_hash=SHA-256；行身份、workspace、asset_kind/id、version、source_draft_revision必须逐一等于快照及绑定的version/release行，读取、promote、恢复前重算hash，不一致拒绝。
 
 Model分支：nodes为`[{node_id:string,node_type:string,title:string,sub:string|null,operator:{id:string,version:string,sha256:string}|null,spec:object,params:object,input_schema:object,output_schema:object,resources:[{id:string,version:string,sha256:string}],file_inputs:[{id:string,version:string,sha256:string}]}]`；node_type及spec遵循第4章，非可执行结构节点operator为null，可执行节点必填精确算子版本。edges为`[{edge_id:string,from_node:string,to_node:string,label:string|null}]`，端点必须存在并满足模型DAG、节点类型与schema门禁。根package为`{package_id:string,ref:string,manifest_sha256:string,content_sha256:string}`，与dfc_model_version.package_ref及同版本manifest逐项绑定；dependencies覆盖同一精确依赖集合。model不含flow sink目标。
 
 Flow 分支：nodes 为 `[{step_id:string,name:string,kind:'extract'|'transform'|'load',model:{id:string,version:string,snapshot_id:string,content_hash:string,package_id:string,package_ref:string,manifest_sha256:string}|null,inputs:array,sink:object|null}]`；transform 必须绑定 model，其他 kind 的 model 为 null；load 必须绑定下述 sink，其他 kind 的 sink 为 null。画布 edges 可表达 stream/table 连线，但执行发布物的流式 edges 只收录 stream，并与 inputs 中的 stream 上游引用双向一致；table 仅由 inputs 声明整表依赖，barriers 独立表达完整物化屏障，不写入流式 edges、消费位点或 W。发布前合并流式依赖、整表依赖和屏障构建统一等待图并检查无环；准确接口形状见[接口契约](接口契约.md) §9.3.2。inputs 元素是封闭判别联合：外部源`{input_id:string,kind:'datasource',datasource_id:string,datasource_revision:integer,credential_ref:string,credential_version:string,source_version:object,read_json:object,schema:object,schema_sha256:string}`；上游`{input_id:string,kind:'step',from_step:string,role:'stream'|'table',schema:object,schema_sha256:string}`；资源`{input_id:string,kind:'resource',resource_id:string,resource_version_id:string,sha256:string,schema:object,schema_sha256:string}`。外部源只用于extract；datasource_revision是冻结连接配置修订，source_version是冻结客户源快照/强版本/一致性凭据，二者不得混用；源schema/hash、读参数、连接及凭据版本必须冻结且与对应计划相符。sink为`{datasource_id:string,datasource_revision:integer,credential_ref:string,credential_version:string,write_json:object,write_policy:string,mapping:object,target:object,partition_capability:object,key_range_capability:object,object_version_capability:object}`，按既有connector规格验证，不支持的能力用其规格的显式空能力对象表达。credential_ref/version仅为服务端密钥库不可变版本引用；源与汇均不得重解析current datasource/credential，快照不含密文、DSN、口令或可访问链接。`external_location={kind,datasource_id,target,partition?,key_range?,object_version?}`沿§6.6脱敏定位合同：静态target及能力随flow release冻结，实际执行地址由冻结目标、实际分区/对象版本和`dfc_sink_effect`确认账生成，effect未确认不得报交付成功。
 
-Execution创建必须复制并持久引用已验证release/snapshot_id/content_hash及全部输入/step/sink解析后的冻结值和凭据版本引用；重试/恢复只读该execution副本，不回源当前draft、current datasource或current credential。snapshot及执行副本均禁止保存解密凭据。
+Execution 创建必须复制并持久引用已验证的 flow release/snapshot_id/content_hash、根 resources 及全部输入/step/sink 解析后的冻结值和凭据版本引用；resources 按 §5.7.1 投影到每个展开 step 的 lookup_pins，不从节点标题、flow inputs 或当前资源推导；重试/恢复只读该execution副本，不回源当前draft、current datasource或current credential。snapshot及执行副本均禁止保存解密凭据。
 
 `dfc_asset_snapshot`是指定版本读取、比较与恢复的权威完整快照，含布局、nodes/edges、schema、参数、精确依赖及指纹，不含解密凭据。ID由服务端首次冻结时生成并在幂等回执内稳定；模型成功build事务写kind=build_snapshot完整冻结快照，flow/model发布候选冻结时写kind=published快照并绑定版本；两者都不是每次draft save的历史。wire history.kind即build_snapshot|published，与存储枚举一致；可编辑草稿仍由draft_revision表达。manifest仍是可执行包权威并携同内容哈希，不能用当前草稿重建历史版本；两者校验不一致阻断而非任选一份。snapshot/model_version/release/execution冻结workspace必须相等，服务层事务锁资产核验多态asset引用和版本身份；snapshot/version不UPDATE/DELETE，直到既定历史保留、全部pin和审计门闸允许GC。
 
@@ -5160,18 +5188,18 @@ PG `json/jsonb` 在本映射中是文本：由冻结驱动的文本读取能力�
 | `filter` + `expand` 并存 | ✅ | 先过滤，再展开 |
 | `aggregate` 与 `filter`/`expand` 并存 | ❌ 自检报错 | 聚合独占步骤；过滤聚合结果须另建后续层 |
 
-可调用函数的扩展与管理见附录 E。本附录区分三类对象：① DCG 内置表达式函数，如 `$string`，按 DCG 版本提供，由表达式调用；② Python 扩展函数，由所在空间获对应动作的成员或 SUPER 管理代码与版本；③ 本节列出的 DFC 节点/字段建模能力，由平台编译/执行器实现，不是函数目录项。DCG函数目录的集成候选为2.4.0，语义表仅提供2.3.0/2.3.1外部制品核对证据，接入状态按实现差异D-222—D-225及C.1.2新清单跟踪；当前执行器尚未接入完整 DCG 调用链（`dfc/build/compiler.py` 的 `GENERATOR_VERSION` 为 `dfc.compiler.python-1`，运行时由 `compile_chain` 建链），不得将目标函数表视为当前全部可调用函数。
+可调用函数的扩展与管理见附录 E。本附录区分三类对象：① DCG 内置表达式函数，如 `$string`，按 DCG 版本提供，由表达式调用；② Python 扩展函数，由所在空间获对应动作的成员或 SUPER 管理代码与版本；③ 本节列出的 DFC 节点/字段建模能力，由平台编译/执行器实现，不是函数目录项。DCG函数目录已选定跟随2.5.0及含 `$groupby` 的65项，语义表仅提供2.3.0/2.3.1外部制品核对证据，接入状态按实现差异D-222—D-225及C.1.2新清单跟踪；当前执行器尚未接入完整 DCG 调用链（`dfc/build/compiler.py` 的 `GENERATOR_VERSION` 为 `dfc.compiler.python-1`，运行时由 `compile_chain` 建链），不得将目标函数表视为当前全部可调用函数。
 
-#### C.1.2 DCG 表达式函数目录（候选 2.4.0；语义证据限于 2.3.x）
+#### C.1.2 DCG 表达式函数目录（目标 2.5.0 / 65项；历史语义证据限于 2.3.x）
 
-以下 64 项来自源码白名单：55 项 A 类行内函数、6 项 B 类高阶函数、4 项 C 类非确定函数，`$sort` 在 A/B 中重叠一次。裸名别名不另计。下表语义证据来自2.3.0/2.3.1外部制品源码核对；2.4.0为待验证集成候选，policy/runtime摘要相同不足以证明生成器、五份产物及全部运行行为等价。须按冻结制品逐项验证后登记新目录版本，不能批量改写表中历史行为证据或将候选标成已集成。
+**2026-12-07裁决：跟随DCG 2.5.0，目标为65个唯一函数。** 原64项历史集合为A55/B6/C4，`$sort` 在A/B重叠一次；新增B类 `$groupby` 后目标为A55/B7/C4，裸名别名不另计。以下原64项的语义证据仍来自2.3.0/2.3.1外部制品，不追认为2.5.0证据。研发须从精确2.5.0制品全量重新导出注册表、分类、别名和完整合同，复算下述manifest及摘要，登记新目录版本并生成新包，不仅手加一行或改版本常量。policy/runtime摘要相同不足以证明生成器、五份产物及全部运行行为等价。新增 `$groupby` 的精确签名、分组/回调/顺序/空值/错误语义须由该制品导出并逐项验证；本文不猜测其签名。未执行记UNRUN，实跑不一致记录失败，不得以源码超出旧冻结集为由skip并据此宣称新目录通过。当前仅设计选定，65项导出及集成未在本轮执行。
 
 **目录与环境摘要合同**：新登记使用 `dfc-dcg-manifest-v1`，`H(x)=SHA256(RFC8785(x)的UTF-8字节)`，输出小写64位十六进制；拒绝重复JSON键、非有限数及不完整清单，不自行规范化源码行尾/Unicode或使用repr。清单随不可变目录版本存档并可独立复算，不仅存摘要常量。清单生产由 DCG 制品导出流程负责：从该冻结制品的真实注册表/别名表、规范声明及代码文件生成 functions/aliases，DFC 接入构建器补入实际 environment/compiler 并验证后归档；不得从名称/版本常量猜测签名或语义，不得以当前宿主环境替代实际构建环境。导出端缺少机器可读声明时，应先补齐制品导出数据及逐项映射验证，不能以手填摘要或默认合同放行；这属于接入实施前置条件，不另设旧目录兼容来源。
 
 - `registry_sha256=H({schema_version:1,dcg_version,policy_sha256,runtime_sha256,functions,aliases})`。policy/runtime是交付原始文件字节摘要；functions按canonical callable_name的UTF-8字节序排序，每项为 `{callable_name,classification_id,signature,return_contract,semantics,implementation_files}`。signature/return_contract/semantics为完整规范声明（参数顺序、默认/missing、类型/nullable、基数、确定性和错误约束均不得省略）；implementation_files为实际实现及其传递辅助代码的规范相对路径/原字节SHA-256二元组，路径规范和排序沿正文内容hash规则。aliases为按别名排序的 `[alias,canonical_name]` 二元组，不产生第二函数身份。分类ID、合同、实现、别名或DCG版本改变均重算，不能仅因policy/runtime相同而沿用旧registry摘要；时间戳、宿主绝对路径和摘要自身不入清单。
 - `environment_sha256=H({schema_version:1,registry_sha256,environment,compiler})`。environment直接使用正文环境hash的完整冻结清单，含精确DCG制品原字节摘要、完整Python/依赖锁/OS架构及实际后端；compiler为 `{generator_version,codegen_files,mode,inline_all,options}`，codegen_files同上述路径/原字节摘要规则，包含实际生成器及传递辅助代码；mode是实际release/debug形态，inline_all为实际布尔值，options是该生成器版本完整登记且已展开缺省的其余有效选项（无则空对象），拒绝未知选项。不得把未观测环境填成unknown再当可发布指纹；release与inline_all独立记录，不凭其中一个推导另一个。制品、生成代码、后端、模式或选项变更即重新生成清单、重算并按既有内容/环境门禁重验，不用“默认输出未变”免验。
 - 新候选缺省目标为release、inline_all=false，但必须由实际生成器确认支持并冻结；改为true须重建/测试/灰度，不改旧包。registry摘要是目录来源/兼容核验，不增加第三个发布hash门禁；发布仍仅内容hash及完整环境hash，目录清单作为冻结依赖纳入内容清单。不能把播种目录上的environment_sha256当实际执行环境证明。
-- 旧字面量不追认符合v1，不回填重算历史行、不以新版本号覆盖旧身份；旧包按原冻结证据解释。缺可复算清单的目录版本不能用于新的候选集成发布；生成新不可变版本并保留旧执行pins。当前DFC自有Python编译链与DCG目录播种不等于DCG完整调用链集成；摘要重算及2.4.0兼容验证仍待实施，不以文档合同代替运行证据。
+- 旧字面量不追认符合v1，不回填重算历史行、不以新版本号覆盖旧身份；旧包按原冻结证据解释。缺可复算清单的目录版本不能用于新的候选集成发布；生成新不可变版本并保留旧执行pins。当前DFC自有Python编译链与DCG目录播种不等于DCG完整调用链集成；65项完整导出、摘要重算及2.5.0集成验证仍待实施，不以文档合同代替运行证据。
 
 类型简记：`S` 字符串、`N` 数值、`I` 整数、`B` 布尔、`A` 数组（含元组输入）、`O` 对象、`V` 任意值（可含 `None`）、`U` 未定义哨兵。`U` **不等于** `None`。无默认值的形参均必选；`=…` 表示可省略及其默认值；`=U` 的具体缺省行为见约束列。`F(x,y)` 表示函数字面量回调，最多声明两个参数。每次调用返回一个值；数组注明元素基数，不能将数组长度当作输出行数。下表列出运行时 helper 的边界，编译器可能内联优化；参数个数错误并无统一错误封装，未捕获的 Python 异常仍可传播，不承诺一律转为 `U`。
 
@@ -5246,7 +5274,7 @@ PG `json/jsonb` 在本映射中是文本：由冻结驱动的文本读取能力�
 
 #### C.1.3 DFC 节点处理器与旧表达式 helper：当前实现边界
 
-C.1 的九行是 DFC 目标建模/执行能力（八种节点/字段形态加一条字段清洗链），不是算子目录或 DCG 表达式函数全集。附录 C 描述外部 DCG 参考语义，不构成当前 DFC 注册表或兼容性保证。`$abs` 是源码白名单中的独立函数，已计入 64 项；不能以旧 helper 别名登记替代其真实函数身份。节点处理器、字段清洗动作与 DCG 可调用表达式函数分别统计，不得相互替代。
+C.1 的九行是 DFC 目标建模/执行能力（八种节点/字段形态加一条字段清洗链），不是算子目录或 DCG 表达式函数全集。附录 C 描述外部 DCG 参考语义，不构成当前 DFC 注册表或兼容性保证。`$abs` 是源码白名单中的独立函数，已计入原64项及当前65项目标；不能以旧 helper 别名登记替代其真实函数身份。节点处理器、字段清洗动作与 DCG 可调用表达式函数分别统计，不得相互替代。
 
 **既有实现清点曾列 13 个节点处理器（历史盘点，未在本轮复核，非算子目录计数）。** 公共入口为 `compile(schema: Schema) -> Schema` 与 `run(rows: list[dict[str, Any]], schema: Schema, *, lookup: Callable[..., Any] | None = None) -> list[dict[str, Any]]`；`union` 编译另接可选 `branches=()`。下表形参均为配置语义，不新增协议属性；未写默认的配置必选，配置编码见[接口契约](接口契约.md) §9.3。基数相对于输入 N 行；所有算子返回行数组，不返回 `U`，字段能否为 `None` 另列。列未声明、目标重名、类型不兼容等在编译时拒绝；运行错误不自动替换成功结果。
 
@@ -5392,7 +5420,7 @@ DFC 首发高阶函数语法固定为 `function($v){expr}` 或 `function($v,$i){
 
 默认严格匹配，空键不匹配；可显式选择宽松模式。策略为至多一行、稳定首行或全匹配（§C.2.4.1），全匹配返回列表。未定义值容忍默认关闭，仅处理 UNDEF；启用后可将整行单行策略的未命中转为空值，列值未命中的 None 及全匹配空数组不触发容忍或替换（§C.2.4.3）。
 
-DFC 当前仅生成固定 3 参数形式，位置由 DCG 固定；配置编码见[接口契约](接口契约.md) §9.3.1。
+DFC 公开表达式仅允许固定 3 参数形式；图配置按 §4.3.2 和[接口契约](接口契约.md) §9.3 的索引 id 精确选择，由冻结适配器生成同等 DCG 需求，不能把图级能力与函数资产 §9.3.1 的公开参数合同混为一谈。
 
 当前 DFC `$lookup` 合同恰为 3 个参数；后续 DCG 公开形式扩展不自动改变 DFC 合同。附录中的扩展语法仅作参考，新增参数须经版本化设计、实现和验收后另行开放。
 
@@ -5406,7 +5434,7 @@ DFC 当前仅生成固定 3 参数形式，位置由 DCG 固定；配置编码�
 
 `one` 是默认策略，要求冻结右表的关联键唯一；`first` 必须另有稳定全序，不能替代唯一性校验。
 
-`one` 的重复键检查扫描完整右表索引（DCG 2.3.0 `Index._build`），不能由编译结构或左行命中检查替代。DFC 先验证、加载冻结资源，prepare 全部索引成功后才允许首个输入；构建及执行前均检查同版本完整右表，样例灰度不能替代。0 命中合法；要求必命中时另设纯校验规则。冻结制品须验证重复键拒绝行为。
+hash/`one` 的重复键检查扫描完整右表索引（DCG 2.5.0 `Index._build`），不能由编译结构或左行命中检查替代；range/one额外由DFC检查全区间无重叠，RangeIndex本身不会拒绝重叠。发布资源在构建及执行准备时验证同版本完整数据；动态虚拟表发布只验合同，运行中完整物化后验证全部数据，主键另做missing/NULL拒绝。所有索引准备成功后才允许首个消费输入，样例灰度不能替代。0 命中合法；要求必命中时另设纯校验规则。冻结制品须验证重复/重叠拒绝行为。
 
 `first` 必须冻结右表稳定全序（含唯一排序兜底键）、快照版本及索引遍历规则；无此顺序拒绝发布。恢复使用同一完整版本与顺序，多行命中计入 multi_hit。
 
@@ -5419,7 +5447,7 @@ DFC 当前仅生成固定 3 参数形式，位置由 DCG 固定；配置编码�
 | 右表是中间结构但没声明成虚拟表 | 自检报错（§4.5） |
 | 左键为空且使用严格匹配 | 不匹配，按未命中处理 |
 | 右表装载或索引实际分配失败 | 明确失败，不推进输入；不设单资源或总缓存容量门禁（§3.2.2—3.2.3） |
-| 同一 step 多个 lookup 查同表 | 该 step 子进程须复用同一预建 Table 及其按 (key,mode,strategy) 缓存的全部索引，不能每块传原始表并声称只建一次 |
+| 同一 step 多个 lookup 查同表 | 该 step 子进程须复用同一预建 Table 及其按 (kind,key,mode,strategy,hi) 精确匹配的全部索引，不能每块传原始表并声称只建一次 |
 
 DCG 2.3.0 的 run 会逐次将原始表包装为新 Table，不保证跨块复用。DFC 在每个 step 子进程内按冻结资源版本为每表构造一个 Table，将该映射与模型全部 specs 一次交给 prepare；同表多规格共用实例，避免 `prepare(specs,raw_tables)` 反复包装并覆盖同名绑定。每块 run 传入这些 Table；bind 只检查已有 Table 和索引。换版本、子进程退出或恢复时重建，不跨版本共享可变索引，不宣称跨进程共享 Python Table 或没有额外私有内存。
 
