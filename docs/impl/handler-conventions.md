@@ -13,10 +13,10 @@
 
 ## 2. 授权
 
-- 角色只保存 16 个模块的布尔访问值：业务模块 `datasource/model/operator/lineage/resource/flow/execution_log/runtime_monitor`；平台模块 `overview/bus/node/alert/workspace/identity/audit/settings`。角色不授予业务动作。
+- 角色只保存 17 个模块的布尔访问值：8 个业务模块 `datasource/model/operator/lineage/resource/flow/execution_log/runtime_monitor`；9 个平台模块 `overview/bus/node/alert/workspace/identity/audit/settings/service_log`。service_log 展示为“系统状态”，由管理员显式开启，专属状态与运行日志只核该模块，不叠加 SUPER、overview 或 node，不授业务执行日志读取权。角色不授予业务动作。
 - SUPER 全局管理；AUDITOR 仅审计。自定义账户的业务请求必须同时满足模块访问、当前 active 空间成员和该账户在该空间该模块的动作集合。成员身份本身不授予数据读取；动作集合可为空。列表、计数、搜索、导出、HTTP 与 WS 都执行相同门禁。
 - 平台模块只暴露明确授权的安全只读汇总，管理动作由 SUPER 执行。钻取业务资产、日志或执行详情时重新校验对应业务模块、空间和动作，不能靠平台入口扩大业务可见范围。
-- 普通空间保留六个 direction；`module_type=business/common`。`ws_operator_builtin` 是真实 common 业务空间，初始只有 SUPER 成员，可正常添加成员和动作；没有永久 builtin 管理锁或默认公开。没有 `general`、待整理或默认空间兜底。
+- 普通空间 direction 为八个业务模块之一，与现行接口闭集一致，创建后不可修改；`module_type=business/common`。`ws_operator_builtin` 是真实 common 业务空间，初始只有 SUPER 成员，可正常添加成员和动作；没有永久 builtin 管理锁或默认公开。没有 `general`、待整理或默认空间兜底。
 - 业务分类使用 `category_id/categories`，每空间自定义、单层，每资产恰属一类；不再实现业务 `folder_id/folders` 或全球固定六分类。成员修改本空间分类共享开关无需额外动作或审批；AUDITOR 不因此获得业务管理权。
 - 只有 published 算子和模型可经已共享分类向具备相应模块权限的非成员开放读用。创建引用还须目标空间的成员与对应动作。引用绑定源资产 ID、精确不可变版本及目标空间；分类移动、改名或关闭共享不撤销已有引用，后续 build/publish/execute 不重查当前共享开关。
 - 源资产业务删除不因已有共享引用阻挡，须展示影响；后续解析引用明确失败，不自动换版本。已受理执行仍按执行 pin 留存材料。业务删除不等于绕过 unknown、恢复、备份或审计材料的物理清理保护。
