@@ -21,6 +21,8 @@
 
 from __future__ import annotations
 
+from rt_ports import PORTS
+
 import time
 import zlib
 
@@ -122,7 +124,7 @@ async def _step_row(db: Database, execution_id: str, step_id: str) -> dict:
 
 
 async def _lease(db: Database) -> dispatch.StepPointer:
-    steps = await dispatch.lease_pending_steps(db, node_id=NODE_ID, limit=5)
+    steps = await dispatch.lease_pending_steps(db, node_id=NODE_ID, limit=5, ports=PORTS)
     assert len(steps) == 1, steps
     return steps[0]
 

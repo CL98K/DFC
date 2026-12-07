@@ -13,6 +13,8 @@
 
 from __future__ import annotations
 
+from rt_ports import PORTS
+
 import asyncio
 from typing import Any
 
@@ -169,7 +171,7 @@ def test_placement_refuses_extract_without_frozen_row_schema(
         asyncio.run(
             placement_mod.build_plan(
                 None, execution_id="exec-r09", step_id="s1", node_id="n1"
-            )
+            , ports=PORTS)
         )
 
     assert caught.value.kind == "schema_unknown"
@@ -185,7 +187,7 @@ def test_placement_keeps_declared_row_schema(monkeypatch: pytest.MonkeyPatch) ->
     )
 
     plan = asyncio.run(
-        placement_mod.build_plan(None, execution_id="exec-r09", step_id="s1", node_id="n1")
+        placement_mod.build_plan(None, execution_id="exec-r09", step_id="s1", node_id="n1", ports=PORTS)
     )
 
     assert plan.source is not None

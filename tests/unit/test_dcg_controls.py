@@ -1,4 +1,4 @@
-"""Pure, independent contracts for all 64 DCG call controls; no DB fixtures."""
+"""Pure, independent contracts for all 65 DCG call controls; no DB fixtures."""
 
 from __future__ import annotations
 
@@ -6,7 +6,7 @@ import json
 
 import pytest
 
-from dfc.services.operator.dcg_catalog import CATALOG_BY_OP, IDENTITIES
+from dfc.services.operator.dcg_catalog import CATALOG_BY_OP, IDENTITIES, REGISTRY_VERSION
 from dfc.services.operator.dcg_controls import call_spec
 
 # Independent expected ordered argument names/domains: do not derive these
@@ -35,6 +35,8 @@ _EXPECTED = {
     "$formatInteger": "number:N picture:S",
     "$formatNumber": "number:N picture:S options:O",
     "$fromMillis": "milliseconds:N picture:S|null",
+    # 2.5.0 新增高阶算子：`dcg/runtime.py:1977 _gb`，`dcg/codegen.py:88` 映射 2 参。
+    "$groupby": "array:A|V function:F",
     "$indexOf": "string:S substring:V",
     "$join": "array:A|V separator:S|null",
     "$keys": "value:O|A",
@@ -103,14 +105,15 @@ _OPTION_VALUES = {
 # `$lookup` 的 mode/strategy 已移出 DCG 函数合同（画布 lookup 的 configuration_spec 表达）。
 _CLOSED: set[tuple[str, str]] = set()
 _CALLBACKS = {
-    "$each": ["value", "key"], "$filter": ["value", "index"], "$map": ["value", "index"],
+    "$each": ["value", "key"], "$filter": ["value", "index"], "$groupby": ["value", "index"],
+    "$map": ["value", "index"],
     "$reduce": ["accumulator", "value"], "$sift": ["value", "key"],
     "$single": ["value", "index"], "$sort": ["left", "right"],
 }
 
 
-def test_exact_frozen_64_identities_and_registration_order():
-    assert len(_EXPECTED) == len(IDENTITIES) == 64
+def test_exact_frozen_65_identities_and_registration_order():
+    assert len(_EXPECTED) == len(IDENTITIES) == 65
     assert tuple(_EXPECTED) == IDENTITIES
     assert set(CATALOG_BY_OP) == set(_EXPECTED)
 
@@ -145,8 +148,8 @@ def test_every_ordered_parameter_domain_default_arity_and_source(op, expected):
     assert spec["min_args"] == required_count
     assert spec["max_args"] == (None if op == "$zip" else len(parameters))
     source = spec["source"]
-    assert source["registry_version"] == "dcg-2.4.0"
-    assert source["runtime_sha256"] == "d798c228eb187e323f9d99aad08ca5f4930aee6ec97a139a01adc22384f0ad92"
+    assert source["registry_version"] == REGISTRY_VERSION
+    assert source["runtime_sha256"] == "da6dc72099793e54f85394fdaf5eb7681ec8820a506cf58a8bc09c6bac706e23"
     assert len(source["implementation_sha256"]) == 64
     if op != "$lookup":
         assert source["implementation"] == CATALOG_BY_OP[op].implementation_qualname
@@ -198,9 +201,9 @@ def test_lookup_public_compiler_source_not_obsolete_object_lookup_helper():
     assert (spec["min_args"], spec["max_args"]) == (3, 3)
     assert spec["source"]["implementation"] == "dcg.codegen._Gen.lookup_plan"
     assert spec["source"]["implementation_sha256"] == "9ea5539d4f30cc6b11b565d46c855b21f7b9f1ead1cc899c31a236adf2a09190"
-    assert spec["source"]["compiler_sha256"] == "a550d1f77f0aa1649e317a8dbdf55a218dec4afa449add418dc411d938e8bf35"
+    assert spec["source"]["compiler_sha256"] == "49a95f2d372e90f2fabbedbc06fa95b6f261688aca68f9658b7259db0e4b7e5f"
     assert spec["source"]["source_path"] == "DCG/dcg/codegen.py"
-    assert spec["source"]["lines"] == [2244, 2339]
+    assert spec["source"]["lines"] == [2245, 2341]
     assert "inspect.getsource" in spec["source"]["implementation_hash_kind"]
 
 

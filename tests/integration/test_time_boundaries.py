@@ -1,6 +1,6 @@
 """D-092 时间边界：TIMESTAMPTZ 落库/读回、DST、非法串与筛选时区口径（真实 PG + 真实 HTTP）。
 
-判据（`docs/impl/acceptance-map.json` 的时间类验收行）逐条对应：
+判据（设计「时间与时区」条款）逐条对应：
 
 1. **有偏移**（`test_aware_offset_roundtrips_to_the_same_instant`）：aware `+08:00` 写进
    TIMESTAMPTZ，读回 `tzinfo` 变 UTC 但瞬时不变；`AT TIME ZONE` 两个方向都对得上。

@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""DCG 64 个函数身份的目录验收：与源码白名单逐字一致、幂等、版本表行数与唯一性。
+"""DCG 65 个函数身份的目录验收：与源码白名单逐字一致、幂等、版本表行数与唯一性。
 
 两组用例，失败原因很清楚：
 
@@ -9,7 +9,7 @@
    `codegen._FN`/`_HIGHER` 的「身份 → 实现」映射、`runtime.SOURCE` 的实现源码摘要。
    源码树不在时 `skip` 并说明原因——冻结目录本身仍由 `self_check()` 与常量断言覆盖，
    但「逐字一致」这一条只有在源码在场时才能证明，不能假装通过；
-2. **落库**（真实 PostgreSQL，走 `api_db` 夹具）：64 个 `$name` 资产头各挂一条
+2. **落库**（真实 PostgreSQL，走 `api_db` 夹具）：65 个 `$name` 资产头各挂一条
    `dfc_dcg_function_version` 精确版本；重复播种不重复插、不改已冻结版本。
 """
 
@@ -32,7 +32,7 @@ from dfc.store.pg import Database
 #: DCG 源码树的位置：默认与 DFC 同级（同机两个工程并排），可用 `DCG_SRC` 覆盖。
 DCG_ROOT = Path(os.environ.get("DCG_SRC", r"C:/Users/black/Desktop/WorkerSpace/DCG"))
 
-#: 64 个 canonical 身份（注册顺序）。
+#: 65 个 canonical 身份（注册顺序）。
 DCG_IDS = dcg_catalog.identities()
 #: 9 个引擎原语的名字（内置空间里除 DCG 函数之外的那批）。
 ENGINE_PRIMITIVE_OPS = {row[0] for row in operator_service.BUILTIN_OPERATORS}
@@ -58,14 +58,14 @@ def _dcg_import(module: str) -> Any:
 # ----------------------------------------------------------------------
 # 1. 目录自洽（不需要数据库）
 # ----------------------------------------------------------------------
-def test_self_check_reports_64_unique_identities():
-    """自检函数本身：64 个唯一身份，A 55 / B 6 / C 4，`$sort` 只算一次。"""
+def test_self_check_reports_65_unique_identities():
+    """自检函数本身：65 个唯一身份，A 55 / B 7 / C 4，`$sort` 只算一次。"""
     counts = dcg_catalog.self_check()
-    assert counts["identities"] == 64
-    assert (counts["class_a"], counts["class_b"], counts["class_c"]) == (55, 6, 4)
+    assert counts["identities"] == 65
+    assert (counts["class_a"], counts["class_b"], counts["class_c"]) == (55, 7, 4)
     assert counts["sort_overlap"] == 1
     assert counts["categories"] == 8
-    # 分类合计必须正好 64（设计 E.1.1 的 19/11/14/4/4/2/6/4）。
+    # 分类合计必须正好 65（设计 E.1.1 的 19/11/14/4/4/2/7/4，2.5.0 高阶类加 $groupby）。
     assert counts["per_category"] == {
         "cls_dcg_string": 19,
         "cls_dcg_number": 11,
@@ -73,17 +73,33 @@ def test_self_check_reports_64_unique_identities():
         "cls_dcg_logic": 4,
         "cls_dcg_aggregate": 4,
         "cls_dcg_datetime": 2,
-        "cls_dcg_higher_order": 6,
+        "cls_dcg_higher_order": 7,
         "cls_dcg_nondeterministic": 4,
     }
-    assert sum(counts["per_category"].values()) == 64
+    assert sum(counts["per_category"].values()) == 65
     assert counts["catalog_digest"] == dcg_catalog.catalog_digest()
+
+
+def test_registry_digest_matches_recorded_caliber():
+    """`REGISTRY_SHA256` 必须等于按记录口径复算的结果。
+
+    2.4.0 的旧摘要由历史导出器产生、形状不可复现（模块 docstring「摘要口径」），因此这里
+    锁的是**可复算口径**：`manifest_functions()` + 6 条别名 → `hash_json`。
+    """
+    from dfc.common import dcg_manifest
+
+    payload = dcg_catalog.manifest_registry_payload()
+    assert set(payload) == set(dcg_manifest.REGISTRY_PAYLOAD_KEYS)
+    assert len(payload["functions"]) == 65
+    assert all(set(entry) == set(dcg_manifest.FUNCTION_KEYS) for entry in payload["functions"])
+    assert dcg_manifest.hash_json(payload) == dcg_catalog.recompute_registry_sha256()
+    assert dcg_catalog.recompute_registry_sha256() == dcg_catalog.REGISTRY_SHA256
 
 
 def test_identities_are_canonical_and_never_bare_aliases():
     """身份必须是 canonical `$name`；裸名别名不另立身份（设计 :5015）。"""
     ops = list(DCG_IDS)
-    assert len(ops) == len(set(ops)) == 64
+    assert len(ops) == len(set(ops)) == 65
     for op in ops:
         assert op.startswith("$"), f"身份必须是 $name：{op!r}"
         assert op not in dcg_catalog.POLICY_BARE_CALL_ALIASES, f"裸名别名不建身份：{op!r}"
@@ -98,7 +114,7 @@ def test_identities_are_canonical_and_never_bare_aliases():
 def test_every_entry_is_actionable():
     """每项都要有显示名、签名、出参、约束、分类与实现摘要（不能是空壳）。"""
     names = [item.display_name for item in dcg_catalog.CATALOG]
-    assert len(set(names)) == 64, "显示名重复会让配置面板分不清两个函数"
+    assert len(set(names)) == 65, "显示名重复会让配置面板分不清两个函数"
     category_ids = {category.id for category in dcg_catalog.CATEGORIES}
     for item in dcg_catalog.CATALOG:
         assert item.op in item.signature
@@ -113,14 +129,14 @@ def test_every_entry_is_actionable():
 
 
 def test_frozen_whitelist_is_partitioned_as_designed():
-    """冻结白名单自身的分区：A 55 + (B 减 `$sort`) 5 + C 4 = 64。"""
+    """冻结白名单自身的分区：A 55 + (B 减 `$sort`) 6 + C 4 = 65。"""
     row = set(dcg_catalog.POLICY_ROW_FUNCS)
     higher = set(dcg_catalog.POLICY_HIGHER_ORDER)
     nondet = set(dcg_catalog.POLICY_NONDETERMINISTIC)
-    assert len(row) == 55 and len(higher) == 6 and len(nondet) == 4
+    assert len(row) == 55 and len(higher) == 7 and len(nondet) == 4
     assert row & higher == {"$sort"}
     assert row & nondet == higher & nondet == set()
-    assert len(row | higher | nondet) == 64
+    assert len(row | higher | nondet) == 65
 
 
 # ----------------------------------------------------------------------
@@ -133,7 +149,7 @@ def _skip_if_dcg_source_extended(policy: Any) -> None:
     if extra:
         version = getattr(_dcg_import("dcg"), "__version__", "unknown")
         pytest.skip(
-            f"DCG 源码（{version}）新增身份 {sorted(extra)}，DFC 冻结目录仍为 64 项；"
+            f"DCG 源码（{version}）新增身份 {sorted(extra)}，DFC 冻结目录仍为 65 项；"
             "待设计裁决后重新导出（见 docs/impl/文档与实现差异.md §2.4 待确认 1）"
         )
 
@@ -269,13 +285,13 @@ def _reseed(dsn: str) -> int:
     return support.run(go)
 
 
-def test_seed_writes_all_64_dcg_identities_into_builtin_space(api_db: str):
-    """64 个 `$name` 都在内置空间、都在自己的 DCG 业务分类下；9 个原语不是算子资产。"""
+def test_seed_writes_all_65_dcg_identities_into_builtin_space(api_db: str):
+    """65 个 `$name` 都在内置空间、都在自己的 DCG 业务分类下；9 个原语不是算子资产。"""
     snap = _snapshot(api_db)
     ops = {row["op"]: row for row in snap["ops"]}
 
     assert set(ops) == set(DCG_IDS), "C.1 原语只走 node_controls 配置入口，不登记为算子"
-    assert len(ops) == 64
+    assert len(ops) == 65
     for item in dcg_catalog.CATALOG:
         row = ops[item.op]
         assert row["category_id"] == item.category_id, f"{item.op} 挂错分类"
@@ -290,19 +306,19 @@ def test_seed_writes_all_64_dcg_identities_into_builtin_space(api_db: str):
 
 
 def test_dcg_versions_are_complete_unique_and_frozen(api_db: str):
-    """`dfc_dcg_function_version`：64 行、每身份恰好一行、绑定唯一、内容即冻结目录。"""
+    """`dfc_dcg_function_version`：65 行、每身份恰好一行、绑定唯一、内容即冻结目录。"""
     snap = _snapshot(api_db)
     rows = snap["dcg_versions"]
 
-    assert len(rows) == 64
-    assert len({row["op"] for row in rows}) == 64
+    assert len(rows) == 65
+    assert len({row["op"] for row in rows}) == 65
     assert {row["op"] for row in rows} == set(DCG_IDS)
     assert all(row["version"] == 1 for row in rows)
     assert all(row["callable_name"] == row["op"] for row in rows)
 
     # `uq_dcg_registry_binding (registry_version, registry_sha256, callable_name)` 的唯一性。
     bindings = {(row["registry_version"], row["registry_sha256"], row["callable_name"]) for row in rows}
-    assert len(bindings) == 64
+    assert len(bindings) == 65
 
     by_op = {item.op: item for item in dcg_catalog.CATALOG}
     for row in rows:
@@ -330,7 +346,7 @@ def test_operator_version_rows_mirror_the_frozen_catalog(api_db: str):
     snap = _snapshot(api_db)
     versions = {row["op"]: row for row in snap["versions"] if row["version"] == 1}
     assert set(versions) == set(DCG_IDS)
-    assert len(versions) == 64
+    assert len(versions) == 65
 
     for item in dcg_catalog.CATALOG:
         row = versions[item.op]
@@ -353,10 +369,10 @@ def test_reseeding_is_idempotent_and_never_rewrites_frozen_rows(api_db: str):
     second = _reseed(api_db)
     after = _snapshot(api_db)
 
-    assert first == second == 64, "返回值是内置空间的行数：64 个 DCG 函数资产"
+    assert first == second == 65, "返回值是内置空间的行数：65 个 DCG 函数资产"
     assert after == before
-    assert len(after["dcg_versions"]) == 64
-    assert len(after["versions"]) == 64
+    assert len(after["dcg_versions"]) == 65
+    assert len(after["versions"]) == 65
 
 
 def test_reseeding_does_not_overwrite_a_manually_touched_version(api_db: str):
@@ -386,11 +402,11 @@ def test_reseeding_does_not_overwrite_a_manually_touched_version(api_db: str):
     ).hexdigest()
 
 
-def test_list_operators_sees_64_builtin(api_db: str):
-    """`GET /operators?kind=builtin` 的服务层口径：64 项、键集不变、可按 DCG 分类筛。
+def test_list_operators_sees_65_builtin(api_db: str):
+    """`GET /operators?kind=builtin` 的服务层口径：65 项、键集不变、可按 DCG 分类筛。
 
     9 个引擎原语是画布能力（`node_controls` 配置入口），不是算子资产，因此
-    `kind=builtin` 只返回 64 个 DCG 函数身份。
+    `kind=builtin` 只返回 65 个 DCG 函数身份。
     """
 
     async def go() -> list[dict[str, Any]]:
@@ -405,7 +421,7 @@ def test_list_operators_sees_64_builtin(api_db: str):
 
     items = support.run(go)
     builtin = [item for item in items if item["kind"] == "builtin"]
-    assert len(builtin) == 64
+    assert len(builtin) == 65
     assert {item["op"] for item in builtin} == set(DCG_IDS)
     assert not (ENGINE_PRIMITIVE_OPS & {item["op"] for item in items}), "原语不得出现在算子列表"
     assert all(set(item) == set(operator_service.OPERATOR_ITEM_KEYS) for item in builtin)
@@ -419,7 +435,7 @@ def test_catalog_drift_is_reported_but_never_silently_repaired(api_db: str, capl
     """库里版本摘要与冻结目录不一致时：播声不改行，但必须留 warning。
 
     冻结行「顺手修」等于伪造历史（设计 :4819-4830）；不吱声又会让人以为库里的
-    64 个身份还对应当前 DCG 源码。所以判定只有一条：行**原样保留**，日志有话说。
+    65 个身份还对应当前 DCG 源码。所以判定只有一条：行**原样保留**，日志有话说。
     """
     absent_sha = "0" * 64
 
@@ -439,7 +455,7 @@ def test_catalog_drift_is_reported_but_never_silently_repaired(api_db: str, capl
     with caplog.at_level("WARNING", logger="dfc.services.operator.operator"):
         total, tampered = support.run(tamper_and_reseed)
 
-    assert total == 64
+    assert total == 65
     assert any(
         "不一致" in record.getMessage() and "$abs" in record.getMessage()
         for record in caplog.records

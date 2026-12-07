@@ -24,6 +24,18 @@ from dfc.runtime.operators.chain import compile_chain
 from dfc.runtime.operators.types import Schema
 from dfc.runtime.step.plan import StepPlan, TransformPlan
 from dfc.runtime.worker import ipc, lookup
+from rt_ports import PORTS
+
+
+def _pin(
+    version: str = "rv-1",
+    resource: str = "rs-1",
+    *,
+    base: str = "dim_customer",
+    table: str = "customer",
+) -> dict[str, str]:
+    """一条精确四键冻结绑定（设计 `数织云DFC架构设计.md:320`）。"""
+    return {"version_id": version, "resource_id": resource, "base": base, "table": table}
 
 _LOOKUP_SPEC: dict[str, Any] = {
     "op": "lookup",
@@ -66,9 +78,9 @@ def _plan() -> StepPlan:
     )
 
 
-def _router(rows: Any = None, *, pins: dict[str, str] | None = None) -> lookup.LookupRouter:
+def _router(rows: Any = None, *, pins: dict[str, Any] | None = None) -> lookup.LookupRouter:
     return lookup.LookupRouter(
-        _Provider(rows), pins if pins is not None else {"dim_customer": "rv-1"}
+        _Provider(rows), pins if pins is not None else {"dim_customer": _pin()}
     )
 
 
@@ -114,14 +126,14 @@ def test_unknown_base_is_unfrozen_not_empty_table() -> None:
 
 def test_router_passes_the_frozen_version_and_returns_rows() -> None:
     provider = _Provider([{"region": "east"}, {"region": "north"}])
-    router = lookup.LookupRouter(provider, {"dim_customer": "rv-9"})
+    router = lookup.LookupRouter(provider, {"dim_customer": _pin("rv-9", "rs-9")})
     assert router("dim_customer", "customer", 1) == [{"region": "east"}, {"region": "north"}]
     assert provider.calls == [("rv-9", "dim_customer", "customer", 1)]
     assert router.calls == 1
 
 
 def test_provider_none_result_is_a_protocol_error() -> None:
-    router = lookup.LookupRouter(_Provider(rows=None), {"dim_customer": "rv-1"})
+    router = lookup.LookupRouter(_Provider(rows=None), {"dim_customer": _pin()})
     # rows=None 会被桩当成「默认行」；这里显式让 provider 返回 None
     router.provider = _Provider()
     router.provider.rows = None
@@ -133,7 +145,7 @@ def test_provider_none_result_is_a_protocol_error() -> None:
 def test_provider_index_marker_is_reported_as_index_absent() -> None:
     router = lookup.LookupRouter(
         _Provider(error=RuntimeError("resource rv-1 table customer: index_absent")),
-        {"dim_customer": "rv-1"},
+        {"dim_customer": _pin()},
     )
     with pytest.raises(lookup.LookupUnavailable) as excinfo:
         router("dim_customer", "customer", 1)
@@ -144,7 +156,8 @@ def test_resolver_factory_returns_the_resource_layer_builder() -> None:
     """b3 已交付：工厂拿到的就是 `dfc/services/resource/lookup.py::build_resolver`。"""
     from dfc.services.resource import lookup as resource_lookup
 
-    assert lookup.resolver_factory() is resource_lookup.build_resolver
+    # ports 把它挂成 `_Lookup` 的成员，取到的是 bound method；按底层函数比身份。
+    assert lookup.resolver_factory(PORTS).__func__ is resource_lookup.build_resolver
 
 
 def test_resource_layer_reason_is_translated_to_our_kind() -> None:
@@ -155,22 +168,30 @@ def test_resource_layer_reason_is_translated_to_our_kind() -> None:
             super().__init__(reason)
             self.reason = reason
 
-    def factory(db: Any, version: str, *, resource_id: str = "") -> Any:
+    def factory(db: Any, version: str, *, resource_id: str = "", **_: Any) -> Any:
         raise _Reason("这个冻结版本没有冻结任何 lookup 索引（物化时未声明 index_specs）")
 
     with pytest.raises(lookup.LookupUnavailable) as excinfo:
-        asyncio.run(lookup.open_provider(None, [{"version_id": "rv-1", "resource_id": "rs-1"}], factory=factory))
+        asyncio.run(
+            lookup.open_provider(
+                None, [_pin()], ports=PORTS, factory=factory
+            )
+        )
     assert excinfo.value.kind == lookup.KIND_INDEX_ABSENT
     assert "rv-1" in excinfo.value.message
 
 
 def test_open_provider_treats_missing_version_row_as_unfrozen() -> None:
     """`build_resolver` 返回 None 的含义是「版本行不存在」，不是「有版本但没索引」。"""
-    def factory(db: Any, version: str, *, resource_id: str = "") -> Any:
+    def factory(db: Any, version: str, *, resource_id: str = "", **_: Any) -> Any:
         return None
 
     with pytest.raises(lookup.LookupUnavailable) as excinfo:
-        asyncio.run(lookup.open_provider(None, [{"version_id": "rv-1", "resource_id": "rs-1"}], factory=factory))
+        asyncio.run(
+            lookup.open_provider(
+                None, [_pin()], ports=PORTS, factory=factory
+            )
+        )
     assert excinfo.value.kind == lookup.KIND_UNFROZEN
     assert "查不到" in excinfo.value.message
 
@@ -179,12 +200,12 @@ def test_binding_without_resource_id_is_refused_before_any_io() -> None:
     """只给版本号的绑定必须当场拒绝：资源层要求「资源号 + 版本号」一起查。"""
     built: list[str] = []
 
-    def factory(db: Any, version: str, *, resource_id: str = "") -> Any:
+    def factory(db: Any, version: str, *, resource_id: str = "", **_: Any) -> Any:
         built.append(version)
         return object()
 
     with pytest.raises(lookup.LookupUnavailable) as excinfo:
-        asyncio.run(lookup.open_provider(None, ["rv-1"], factory=factory))
+        asyncio.run(lookup.open_provider(None, ["rv-1"], ports=PORTS, factory=factory))
     assert excinfo.value.kind == lookup.KIND_UNFROZEN
     assert "resource_id" in excinfo.value.message
     assert built == []  # 拒绝发生在打开解析器之前，不留半开的产物句柄
@@ -193,7 +214,7 @@ def test_binding_without_resource_id_is_refused_before_any_io() -> None:
 def test_open_provider_dispatches_by_version() -> None:
     built: list[str] = []
 
-    def factory(db: Any, version: str, *, resource_id: str = "") -> Any:
+    def factory(db: Any, version: str, *, resource_id: str = "", **_: Any) -> Any:
         built.append(version)
         return type(
             "R", (), {"lookup": lambda self, base, table, key: [{"v": version}]}
@@ -203,9 +224,10 @@ def test_open_provider_dispatches_by_version() -> None:
         lookup.open_provider(
             None,
             [
-                {"version_id": "rv-1", "resource_id": "rs-1"},
-                {"version_id": "rv-2", "resource_id": "rs-2"},
+                _pin("rv-1", "rs-1"),
+                _pin("rv-2", "rs-2"),
             ],
+            ports=PORTS,
             factory=factory,
         )
     )
@@ -269,12 +291,15 @@ def test_lookup_op_gets_columns_through_the_router() -> None:
 def test_open_provider_awaits_an_async_builder() -> None:
     """b3 的 `build_resolver` 是 `async def`：`open_provider` 必须 await 它。"""
 
-    async def factory(db: Any, version: str, *, resource_id: str = "") -> Any:
+    async def factory(db: Any, version: str, *, resource_id: str = "", **_: Any) -> Any:
         return type("R", (), {"lookup": lambda self, base, table, key: [{"v": version}]})()
 
     provider = asyncio.run(
         lookup.open_provider(
-            None, [{"version_id": "rv-9", "resource_id": "rs-9"}], factory=factory
+            None,
+            [_pin("rv-9", "rs-9")],
+            ports=PORTS,
+            factory=factory,
         )
     )
     assert provider.lookup("rv-9", "dim_customer", "customer", 1) == [{"v": "rv-9"}]

@@ -454,40 +454,44 @@ def _readiness(*, ready=True, node_status="active", isolation=None, drop_depende
 
 
 CURRENT_UNKNOWN = {
+    # 现行 readiness 投影：只有 state，不带自由 detail（可观测性 §5 / 接口契约 §9.17）。
     "state": "unknown",
-    "detail": "worker 运行在 NODE 主机、由节点 OS/servicectl 监管，控制面不观测其进程",
 }
 
 
-def test_probe_current_unknown_fails_with_os_evidence_hint():
+def test_probe_current_unknown_is_contract_pass_but_not_isolation_proof():
+    """现行 readiness（未知/信息项）符合投影合同，但结论必须写明隔离未验证。"""
     assessment = probe.assess(_readiness(isolation=CURRENT_UNKNOWN))
-    assert not assessment.ok
-    assert "worker_isolation_known" in {c.name for c in assessment.checks if not c.ok}
-    assert "NODE 侧" in assessment.message
-
-
-def test_probe_ok_with_detail_passes():
-    payload = _readiness(isolation={"state": "ok", "detail": "worker.service disabled; pid absent"})
-    assessment = probe.assess(payload)
     assert assessment.ok, assessment.message
+    assert assessment.isolation_verified is False
+    assert "隔离未验证" in assessment.message
+    assert "节点准入" in assessment.message
 
 
-@pytest.mark.parametrize("state", ["isolated", "verified", "OK"])
-def test_probe_accepts_known_pass_states(state):
-    payload = _readiness(isolation={"state": state, "detail": "evidence"})
-    assert probe.assess(payload).ok
+def test_probe_rejects_affirmative_self_reported_state():
+    """自报 ok/isolated/verified 不是合同值：改枚举不能规避「未观测」。"""
+    payload = _readiness(isolation={"state": "ok", "detail": "worker.service disabled"})
+    assessment = probe.assess(payload)
+    assert not assessment.ok
+    assert "worker_isolation_registered" in {c.name for c in assessment.checks if not c.ok}
+
+
+@pytest.mark.parametrize("state", ["isolated", "verified", "OK", "weird"])
+def test_probe_rejects_states_outside_the_registered_set(state):
+    payload = _readiness(isolation={"state": state})
+    assessment = probe.assess(payload)
+    assert not assessment.ok
+    assert "worker_isolation_registered" in {c.name for c in assessment.checks if not c.ok}
 
 
 @pytest.mark.parametrize(
     "payload,failed_check",
     [
-        (_readiness(isolation={"state": "ok", "detail": ""}), "worker_isolation_detail"),
+        (_readiness(isolation={"state": "unknown", "detail": "x"}), "worker_isolation_projection_keys"),
         (_readiness(isolation=None), "worker_isolation_present"),
         (_readiness(isolation={"detail": "no state"}), "worker_isolation_present"),
-        (_readiness(isolation={"state": "weird", "detail": "x"}), "worker_isolation_known"),
-        (_readiness(isolation={"state": "error", "detail": "x"}), "worker_isolation_known"),
-        (_readiness(ready=False, isolation={"state": "ok", "detail": "x"}), "ready"),
-        (_readiness(node_status="stale", isolation={"state": "ok", "detail": "x"}), "node_role_active"),
+        (_readiness(ready=False, isolation=CURRENT_UNKNOWN), "ready"),
+        (_readiness(node_status="stale", isolation=CURRENT_UNKNOWN), "node_role_active"),
     ],
 )
 def test_probe_rejects_incomplete_or_contradictory_evidence(payload, failed_check):
@@ -503,23 +507,23 @@ def test_probe_unwraps_503_data_envelope():
     assert any(c.name == "ready" and not c.ok for c in assessment.checks)
 
 
-def test_probe_cli_from_file_unknown_returns_fail(tmp_path):
+def test_probe_cli_from_file_unknown_is_contract_pass_with_unverified_note(tmp_path):
     path = tmp_path / "readiness.json"
     path.write_text(json.dumps(_readiness(isolation=CURRENT_UNKNOWN)), encoding="utf-8")
     out = io.StringIO()
     code = probe.main(["--from-file", str(path)], out=out)
-    assert code == probe.EXIT_FAIL
+    assert code == probe.EXIT_OK
     text = out.getvalue()
-    assert "worker_isolation" in text and "NODE 侧" in text
+    assert "隔离未验证" in text and "NOT VERIFIED" in text
 
 
-def test_probe_cli_from_file_ok_returns_zero(tmp_path):
+def test_probe_cli_from_file_self_report_returns_fail(tmp_path):
     path = tmp_path / "readiness.json"
     path.write_text(
         json.dumps(_readiness(isolation={"state": "ok", "detail": "worker process absent"})),
         encoding="utf-8",
     )
-    assert probe.main(["--from-file", str(path)], out=io.StringIO()) == probe.EXIT_OK
+    assert probe.main(["--from-file", str(path)], out=io.StringIO()) == probe.EXIT_FAIL
 
 
 def test_probe_print_criteria_documents_unknown_rule():

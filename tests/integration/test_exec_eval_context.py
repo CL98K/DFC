@@ -20,6 +20,8 @@
 
 from __future__ import annotations
 
+from rt_ports import PORTS
+
 import re
 
 import pytest
@@ -193,7 +195,7 @@ def test_build_plan_refuses_an_execution_without_eval_context(monkeypatch: pytes
     with pytest.raises(placement.PlacementError) as excinfo:
         support.run(
             lambda: placement.build_plan(
-                None, execution_id="exe_o09_missing", step_id="s1", node_id="n1"
+                None, execution_id="exe_o09_missing", step_id="s1", node_id="n1", ports=PORTS
             )
         )
 
@@ -214,7 +216,7 @@ def test_legacy_fallback_needs_an_explicit_switch(monkeypatch: pytest.MonkeyPatc
     try:
         support.run(
             lambda: placement.build_plan(
-                None, execution_id="exe_o09_legacy2", step_id="s1", node_id="n1"
+                None, execution_id="exe_o09_legacy2", step_id="s1", node_id="n1", ports=PORTS
             )
         )
     except placement.PlacementError as exc:

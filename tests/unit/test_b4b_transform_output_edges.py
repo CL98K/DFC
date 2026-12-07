@@ -13,6 +13,8 @@
 
 from __future__ import annotations
 
+from rt_ports import PORTS
+
 import asyncio
 from types import SimpleNamespace
 
@@ -54,7 +56,7 @@ _OUT_EDGE = {"from": STEP_ID, "to": "k1", "role": ROLE_STREAM}
 
 def test_declared_output_edges_come_from_frozen_snapshot() -> None:
     snapshot = _snapshot(topic_out="dfc.run_{execution_id}.t1", edges=[_IN_EDGE, _OUT_EDGE])
-    assert placement.declared_output_edges(snapshot, STEP_ID, EXECUTION_ID) == [
+    assert placement.declared_output_edges(snapshot, STEP_ID, EXECUTION_ID, ports=PORTS) == [
         subject_for(EXECUTION_ID, STEP_ID, runner.OUTPUT_EDGE)
     ]
 
@@ -62,13 +64,13 @@ def test_declared_output_edges_come_from_frozen_snapshot() -> None:
 def test_load_step_declares_no_output_edge() -> None:
     snapshot = _snapshot(topic_out="dfc.run_{execution_id}.t1", edges=[_IN_EDGE, _OUT_EDGE])
     # 装载步骤把数据写进目标库，不往总线发块：`topic_out` 在快照里恒为 None。
-    assert placement.declared_output_edges(snapshot, "k1", EXECUTION_ID) == []
+    assert placement.declared_output_edges(snapshot, "k1", EXECUTION_ID, ports=PORTS) == []
 
 
 def test_missing_topic_out_with_frozen_edge_is_rejected() -> None:
     snapshot = _snapshot(topic_out=None, edges=[_IN_EDGE, _OUT_EDGE])
     with pytest.raises(placement.PlacementError) as excinfo:
-        placement.declared_output_edges(snapshot, STEP_ID, EXECUTION_ID)
+        placement.declared_output_edges(snapshot, STEP_ID, EXECUTION_ID, ports=PORTS)
     assert excinfo.value.kind == "output_undeclared"
 
 
@@ -76,7 +78,7 @@ def test_topic_out_without_frozen_edge_is_rejected() -> None:
     # 声明了输出主题，但冻结拓扑里没有任何下游 stream 边 → 多出来的声明，不是偶发。
     snapshot = _snapshot(topic_out="dfc.run_{execution_id}.t1", edges=[_IN_EDGE])
     with pytest.raises(placement.PlacementError) as excinfo:
-        placement.declared_output_edges(snapshot, STEP_ID, EXECUTION_ID)
+        placement.declared_output_edges(snapshot, STEP_ID, EXECUTION_ID, ports=PORTS)
     assert excinfo.value.kind == "output_edge_missing"
 
 

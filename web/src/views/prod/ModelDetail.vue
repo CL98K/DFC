@@ -230,12 +230,22 @@
                   <span class="field-label">标题</span>
                   <el-input v-if="canWrite" :model-value="selected.title" size="small" class="grow" placeholder="给节点起个名字" @input="setNodeTitle" />
                   <b v-else class="grow">{{ selected.title || '—' }}</b>
+                  <!-- 算子节点的版本选择上移到基本信息（用户 13:49 指定：算子配置不另出卡） -->
+                  <template v-if="selType === 'operator'">
+                    <span class="field-label">版本</span>
+                    <el-select v-if="canWrite && currentOp(selected)" :model-value="currentOpVersion(selected)" size="small" class="ver-select grow" placeholder="版本" @change="setNodeOperatorVersion">
+                      <el-option v-for="v in operatorVersions" :key="v.value" :label="v.label" :value="v.value" />
+                    </el-select>
+                    <b v-else-if="currentOp(selected)" class="grow">v{{ currentOpVersion(selected) }}</b>
+                    <span v-else class="dim small">未绑定算子</span>
+                  </template>
                   <template v-if="canEditNote">
                     <span class="field-label">说明</span>
                     <el-input v-if="canWrite" :model-value="selected.spec?.note" size="small" class="grow" placeholder="可选：这个节点负责什么" @input="setNodeNote" />
                     <b v-else class="grow">{{ selected.spec?.note || '—' }}</b>
                   </template>
                 </div>
+                <el-alert v-if="operatorSpecError" :title="operatorSpecError" type="error" :closable="false" class="mt8" />
               </div>
             </section>
 
@@ -325,6 +335,7 @@
                 </div>
               </section>
 
+              
               <section class="cfg-card">
                 <div class="cfg-card-head">
                   <span class="cfg-card-title">结构定义</span>
@@ -334,7 +345,7 @@
                   <!-- 配置面板只放只读缩略图；结构树在抽屉里的独立画布上编辑（用户 21:33：平铺列表升级为结构树） -->
                   <!-- 缩略图统一带根 $：没字段时也显示根，空态不再提示「生成」（用户 22:45 第 1、3 点） -->
                   <div class="ft-thumb" @click="openTree">
-                    <FieldTreeCanvas :nodes="fieldRows" compact with-root />
+                    <FieldTreeCanvas :nodes="fieldRows" with-root class="ft-thumb-tree" />
                     <span v-if="canWrite" class="ft-thumb-tip">编辑结构</span>
                   </div>
                   <!-- 说明文字移到缩略图下方（用户 23:00）；列标题与取样来源不再展示（22:56 第 2、3 点） -->
@@ -345,28 +356,6 @@
 
             <!-- 算子节点：入参/出参带含义（设计 §4.2：算子只回填七属性结构 + 参数取值） -->
             <template v-if="selType === 'operator'">
-              <section class="cfg-card">
-                <div class="cfg-card-head">
-                  <span class="cfg-card-title">算子</span>
-                  <span class="cfg-card-desc">来自已发布算子库</span>
-                </div>
-                <div class="cfg-card-body">
-                  <div class="form-grid">
-                    <span class="field-label">算子</span>
-                    <el-select :model-value="currentOp(selected)" size="small" class="op-select" placeholder="不使用算子" clearable :disabled="!canWrite" @change="setNodeOperator">
-                      <el-option v-for="o in operatorOptions" :key="o.value" :label="o.label" :value="o.value" />
-                    </el-select>
-                    <span class="field-label">版本</span>
-                    <el-select v-if="currentOp(selected)" :model-value="currentOpVersion(selected)" size="small" class="ver-select" placeholder="版本" :disabled="!canWrite" @change="setNodeOperatorVersion">
-                      <el-option v-for="v in operatorVersions" :key="v.value" :label="v.label" :value="v.value" />
-                    </el-select>
-                    <span v-else class="dim small">先选算子</span>
-                  </div>
-                  <div v-if="canWrite && !operatorOptions.length" class="panel-hint">还没有已发布算子，可稍后再选。</div>
-                  <el-alert v-if="operatorSpecError" :title="operatorSpecError" type="error" :closable="false" class="mt8" />
-                </div>
-              </section>
-
               <section class="cfg-card">
                 <div class="cfg-card-head">
                   <span class="cfg-card-title">入参</span>
@@ -465,110 +454,57 @@
                 </div>
               </section>
 
-              <section class="cfg-card">
-                <div class="cfg-card-head">
-                  <span class="cfg-card-title">高级</span>
-                  <span class="cfg-card-desc">表达式参考</span>
-                </div>
-                <div class="cfg-card-body">
-                  <div class="cfg-advanced-row">
-                    <span class="field-label">表达式写法</span>
-                    <el-popover placement="left-start" :width="380" trigger="click" :teleported="false">
-                      <template #reference>
-                        <el-button size="small">可用函数清单（{{ exprFunctionCount }} 个）</el-button>
-                      </template>
-                      <div class="expr-pop">
-                        <div class="expr-pop-head">
-                          <span class="expr-pop-title">表达式函数 · {{ exprFunctionCount }} 个</span>
-                          <el-input v-model="exprQuery" size="small" class="expr-pop-search" placeholder="搜索函数" clearable />
-                        </div>
-                        <div class="expr-pop-body">
-                          <div v-for="g in exprGroupsFiltered" :key="g.key" class="expr-group">
-                            <div class="expr-group-title">
-                              <span>{{ g.label }}</span>
-                              <span v-if="g.pending" class="expr-flag">暂未开放</span>
-                              <span v-if="g.nondeterministic" class="expr-flag">非确定</span>
-                              <span class="dim small">{{ g.items.length }}</span>
-                            </div>
-                            <div class="expr-group-hint">{{ g.hint }}</div>
-                            <div v-for="fn in g.items" :key="fn.name" class="expr-fn expr-fn-static">
-                              <span class="mono">{{ fn.sig }}</span>
-                              <span class="expr-fn-doc">{{ fn.doc }}</span>
-                            </div>
-                          </div>
-                        </div>
-                      </div>
-                    </el-popover>
-                  </div>
-                </div>
-              </section>
             </template>
 
             <!-- 虚拟表：唯一字段定义点；列表只显 标识/类型/含义，细节进弹窗 -->
             <template v-if="selType === 'vtable'">
               <section class="cfg-card">
                 <div class="cfg-card-head">
-                  <span class="cfg-card-title">表结构</span>
-                  <span class="cfg-card-desc">{{ fieldRows.length }} 列</span>
+                  <span class="cfg-card-title">结构定义</span>
+                  <span class="cfg-card-tools">
+                    <span class="cfg-card-desc">{{ fieldRows.length }} 列</span>
+                    <el-button v-if="canWrite" size="small" @click="structDialogOpen = true">编辑结构</el-button>
+                  </span>
                 </div>
                 <div class="cfg-card-body">
-                  <div class="panel-hint">虚拟表是唯一字段定义点：七属性在「详细」里编辑；列可由数据源引用后再自定义。</div>
                   <div class="cols-wrap">
                     <table class="cols-table struct-table">
                       <thead>
                         <tr>
-                          <th class="c-name">标识 / 含义</th>
+                          <th class="c-name">字段名</th>
                           <th class="c-type">类型</th>
-                          <th class="c-del" />
+                          <th class="c-biz">含义</th>
+                          <th class="c-default">默认值</th>
+                          <th class="c-sample">样例</th>
+                          <th class="c-null">可空</th>
+                          <th class="c-pk">主键</th>
                         </tr>
                       </thead>
                       <tbody>
                         <tr v-for="(f, i) in fieldRows" :key="i" class="cols-main">
-                          <td>
-                            <span class="col-name">
-                              <span class="mono">{{ f.name || '未命名' }}</span>
-                              <span class="col-meaning">{{ f.business_name || '—' }}</span>
-                            </span>
-                          </td>
-                          <td><span class="dim small">{{ fieldTypeLabel(f.type) }}</span></td>
-                          <td class="ctr nowrap">
-                            <el-button link size="small" @click="openFieldDetail(i)">详细</el-button>
-                            <el-button v-if="canWrite" link size="small" @click="removeField(i)">移除</el-button>
-                          </td>
+                          <td><span class="mono ell" :title="f.name">{{ f.name || '未命名' }}</span></td>
+                          <td><span class="dim small ell">{{ fieldTypeLabel(f.type) }}</span></td>
+                          <td><span class="col-meaning" :title="f.business_name">{{ f.business_name || '—' }}</span></td>
+                          <td><span class="dim small mono ell" :title="f.default">{{ f.default === '' ? '—' : f.default }}</span></td>
+                          <td><span class="dim small ell" :title="f.sample">{{ f.sample || '—' }}</span></td>
+                          <td><span class="dim small">{{ f.nullable ? '可空' : '必填' }}</span></td>
+                          <td class="ctr"><span class="dim small">{{ f.key ? '是' : '—' }}</span></td>
                         </tr>
                       </tbody>
                     </table>
-                    <div v-if="!fieldRows.length" class="cfg-empty">还没有列；可以引用数据源或直接加一列。</div>
-                  </div>
-                  <div v-if="canWrite" class="cfg-btn-row">
-                    <el-button size="small" :loading="dsColumnsLoading" @click="openVtableRef">引用数据源</el-button>
-                    <el-button size="small" @click="addField">+ 列</el-button>
+                    <div v-if="!fieldRows.length" class="cfg-empty">还没有列；点右上「编辑结构」加列或引用数据源。</div>
                   </div>
                 </div>
               </section>
 
-              <section class="cfg-card">
-                <div class="cfg-card-head">
-                  <span class="cfg-card-title">主键与索引</span>
-                  <span class="cfg-card-desc">spec.pk_index</span>
-                </div>
-                <div class="cfg-card-body">
-                  <div class="panel-hint">主键唯一标识一行（写成字段的 key 标记）；lookup 索引供 DCG lookup 定位，可组合多字段。</div>
-                  <div class="form-grid">
-                    <span class="field-label">主键</span>
-                    <el-select v-model="primaryKeyDraft" multiple collapse-tags filterable size="small" placeholder="选主键字段，可多选" :disabled="!canWrite" @change="applyPrimaryKey">
-                      <el-option v-for="c in namedFieldRows" :key="c.name" :label="c.name" :value="c.name" />
-                    </el-select>
-                    <span class="field-label">lookup 索引</span>
-                    <el-select v-model="pkIndexDraft.columns" multiple collapse-tags filterable size="small" placeholder="选索引字段，可多选" :disabled="!canWrite" @change="applyPkIndex">
-                      <el-option v-for="c in namedFieldRows" :key="c.name" :label="c.name" :value="c.name" />
-                    </el-select>
-                    <span class="field-label">索引类型</span>
-                    <div class="readonly">lookup（写进 spec.pk_index.type）</div>
-                  </div>
-                  <div class="panel-hint">契约里 vtable.spec 只收 fields / columns / pk_index / cleaning / source / note，一个节点只有一个 lookup 索引；要多索引得先改契约。</div>
-                </div>
-              </section>
+              <!-- 主键与索引：唯一形状 dfc-vtable-index-v1；卡片/弹框/校验都在 PkIndexPanel 内，
+                   保存时由 applyPkIndexEdit 派生字段 key/index 并落 spec.pk_index -->
+              <PkIndexPanel
+                :spec="currentSpec"
+                :columns="fieldRows"
+                :can-write="canWrite"
+                @save="applyPkIndexEdit"
+              />
             </template>
 
             <!-- 资源表：只引用资源版本（四键闭集）；数据源只作引导 -->
@@ -766,6 +702,8 @@
         </el-select>
         <span class="field-label">含义</span>
         <el-input v-model="fieldDetail.draft.business_name" size="small" placeholder="业务含义" />
+        <span class="field-label">样例</span>
+        <el-input v-model="fieldDetail.draft.sample" size="small" maxlength="200" placeholder="示例值（仅说明，不参与校验）" />
         <span class="field-label">可空</span>
         <el-checkbox v-model="fieldDetail.draft.nullable" size="small">允许为空</el-checkbox>
         <span class="field-label">默认值</span>
@@ -804,6 +742,49 @@
     </el-dialog>
 
     <!-- 虚拟表：引用数据源表结构 -->
+    <el-dialog v-model="structDialogOpen" title="编辑结构" width="min(1000px, 94vw)" :close-on-click-modal="false" append-to-body>
+      <div class="panel-hint">字段名/类型/含义/默认值/样例都在这里改；改完点「完成」，面板回到查看态。</div>
+      <div class="cols-wrap">
+        <table class="cols-table struct-table">
+          <thead>
+            <tr>
+              <th class="c-name">字段名</th>
+              <th class="c-type">类型</th>
+              <th class="c-biz">含义</th>
+              <th class="c-default">默认值</th>
+              <th class="c-sample">样例</th>
+              <th class="c-null">可空</th>
+              <th class="c-pk">主键</th>
+              <th class="c-del" />
+            </tr>
+          </thead>
+          <tbody>
+            <tr v-for="(f, i) in fieldRows" :key="i" class="cols-main">
+              <td><span class="mono ell" :title="f.name">{{ f.name || '未命名' }}</span></td>
+              <td><span class="dim small ell">{{ fieldTypeLabel(f.type) }}</span></td>
+              <td><span class="col-meaning" :title="f.business_name">{{ f.business_name || '—' }}</span></td>
+              <td><span class="dim small mono ell" :title="f.default">{{ f.default === '' ? '—' : f.default }}</span></td>
+              <td><span class="dim small ell" :title="f.sample">{{ f.sample || '—' }}</span></td>
+              <td><span class="dim small">{{ f.nullable ? '可空' : '必填' }}</span></td>
+              <td class="ctr"><span class="dim small">{{ f.key ? '是' : '—' }}</span></td>
+              <td class="ctr nowrap">
+                <el-button link size="small" @click="openFieldDetail(i)">详细</el-button>
+                <el-button link size="small" @click="removeField(i)">移除</el-button>
+              </td>
+            </tr>
+          </tbody>
+        </table>
+        <div v-if="!fieldRows.length" class="cfg-empty">还没有列；可以引用数据源或直接加一列。</div>
+      </div>
+      <div class="cfg-btn-row">
+        <el-button size="small" :loading="dsColumnsLoading" @click="openVtableRef">引用数据源</el-button>
+        <el-button size="small" @click="addField">+ 列</el-button>
+      </div>
+      <template #footer>
+        <el-button size="small" type="primary" @click="structDialogOpen = false">完成</el-button>
+      </template>
+    </el-dialog>
+
     <el-dialog v-model="vtableRef.visible" title="引用数据源表结构" width="560px" :close-on-click-modal="false">
       <div class="panel-hint">选表后把列与类型写进虚拟表；已存在同名字段会跳过，引用后仍可在「详细」里自定义。</div>
       <div class="form-grid">
@@ -1173,8 +1154,8 @@ import { useRoute } from 'vue-router'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import ErrorAlert from '@/components/prod/ErrorAlert.vue'
 import GraphCanvas from '@/canvas/GraphCanvas.vue'
-import ModelNodeCard from '@/canvas/ModelNodeCard.vue'
 import FieldTreeCanvas from '@/components/FieldTreeCanvas.vue'
+import ModelNodeCard from '@/canvas/ModelNodeCard.vue'
 import FieldTreeEditor from '@/components/FieldTreeEditor.vue'
 import { buildFromSample, countNodes, fromSpecNodes, nextNodeKey, recomputePaths, serializeTree } from './inputTree.js'
 import { nodeTypeColor, nodeTypeLabel as canvasNodeTypeLabel } from '@/canvas/nodeTypes.js'
@@ -1208,6 +1189,9 @@ import {
   listDatasourceTables,
   previewDatasourceTable,
 } from '@/api/datasources'
+// 虚拟表主键与索引：唯一形状 dfc-vtable-index-v1（契约 :1007-1050），纯函数另测
+import PkIndexPanel from './vtable/PkIndexPanel.vue'
+import { pkIndexSaveProblems, projectSpecFields, projectionSets } from './vtable/pkIndex.js'
 
 const route = useRoute()
 const session = useSession()
@@ -1364,10 +1348,8 @@ const fieldRows = ref([])
 // 输入结构树：fieldRows 就是树的根节点列表（children 递归），缩略图与抽屉共用这一个数组
 const treeOpen = ref(false)
 const fieldCount = computed(() => countNodes(fieldRows.value))
-const branchPorts = ref([])
 
-// 虚拟表主键索引（供 DCG lookup 用）：{ columns: [列标识], type: 'lookup' }
-const pkIndexDraft = ref({ columns: [], type: 'lookup' })
+const branchPorts = ref([])
 
 // 输入节点的测试样例：spec.samples = [{ 字段: 值 }]（契约 :913，行数/体积上限见 SAMPLE_MAX_*）
 const testDataDraft = ref('')
@@ -1388,9 +1370,6 @@ const panelTitle = computed(() => {
   if (!sel) return ''
   return `${nodeTypeLabel(sel.type)} · ${sel.id}`
 })
-
-// 列定义表里能被主键索引挑到的列（只认已填标识的列）
-const namedFieldRows = computed(() => fieldRows.value.filter((f) => String(f.name || '').trim()))
 
 // 资源表节点的索引字段候选：数据字典来源用版本列名，数据源来源用表结构列名
 const resourceFieldNames = computed(() => {
@@ -1516,6 +1495,10 @@ const panelBodyRef = ref(null)
 watch(() => selectedId.value, () => nextTick(() => { if (panelBodyRef.value) panelBodyRef.value.scrollTop = 0 }))
 // 面板分支一律走归一化后的类型：旧模型的 source/schema/transform/... 也落到新面板上
 const selType = computed(() => normalizeNodeType(selected.value?.type) || '')
+// 虚拟表「主键与索引」卡直接读当前节点 spec（只读；写入统一走 applyPkIndexEdit）
+const currentSpec = computed(() =>
+  selected.value && selected.value.spec && typeof selected.value.spec === 'object' ? selected.value.spec : {},
+)
 // ── 发布前本地预检 ────────────────────────────────────────────────────────
 // 形状判据只有一套：直接复用 canvasKit.graphProblems（与后端 model._structure_problems 同源，
 // 文案也一致）。这里只补它不报的三条「缺节点」完整性判定——后端在 publish._canvas_problem 里报，
@@ -1908,6 +1891,19 @@ function specOf(node) {
 // 取数口径与 dfc/build/compiler.py 一致：vtable / input / output 读 spec.fields；
 // operator 读 spec.ops（或 spec.operators），缺省时读 spec.op + spec.params 的参数名。
 function declaredInputFields(spec) {
+  const ioRows = ioStructureToRows(spec && spec.structure)
+  if (ioRows) {
+    const out = []
+    const walk = (rows) => {
+      for (const r of rows || []) {
+        if (!r) continue
+        if (isIoComplex(r)) walk(r.children)
+        else if (String(r.name || '').trim()) out.push({ name: String(r.name).trim(), type: String(r.type || ''), note: '' })
+      }
+    }
+    walk(ioRows)
+    return out
+  }
   const raw = Array.isArray(spec.fields)
     ? spec.fields
     : (spec.fields && Array.isArray(spec.fields.fields) ? spec.fields.fields : [])
@@ -2573,6 +2569,8 @@ function draftNodesPayload() {
       const value = spec[key]
       if (value && typeof value === 'object' && !Object.keys(value).length) delete spec[key]
     }
+    // 虚拟表：pk_index 是字段 key/index 的唯一来源，提交前按组单向投影（旧形状由保存门禁拦下）
+    if (String(node.type) === 'vtable') projectSpecFields(spec)
     return { ...node, spec }
   })
 }
@@ -2581,11 +2579,11 @@ function draftNodesPayload() {
 const SPEC_ALLOWED = {
   // 与后端 dfc/services/model/model.py:184 SPEC_KEYS_BY_TYPE 逐字一致
   start: ['fields', 'samples', 'params', 'note'],
-  input: ['fields', 'samples', 'note'],
+  input: ['structure', 'mapping', 'samples', 'note'],
   vtable: ['fields', 'columns', 'pk_index', 'cleaning', 'source', 'note'],
   resource: ['resource_id', 'resource_version_id', 'sha256', 'alias'],
   operator: ['operator_ref', 'param_bindings', 'param_values', 'branches', 'note'],
-  output: ['fields', 'note'],
+  output: ['structure', 'mapping', 'note'],
   end: ['note'],
 }
 
@@ -2659,6 +2657,19 @@ async function saveDraft() {
       ElMessage.warning(`先修 ${shapeProblems.length} 处配置再保存`)
       return
     }
+    // 主键与索引：旧形状 / 不合契约的 pk_index 直接拦住（不迁移，也不把非法形状发给后端）
+    const pkProblems = pkIndexSaveProblems(payloadNodes)
+    if (pkProblems.length) {
+      error.value = {
+        code: 'web.pk_index_shape',
+        message: `虚拟表主键与索引有 ${pkProblems.length} 处不合 dfc-vtable-index-v1，已阻止保存：${pkProblems
+          .slice(0, 3)
+          .join('；')}${pkProblems.length > 3 ? `；…还有 ${pkProblems.length - 3} 处` : ''}`,
+        hint: pkProblems.join('；'),
+      }
+      ElMessage.warning('先把虚拟表的主键与索引改成 dfc-vtable-index-v1 唯一形状')
+      return
+    }
     const payload = {
       expected_draft_revision: draftRevision.value,
       nodes: payloadNodes,
@@ -2688,6 +2699,8 @@ async function saveDraft() {
     error.value = bits.length
       ? { ...base, message: `${base.message}（${bits.join('；')}）` }
       : base
+    // 400（common.bad_param 等）必须把后端 message 直接 toast：否则用户只看到红条，不知哪条不合契约
+    if (e && e.status === 400) ElMessage.error(base.message || '保存被拒绝（400）')
   } finally {
     saving.value = false
   }
@@ -3147,12 +3160,190 @@ function parseDefaultValue(text, type) {
 }
 
 // ── 右侧面板：按节点类型把 spec 读进可编辑副本 ────────────────────────────
+// ── I/O 开放合同（架构 §4.2.1 / dfc/services/model/io_tree.py）────────────
+// 输入/输出节点的 spec 只认 structure + mapping；旧的 spec.fields 服务端一律 400
+// （「节点的『fields』已不支持，请按 structure/mapping 开放合同重建」）。
+const IO_TREE_VERSION = 'dfc-io-tree-v1'
+const IO_SCALAR_KINDS = ['string', 'int', 'float', 'decimal', 'bool', 'date', 'datetime']
+
+function ioTypeOf(value) {
+  const t = String(value || '').trim()
+  return IO_SCALAR_KINDS.includes(t) ? t : 'string'
+}
+
+// 行是不是容器：对象组 / 列表（结构树里只有标量才是「字段」）
+function isIoComplex(row) {
+  if (!row) return false
+  if (row.kind === 'group' || row.kind === 'list') return true
+  return Array.isArray(row.children) && row.children.length > 0
+}
+
+// 面板行 → 合同类型节点（object 的 children / list 的 element）
+function rowToIoNode(row) {
+  if (isIoComplex(row)) {
+    const kids = (Array.isArray(row.children) ? row.children : [])
+      .filter((c) => c && String(c.name || '').trim())
+      .map((c) => ({ key: String(c.name).trim(), node: rowToIoNode(c) }))
+    if (row.kind === 'list') {
+      return {
+        type: 'list',
+        mode: 'sequence',
+        element: kids.length ? { type: 'object', children: kids } : { type: 'string' },
+      }
+    }
+    return { type: 'object', children: kids }
+  }
+  return { type: ioTypeOf(row.type), nullable: row.nullable !== false }
+}
+
+// 面板行 → { structure, mapping }。全标量走 table 分支（mapping 固定 many + 下标路径）；
+// 有嵌套走 json 分支（object 根，按 key 路径绑定；list 元素不按下标绑定）。
+// 返回 null 表示没有可写的字段：调用方整体不写，保持草稿口径。
+function rowsToIo(rows) {
+  const named = (rows || []).filter((r) => r && String(r.name || '').trim())
+  if (!named.length) return null
+  if (named.every((r) => !isIoComplex(r))) {
+    return {
+      structure: {
+        version: IO_TREE_VERSION,
+        kind: 'table',
+        fields: named.map((r) => {
+          const f = { name: String(r.name).trim(), type: ioTypeOf(r.type), nullable: r.nullable !== false }
+          const biz = String(r.business_name || '').trim()
+          if (biz) f.business_name = biz
+          return f
+        }),
+      },
+      mapping: {
+        cardinality: 'many',
+        record_path: [],
+        bindings: named.map((r, i) => ({ column: String(r.name).trim(), path: [{ index: i }] })),
+      },
+    }
+  }
+  const bindings = []
+  const collect = (row, path) => {
+    if (isIoComplex(row)) {
+      if (row.kind === 'list') return
+      for (const c of Array.isArray(row.children) ? row.children : []) {
+        const name = String((c && c.name) || '').trim()
+        if (name) collect(c, path.concat([{ key: name }]))
+      }
+      return
+    }
+    // 列名必须全局唯一：不同分支下的同名字段（如 user.contact.email 与
+    // addr.contact.email）若都用叶子名，后端会判「同列两条来源」整次保存 400。
+    // 用点分路径做内部列名，既唯一又能看出结构位置。
+    const column = path.map((p) => String(p.key || '')).filter(Boolean).join('.')
+    bindings.push({ column: column || String(row.name).trim(), path })
+  }
+  for (const r of named) collect(r, [{ key: String(r.name).trim() }])
+  if (!bindings.length) return null
+  return {
+    structure: {
+      version: IO_TREE_VERSION,
+      kind: 'json',
+      root: {
+        type: 'object',
+        children: named.map((r) => ({ key: String(r.name).trim(), node: rowToIoNode(r) })),
+      },
+    },
+    mapping: { cardinality: 'one', record_path: [], bindings },
+  }
+}
+
+// 面板行的统一形状：读 structure 与读 spec.fields 共用，模板只认这一份键集
+function panelRow(extra) {
+  const e = extra || {}
+  return {
+    key: nextNodeKey(),
+    name: String(e.name || ''),
+    type: e.type == null ? '' : String(e.type),
+    expr: '', clean: '', cleanPattern: '', cleanReplacement: '', cleanTo: '', note: '',
+    business_name: String(e.business_name || ''),
+    sample: '', nullable: e.nullable !== false,
+    key: false, index: false, default: '',
+    kind: String(e.kind || 'field'),
+    children: Array.isArray(e.children) ? e.children : [],
+    raw: {},
+  }
+}
+
+function ioNodeToRow(node, name) {
+  const base = panelRow({ name })
+  if (!node || typeof node !== 'object') return base
+  if (node.type === 'object') {
+    base.kind = 'group'
+    base.children = (Array.isArray(node.children) ? node.children : [])
+      .map((c) => ioNodeToRow(c && c.node, String((c && c.key) || '')))
+    return base
+  }
+  if (node.type === 'list') {
+    base.kind = 'list'
+    base.type = 'list'
+    const el = node.mode === 'sequence' ? node.element : null
+    base.children = (el && el.type === 'object' && Array.isArray(el.children) ? el.children : [])
+      .map((c) => ioNodeToRow(c && c.node, String((c && c.key) || '')))
+    return base
+  }
+  base.type = String(node.type || '')
+  base.nullable = node.nullable !== false
+  return base
+}
+
+// structure → 面板行；不是 table/json 两种已知形状时返回 null（走旧 spec.fields 读法）
+function ioStructureToRows(structure) {
+  if (!structure || typeof structure !== 'object') return null
+  const kind = String(structure.kind || '')
+  if (kind === 'table' && Array.isArray(structure.fields)) {
+    return structure.fields
+      .filter((f) => f && typeof f === 'object')
+      .map((f) => panelRow({ name: f.name, type: f.type, nullable: f.nullable, business_name: f.business_name }))
+  }
+  if (kind === 'json' && structure.root && structure.root.type === 'object') {
+    return (Array.isArray(structure.root.children) ? structure.root.children : [])
+      .map((c) => ioNodeToRow(c && c.node, String((c && c.key) || '')))
+  }
+  return null
+}
+
+// 输出节点勾选子集：写 table 分支（列顺序就是候选池顺序，下标即来源位置）
+function writeIoColumns(spec, cols) {
+  const named = (cols || []).filter((c) => c && String(c.name || '').trim())
+  if (!named.length) {
+    delete spec.structure
+    delete spec.mapping
+  } else {
+    spec.structure = {
+      version: IO_TREE_VERSION,
+      kind: 'table',
+      fields: named.map((c) => ({
+        name: String(c.name).trim(),
+        type: ioTypeOf(c.type),
+        nullable: c.nullable !== false,
+      })),
+    }
+    spec.mapping = {
+      cardinality: 'many',
+      record_path: [],
+      bindings: named.map((c, i) => ({ column: String(c.name).trim(), path: [{ index: i }] })),
+    }
+  }
+  delete spec.fields
+}
+
 function readSpecFields(spec) {
+  // 新合同优先：structure 是权威结构，spec.fields 只在旧模型里兜底
+  const ioRows = ioStructureToRows(spec && spec.structure)
+  if (ioRows) return ioRows
   const raw = Array.isArray(spec?.fields)
     ? spec.fields
     : Array.isArray(spec?.fields?.fields)
       ? spec.fields.fields
-      : []
+      // 虚拟表的历史/现行载体重在 spec.columns（后端 vtable 闭集只认 columns）
+      : Array.isArray(spec?.columns)
+        ? spec.columns
+        : []
   return raw
     .filter((f) => f && typeof f === 'object' && !Array.isArray(f))
     .map((f) => ({
@@ -3173,6 +3364,8 @@ function readSpecFields(spec) {
       // §4.3.1 的字段属性：业务名称/可空性/业务主键/关联索引/默认值。
       // 业务主键、关联索引本期保留不消费，但面板要能写；默认值同理。
       business_name: f.business_name == null ? '' : String(f.business_name),
+      // 字段样例：纯说明属性（spec.fields[].sample），空值不落键
+      sample: f.sample == null ? '' : String(f.sample),
       nullable: f.nullable !== false,
       key: f.key === true,
       index: f.index === true,
@@ -3242,18 +3435,24 @@ function applyCleaningFromSpec(spec) {
   })
 }
 
-// 主键索引（spec.pk_index）：{ columns: [...], type: 'lookup' }，供 DCG lookup 用
-function syncPkIndex(spec) {
-  const src = spec && spec.pk_index && typeof spec.pk_index === 'object' ? spec.pk_index : {}
-  const cols = Array.isArray(src.columns)
-    ? src.columns.map((c) => String(c))
-    : typeof src.column === 'string'
-      ? [src.column]
-      : []
-  pkIndexDraft.value = {
-    columns: cols.filter((c) => c.trim()),
-    type: src.type == null || String(src.type) === '' ? 'lookup' : String(src.type),
+// 虚拟表主键与索引：弹框交回唯一形状 wire（null = 省略 pk_index）。字段 key/index 只由组推导：
+// 先按 projections 改 fieldRows，再让 applyFields 落 spec.columns，最后写 spec.pk_index
+// （契约「组与字段投影」：布尔标记不表达组界，组与顺序才是权威）。
+function applyPkIndexEdit(wire) {
+  const node = selected.value
+  if (!canWrite.value || !node || selType.value !== 'vtable') return
+  const spec = specOf(node)
+  const { key, index } = projectionSets(wire)
+  for (const f of fieldRows.value) {
+    const name = String(f.name || '')
+    f.key = key.has(name)
+    f.index = index.has(name)
   }
+  applyFields()
+  if (wire) spec.pk_index = wire
+  else delete spec.pk_index
+  dirty.value = true
+  ElMessage.success(wire ? '主键与索引已写入草稿，点「保存草稿」落库' : '已清空主键与索引，点「保存草稿」落库')
 }
 
 // 测试样例（契约 :913：输入节点 spec 只存 fields / samples，样例行是「字段名→值」的对象）
@@ -3289,9 +3488,7 @@ function syncPanelState() {
   fieldRows.value = readSpecFields(spec)
   applyCleaningFromSpec(spec)
   branchPorts.value = readSpecBranches(spec)
-  syncPkIndex(spec)
   syncTestData(spec)
-  syncIndexes(spec)
   // 输出节点的结构来源只是面板视图（spec 里不存来源）：spec.fields 是对候选结构的子集，
   // 下次打开时按当前候选池反推勾选状态，见 syncOutputPicked
   syncOutputPicked(spec)
@@ -3460,6 +3657,21 @@ function applyFields() {
   const spec = specOf(node)
   // 结构树的 path 是派生量（父.名 / 父[i]），写库前统一重算一遍
   recomputePaths(fieldRows.value)
+  // 输入/输出节点只写开放合同（§4.2.1）：structure + mapping；旧 spec.fields 服务端拒收
+  if (selType.value === 'input' || selType.value === 'output') {
+    const io = rowsToIo(fieldRows.value)
+    if (io) {
+      spec.structure = io.structure
+      spec.mapping = io.mapping
+    } else {
+      delete spec.structure
+      delete spec.mapping
+    }
+    delete spec.fields
+    delete spec.cleaning
+    dirty.value = true
+    return
+  }
   const fields = fieldRows.value
     .map((f) => {
       const name = String(f.name || '').trim()
@@ -3481,6 +3693,10 @@ function applyFields() {
       const businessName = String(f.business_name || '').trim()
       if (businessName) row.business_name = businessName
       else delete row.business_name
+      // 字段样例：只作说明，清空即删键
+      const sample = String(f.sample || '').trim()
+      if (sample) row.sample = sample
+      else delete row.sample
       // 可空性恒写：默认允许为空，这一条是执行期的兜底依据，不能靠「键缺失」表达
       row.nullable = f.nullable !== false
       // 业务主键 / 关联索引只在为真时落键（§4.3.1：本期保留、不消费）
@@ -3517,7 +3733,12 @@ function applyFields() {
       return row
     })
     .filter(Boolean)
-  if (fields.length) spec.fields = fields
+  // 虚拟表的结构落 spec.columns（设计 §4.2 vtable 闭集），其它节点落 spec.fields
+  if (selType.value === 'vtable') {
+    if (fields.length) spec.columns = fields
+    else delete spec.columns
+    delete spec.fields
+  } else if (fields.length) spec.fields = fields
   else delete spec.fields
   // spec.cleaning：字段级清洗规则的独立映射（列标识 → { op, pattern, replacement, to }），
   // 面板与 spec.fields[].clean 同步写；只留真正配了规则的列。
@@ -3544,26 +3765,6 @@ function applyFields() {
   if (Object.keys(cleaning).length) spec.cleaning = cleaning
   else delete spec.cleaning
   dirty.value = true
-}
-
-// 主键索引：{ columns: [...], type: 'lookup' }，DCG lookup 按这个索引取字段
-function applyPkIndex() {
-  const node = selected.value
-  if (!canWrite.value || !node) return
-  const spec = specOf(node)
-  const columns = (Array.isArray(pkIndexDraft.value.columns) ? pkIndexDraft.value.columns : [])
-    .map((c) => String(c || '').trim())
-    .filter(Boolean)
-  const type = String(pkIndexDraft.value.type || 'lookup').trim() || 'lookup'
-  if (columns.length) spec.pk_index = { columns, type }
-  else delete spec.pk_index
-  dirty.value = true
-}
-
-// 索引类型目前只有 lookup 一种（DCG lookup 用），保留函数是为了以后加索引类型不换模板
-function applyPkIndexType(value) {
-  pkIndexDraft.value.type = String(value || 'lookup').trim() || 'lookup'
-  applyPkIndex()
 }
 
 // ── 输入节点：测试样例（spec.samples）──────────────────────────────────
@@ -4344,6 +4545,11 @@ function openStructure(id) {
   const nid = String(id || '')
   if (!nid) return
   if (selectedId.value !== nid) onSelect(nid)
+  // 虚拟表没有 io 结构树，列定义在「结构定义」弹框里编辑（用户 17:56）
+  if (String(selected.value?.type || '') === 'vtable') {
+    structDialogOpen.value = true
+    return
+  }
   treeOpen.value = true
 }
 
@@ -4411,12 +4617,14 @@ const CLEAN_STEPS = [
   { value: 'cast', label: '类型转换' },
 ]
 
+const structDialogOpen = ref(false)
+
 const fieldDetail = reactive({
   visible: false,
   index: -1,
   hasDefault: false,
   defaultText: '',
-  draft: { name: '', type: 'string', business_name: '', nullable: true, expr: '' },
+  draft: { name: '', type: 'string', business_name: '', sample: '', nullable: true, expr: '' },
   steps: [],
 })
 
@@ -4428,6 +4636,7 @@ function openFieldDetail(index) {
     name: String(f.name || ''),
     type: String(f.type || 'string'),
     business_name: String(f.business_name || ''),
+    sample: String(f.sample || ''),
     nullable: f.nullable !== false,
     expr: String(f.expr || ''),
   }
@@ -4474,6 +4683,7 @@ function saveFieldDetail() {
   f.name = name
   f.type = String(fieldDetail.draft.type || 'string')
   f.business_name = String(fieldDetail.draft.business_name || '').trim()
+  f.sample = String(fieldDetail.draft.sample || '').trim()
   f.nullable = fieldDetail.draft.nullable !== false
   f.expr = String(fieldDetail.draft.expr || '').trim()
   // 规则链写进面板自己的键，applyFields 再落到 spec.cleaning[name].steps
@@ -4516,32 +4726,6 @@ function applyDsColumnsAndClose() {
   vtableRef.visible = false
 }
 
-// 主键与 lookup 索引：契约闭集只有 pk_index = {columns, type:'lookup'}。
-// 主键用字段的 key 标记表达（后端 _field_decls_problems 认 key 布尔），不再另存 primary_key / indexes。
-const primaryKeyDraft = ref([])
-function syncIndexes(spec) {
-  primaryKeyDraft.value = (Array.isArray(spec?.fields) ? spec.fields : [])
-    .filter((f) => f && f.key)
-    .map((f) => String(f.name || ''))
-    .filter(Boolean)
-  const cols = Array.isArray(spec?.pk_index?.columns)
-    ? spec.pk_index.columns.map((c) => String(c || '')).filter(Boolean)
-    : []
-  pkIndexDraft.value = { columns: cols, type: 'lookup' }
-}
-function applyPrimaryKey() {
-  const node = selected.value
-  if (!canWrite.value || !node) return
-  const spec = specOf(node)
-  const cols = (primaryKeyDraft.value || []).map((c) => String(c || '').trim()).filter(Boolean)
-  const fields = Array.isArray(spec.fields) && spec.fields.length ? spec.fields : fieldRows.value
-  for (const f of fields) {
-    if (!f || !f.name) continue
-    if (cols.includes(String(f.name))) f.key = true
-    else delete f.key
-  }
-  dirty.value = true
-}
 // 输出：字段只能是既有结构的子集；来源可选数据源表（结构快照）或图上末端虚拟表，勾选后重写 spec.fields
 const outputPicked = ref({})
 const outputMode = ref('datasource')
@@ -4608,8 +4792,7 @@ function toggleOutputField(name, checked) {
   const kept = outputPool.value
     .filter((c) => outputPicked.value[c.name] !== false)
     .map((c) => ({ name: c.name, type: c.type, nullable: c.nullable !== false, key: c.key || '' }))
-  if (kept.length) spec.fields = kept
-  else delete spec.fields
+  writeIoColumns(spec, kept)
   dirty.value = true
 }
 
@@ -5096,6 +5279,16 @@ onBeforeUnmount(() => {
 .cols-table .c-type { width: 84px; }
 .cols-table .c-null { width: 44px; }
 .cols-table .c-del { width: 88px; }
+.cols-table .c-biz { width: 104px; }
+.cols-table .c-default { width: 96px; }
+.cols-table .c-sample { width: 96px; }
+.cols-table .c-pk { width: 38px; }
+.cols-table .ell { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.cols-table td .el-checkbox { margin-right: 0; height: 18px; }
+.idx-list { margin-top: 8px; display: flex; flex-direction: column; gap: 6px; }
+.idx-row { display: flex; align-items: center; gap: 8px; }
+.idx-row .field-label { width: 56px; flex: none; }
+.idx-row .el-select { flex: 1; min-width: 0; }
 .cols-table .col-name { display: flex; flex-direction: column; gap: 1px; min-width: 0; }
 .cols-table .col-meaning { font-size: 11px; color: var(--dfc-text-3); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .cols-table .c-del .el-button + .el-button { margin-left: 6px; }
@@ -5215,6 +5408,7 @@ onBeforeUnmount(() => {
 }
 .cfg-card-title { font-size: 12.5px; font-weight: 600; color: var(--dfc-text); letter-spacing: .01em; }
 .cfg-card-desc { font-size: 11px; color: var(--dfc-text-3); text-align: right; line-height: 1.4; }
+.cfg-card-tools { display: inline-flex; align-items: center; gap: 8px; margin-left: auto; }
 .cfg-card-body { display: flex; flex-direction: column; gap: 10px; padding: 12px; }
 .cfg-card-body > .form-grid { margin-bottom: 0; }
 .cfg-card-body > .struct-row:last-child { border-bottom: 0; padding-bottom: 0; }

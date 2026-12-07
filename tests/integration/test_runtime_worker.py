@@ -16,6 +16,8 @@
 
 from __future__ import annotations
 
+from rt_ports import PORTS
+
 from datetime import datetime
 
 import hashlib
@@ -217,7 +219,7 @@ def test_worker_end_to_end_pg_to_pg(api_db: str) -> None:
         await db.open()
         try:
             await _prepare_execution(db, execution_id, step_id)
-            supervisor = WorkerSupervisor(db, api_db, node_id="rt-node-e2e")
+            supervisor = WorkerSupervisor(db, api_db, node_id="rt-node-e2e", ports=PORTS)
             outcome = await supervisor.run_step(plan, finalize=True)
             summary = await execution_summary(db, execution_id)
             await supervisor.release_lease()
@@ -343,7 +345,7 @@ def test_stale_epoch_plan_is_rejected(api_db: str) -> None:
         await db.open()
         try:
             await _prepare_execution(db, execution_id, "s1", step_status="leased", epoch=3)
-            supervisor = WorkerSupervisor(db, api_db, node_id="rt-node-stale")
+            supervisor = WorkerSupervisor(db, api_db, node_id="rt-node-stale", ports=PORTS)
             with pytest.raises(StaleEpoch):
                 await supervisor.run_step(plan)
             await supervisor.release_lease()
@@ -373,8 +375,8 @@ def test_lease_epoch_monotonic_and_held(api_db: str) -> None:
         db = Database(api_db, name="dfc-worker-lease", min_size=1, max_size=2)
         await db.open()
         try:
-            first = WorkerSupervisor(db, api_db, node_id="rt-node-a", owner_instance_id="a:1")
-            second = WorkerSupervisor(db, api_db, node_id="rt-node-b", owner_instance_id="b:1")
+            first = WorkerSupervisor(db, api_db, node_id="rt-node-a", owner_instance_id="a:1", ports=PORTS)
+            second = WorkerSupervisor(db, api_db, node_id="rt-node-b", owner_instance_id="b:1", ports=PORTS)
             epoch_a = await first.acquire_lease("lease-scope")
             held = False
             try:
@@ -425,7 +427,7 @@ def test_backpressure_timeout_when_db_unavailable(api_db: str) -> None:
     dead = _DeadDB(psycopg.OperationalError("connection refused"))
 
     async def scenario() -> Any:
-        supervisor = WorkerSupervisor(dead, api_db, node_id="rt-node-bp", backend_seconds=0.2)
+        supervisor = WorkerSupervisor(dead, api_db, node_id="rt-node-bp", backend_seconds=0.2, ports=PORTS)
         with pytest.raises(BackpressureTimeout):
             await supervisor.acquire_lease("bp-scope")
         return supervisor
@@ -451,7 +453,7 @@ def test_transient_db_error_is_retried_then_succeeds() -> None:
     db = _FlakyDB()
 
     async def scenario() -> Any:
-        supervisor = WorkerSupervisor(db, "postgresql://ignored", node_id="rt-node-flaky", backend_seconds=2.0)
+        supervisor = WorkerSupervisor(db, "postgresql://ignored", node_id="rt-node-flaky", backend_seconds=2.0, ports=PORTS)
         return await supervisor.acquire_lease("flaky-scope")
 
     assert support.run(lambda: scenario()) == 7
@@ -481,7 +483,7 @@ def test_child_crash_marks_step_lost(api_db: str, tmp_path: Path, monkeypatch: p
         await db.open()
         try:
             await _prepare_execution(db, execution_id, "s1")
-            supervisor = WorkerSupervisor(db, api_db, node_id="rt-node-crash", child_target=_crash_entry)
+            supervisor = WorkerSupervisor(db, api_db, node_id="rt-node-crash", child_target=_crash_entry, ports=PORTS)
             outcome = await supervisor.run_step(plan, finalize=True)
             await supervisor.release_lease()
             return outcome
@@ -564,8 +566,8 @@ def test_finalize_with_failed_step(api_db: str) -> None:
                 " fail_reason = '读不到源' WHERE execution_id = %s AND step_id = %s",
                 (execution_id, "s1"),
             )
-            summary = await finalize_execution(db, execution_id)
-            again = await finalize_execution(db, execution_id)
+            summary = await finalize_execution(db, execution_id, ports=PORTS)
+            again = await finalize_execution(db, execution_id, ports=PORTS)
             assert summary["status"] == again["status"] == "failed", "收尾必须幂等"
             return summary
         finally:
@@ -592,7 +594,7 @@ def test_finalize_with_failed_step(api_db: str) -> None:
 def test_no_active_child_cancel_is_ignored(api_db: str) -> None:
     """没有在跑的子进程时，停止意图返回 False（不许假装停成功了）。"""
     plan = _build_plan("exec-none", "s1", api_db)
-    supervisor = WorkerSupervisor(_DeadDB(RuntimeError("unused")), api_db, node_id="rt-node-idle")
+    supervisor = WorkerSupervisor(_DeadDB(RuntimeError("unused")), api_db, node_id="rt-node-idle", ports=PORTS)
     assert support.run(lambda: supervisor.cancel_step(plan)) is False
 
 
@@ -617,7 +619,7 @@ def test_control_intent_stop_sends_stop_frame(api_db: str) -> None:
             await db.execute(
                 "UPDATE dfc_execution SET control_intent = 'stop' WHERE id = %s", (execution_id,)
             )
-            supervisor = WorkerSupervisor(db, api_db, node_id="rt-node-stop")
+            supervisor = WorkerSupervisor(db, api_db, node_id="rt-node-stop", ports=PORTS)
             supervisor._control_conn = parent_conn
             await supervisor._consume_control_intent(plan)
             await supervisor._consume_control_intent(plan)  # 只发一次
@@ -696,7 +698,7 @@ def test_child_process_has_no_pg_connection(api_db: str) -> None:
         await db.open()
         try:
             await _prepare_execution(db, execution_id, step_id)
-            supervisor = WorkerSupervisor(db, api_db, node_id="rt-node-pgfree")
+            supervisor = WorkerSupervisor(db, api_db, node_id="rt-node-pgfree", ports=PORTS)
             samples: list[list[str]] = []
             original = supervisor._on_progress
 
@@ -784,7 +786,7 @@ def test_transform_payload_staged_as_bytes(api_db: str) -> None:
         try:
             await _prepare_execution(db, execution_id, step_id)
             supervisor = WorkerSupervisor(
-                db, api_db, node_id="rt-node-stage", stage_payload=True
+                db, api_db, node_id="rt-node-stage", stage_payload=True, ports=PORTS
             )
             outcome = await supervisor.run_step(plan, finalize=True)
             await supervisor.release_lease()

@@ -35,7 +35,15 @@ const headText = computed(() => (title.value && title.value !== typeName.value ?
 // 字段清单：spec.fields 既可能是数组，也可能是 { fields: [...] }（历史数据两种都存过）
 const fields = computed(() => {
   const spec = props.node?.spec || {}
-  const raw = Array.isArray(spec.fields) ? spec.fields : Array.isArray(spec.fields?.fields) ? spec.fields.fields : []
+  // 虚拟表的列定义落在 spec.columns（接口契约 dfc-vtable-index-v1 的列集合），
+  // 只读 spec.fields 会让画布卡片一直显示「还没有列」（用户 17:56）
+  const raw = Array.isArray(spec.fields)
+    ? spec.fields
+    : Array.isArray(spec.fields?.fields)
+      ? spec.fields.fields
+      : Array.isArray(spec.columns)
+        ? spec.columns
+        : []
   return raw
     .map((f) => ({
       name: String(f?.name ?? f?.physical_name ?? ''),
@@ -47,9 +55,59 @@ const fields = computed(() => {
     .filter((f) => f.name || f.type)
 })
 const shownFields = computed(() => fields.value.slice(0, props.maxFields))
-// 输入节点卡片只列第一层字段，最多 8 行（用户 23:22）
-const INPUT_ROWS = 8
-const shownInputFields = computed(() => fields.value.slice(0, INPUT_ROWS))
+// 输入节点正文读 structure（dfc-io-tree-v1）：展平成结构树的全部节点（不含根），
+// 左字段名、右类型；与虚拟表「列清单」同构（用户 14:30 / 15:50）
+const allInputFields = computed(() => {
+  const spec = props.node?.spec || {}
+  const st = spec.structure
+  const out = []
+  const push = (name, type, depth) => out.push({ name: String(name ?? ''), type: String(type ?? ''), depth })
+  // children 项既可能是新合同的 {key, node}，也可能是老结构的 {key, type, children}；
+  // 只认前者会让第二层以下整段丢失（用户 16:28 反馈「只显示第一层」）
+  const walk = (node, depth) => {
+    if (!node || typeof node !== 'object') return
+    const kids = Array.isArray(node.children) ? node.children : []
+    for (const c of kids) {
+      if (!c || typeof c !== 'object') continue
+      if ('key' in c) {
+        const child = c.node && typeof c.node === 'object' ? c.node : c
+        push(c.key, child.type, depth)
+        walk(child, depth + 1)
+      } else {
+        push('（元素）', c.type, depth)
+        walk(c, depth + 1)
+      }
+    }
+    if (!kids.length && node.element) walk(node.element, depth)
+  }
+  if (st && typeof st === 'object') {
+    if (st.kind === 'table' && Array.isArray(st.fields)) {
+      const walkField = (f, depth) => {
+        push(f?.name, f?.type, depth)
+        if (Array.isArray(f?.children)) f.children.forEach((c) => walkField(c, depth + 1))
+      }
+      st.fields.forEach((f) => walkField(f, 0))
+      return out.filter((f) => f.name)
+    }
+    if (st.kind === 'json' && st.root) walk(st.root, 0)
+  }
+  if (out.length) return out
+  // 老模型可能只有 spec.fields（同样带 children），必须递归
+  const walkLegacy = (f, depth) => {
+    push(f?.name, f?.type, depth)
+    if (Array.isArray(f?.children)) f.children.forEach((c) => walkLegacy(c, depth + 1))
+  }
+  fields.value.forEach((f) => walkLegacy(f, 0))
+  return out
+})
+// 画布卡片只展示一级字段（用户 17:46）：展开交给「结构定义-结构树」入口；
+// 标题与折叠行的数字仍用全部节点总数，保持「62 个字段 / 还有 57 个」真实。
+const inputFields = computed(() => allInputFields.value.filter((f) => f.depth === 0 && f.name && f.name !== '（元素）'))
+const inputTotal = computed(() => allInputFields.value.filter((f) => f.name && f.name !== '（元素）').length)
+// 只显 5 行，其余折成一行可点的入口（用户 13:49 / 14:30）
+const INPUT_ROWS = 5
+const shownInputFields = computed(() => inputFields.value.slice(0, INPUT_ROWS))
+const inputMoreCount = computed(() => Math.max(0, inputTotal.value - shownInputFields.value.length))
 // 「共 N 个节点」用真实总数，含嵌套子节点（用户 23:21 / 23:22）
 const fieldTotal = computed(() => {
   const count = (list) =>
@@ -133,6 +191,13 @@ const summary = computed(() => {
             <span v-if="!f.nullable" class="node-col-badge">非空</span>
           </div>
           <div v-if="fields.length > shownFields.length" class="node-dim">还有 {{ fields.length - shownFields.length }} 列…</div>
+          <button
+            type="button"
+            class="node-field-more"
+            data-testid="node-vtable-more"
+            @click.stop="emit('open-structure', node.id)"
+            @mousedown.stop
+          >打开结构定义 · 编辑列</button>
         </div>
         <div v-else class="node-dim node-empty">还没有列</div>
       </template>
@@ -178,38 +243,32 @@ const summary = computed(() => {
         </div>
       </template>
 
-      <!-- 输入节点：正文列第一层字段（最多 8 行）+ 结构树入口（用户 23:22） -->
+      <!-- 输入节点：与虚拟表节点同构——「字段清单 N 个」+ 左字段名/右类型，只显 5 行（用户 14:30） -->
       <template v-else-if="type === 'input'">
-        <div v-if="fields.length" class="node-field-list" data-testid="node-field-list" role="table">
-          <div class="node-field node-field-head" role="row">
-            <span class="node-field-name" role="columnheader">字段</span>
-            <span class="node-field-type" role="columnheader">类型</span>
-            <span class="node-field-biz" role="columnheader">含义</span>
+        <div class="node-sub-head">
+          <span>字段清单</span>
+          <span class="node-dim">{{ inputTotal }} 个字段</span>
+        </div>
+        <div v-if="shownInputFields.length" class="node-col-list" data-testid="node-field-list" role="table">
+          <div v-for="(f, i) in shownInputFields" :key="`${f.name}#${i}`" class="node-col" role="row">
+            <span class="node-col-name" role="cell" :title="f.name" :style="{ paddingLeft: `${(f.depth || 0) * 8}px` }">{{ f.name }}</span>
+            <span class="node-col-type" role="cell" :title="f.type || '—'">{{ typeLabel(f) }}</span>
           </div>
-          <div
-            v-for="(f, i) in shownInputFields"
-            :key="`${f.name}#${i}`"
-            class="node-field"
-            role="row"
-          >
-            <span class="node-field-name" role="cell" :title="f.name">{{ f.name }}</span>
-            <span class="node-field-type" role="cell" :title="f.type || '—'">{{ typeLabel(f) }}</span>
-            <span
-              class="node-field-biz"
-              role="cell"
-              :class="{ 'is-empty': !f.biz }"
-              :title="f.biz || '—'"
-            >{{ f.biz || '—' }}</span>
-          </div>
-          <div v-if="fields.length > shownInputFields.length" class="node-dim node-field-more" data-testid="node-field-more">
-            … 还有 {{ fields.length - shownInputFields.length }} 个
-          </div>
+          <button
+            v-if="inputMoreCount"
+            type="button"
+            class="node-field-more"
+            data-testid="node-field-more"
+            @click.stop="emit('open-structure', node.id)"
+            @mousedown.stop
+          >还有 {{ inputMoreCount }} 个字段（结构定义-结构树）</button>
         </div>
         <div v-else class="node-dim node-empty" data-testid="node-field-empty">
-          <span>尚未定义结构</span>
-          <span>导入数据后自动生成</span>
+          <span>还没有字段</span>
+          <span>点结构定义添加</span>
         </div>
         <button
+          v-if="!inputMoreCount && inputFields.length"
           type="button"
           class="node-structure-link"
           data-testid="node-structure-link"
@@ -217,7 +276,7 @@ const summary = computed(() => {
           @click.stop="emit('open-structure', node.id)"
           @mousedown.stop
         >
-          <span class="node-structure-text">查看完整结构（{{ fieldTotal }} 个节点）</span>
+          <span class="node-structure-text">打开结构定义 · 结构树</span>
           <span class="node-structure-arrow" aria-hidden="true">›</span>
         </button>
       </template>
@@ -455,9 +514,12 @@ const summary = computed(() => {
   font-family: "JetBrains Mono", "Cascadia Code", Consolas, "Courier New", monospace;
   color: #334155;
 }
-.node-field-head .node-field-name {
+/* 表头三列统一字体与颜色：.node-field-type/.node-field-biz 的字色也会命中表头单元格，
+   只重置「字段」列会让三列表头深浅不一（用户 12:03） */
+.node-field-head > span {
   font-family: inherit;
   color: inherit;
+  font-weight: 500;
 }
 .node-field-type {
   color: var(--dfc-text-2, #5a6a82);
@@ -470,6 +532,24 @@ const summary = computed(() => {
 }
 .node-field-more {
   padding: 4px 8px 6px;
+}
+
+/* 「还有 N 个字段」整行可点：与虚拟表的折叠行同视觉，右对齐箭头交给下一行入口 */
+.node-field-more {
+  display: block;
+  width: 100%;
+  margin: 2px 0 0;
+  padding: 1px 0;
+  border: 0;
+  background: none;
+  color: #2563eb;
+  font-size: 10px;
+  line-height: 1.6;
+  text-align: left;
+  cursor: pointer;
+}
+.node-field-more:hover {
+  text-decoration: underline;
 }
 
 .node-structure-link {

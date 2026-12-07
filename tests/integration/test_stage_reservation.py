@@ -18,6 +18,8 @@
 
 from __future__ import annotations
 
+from rt_ports import PORTS
+
 from datetime import datetime
 
 import asyncio
@@ -193,15 +195,15 @@ def _scenario(body) -> object:
 def test_stage_slots_count_resident_steps(api_db: str) -> None:
     async def body(db: Database):
         snapshot = _chain_snapshot(["a", "b", "c"])
-        stages = reservation.stage_slots(snapshot)
+        stages = reservation.stage_slots(snapshot, ports=PORTS)
         assert stages == {"stage-1": ["a", "b", "c"]}, "A→B→C 是一个阶段，按驻留步数排拓扑序"
-        assert reservation.stage_index(snapshot) == {"a": "stage-1", "b": "stage-1", "c": "stage-1"}
+        assert reservation.stage_index(snapshot, ports=PORTS) == {"a": "stage-1", "b": "stage-1", "c": "stage-1"}
 
         await _node(db, "rsv-n1", quota=3)
         await _execution(db, "exec-1", flow_id="flow-r1", release="v1")
 
         ok = await reservation.reserve_stage(
-            db, execution_id="exec-1", node_ids=["rsv-n1"], stage_id="stage-1", slots=len(stages["stage-1"])
+            db, execution_id="exec-1", node_ids=["rsv-n1"], stage_id="stage-1", slots=len(stages["stage-1"]), ports=PORTS
         )
         assert ok.ok, f"quota=3 时 3 槽阶段必须授租成功：{ok.reason}"
         assert [item.slots for item in ok.reservations] == [3]
@@ -219,14 +221,14 @@ def test_quota_shortfall_rejects_whole_transaction(api_db: str) -> None:
         await _execution(db, "exec-2", flow_id="flow-r2", release="v1")
         # 先占掉 1 槽（另一执行），余量只剩 1，3 槽阶段必须整笔拒绝
         first = await reservation.reserve_stage(
-            db, execution_id="exec-other", node_ids=["rsv-small"], stage_id="stage-9", slots=1
+            db, execution_id="exec-other", node_ids=["rsv-small"], stage_id="stage-9", slots=1, ports=PORTS
         )
         assert first.ok, first.reason
         before = await _active_rows(db)
         assert len(before) == 1
 
         refused = await reservation.reserve_stage(
-            db, execution_id="exec-2", node_ids=["rsv-small"], stage_id="stage-1", slots=3
+            db, execution_id="exec-2", node_ids=["rsv-small"], stage_id="stage-1", slots=3, ports=PORTS
         )
         assert not refused.ok
         assert refused.reason.startswith("quota-insufficient")
@@ -248,7 +250,7 @@ def test_available_slots_from_reservation_ledger(api_db: str) -> None:
         await _node(db, "rsv-avail", quota=5)
         await _execution(db, "exec-avail", flow_id="flow-r3", release="v1")
         outcome = await reservation.reserve_stage(
-            db, execution_id="exec-avail", node_ids=["rsv-avail"], stage_id="stage-1", slots=3
+            db, execution_id="exec-avail", node_ids=["rsv-avail"], stage_id="stage-1", slots=3, ports=PORTS
         )
         assert outcome.ok, outcome.reason
         quota = await db.fetch_value("SELECT quota FROM dfc_node WHERE id = %s", ("rsv-avail",))
@@ -276,7 +278,7 @@ def test_reserve_is_idempotent_on_replay(api_db: str) -> None:
             node_ids=["rsv-idem"],
             stage_id="stage-1",
             slots=3,
-            placement_revision=1,
+            placement_revision=1, ports=PORTS,
         )
         second = await reservation.reserve_stage(
             db,
@@ -284,7 +286,7 @@ def test_reserve_is_idempotent_on_replay(api_db: str) -> None:
             node_ids=["rsv-idem"],
             stage_id="stage-1",
             slots=3,
-            placement_revision=1,
+            placement_revision=1, ports=PORTS,
         )
         assert first.ok and second.ok
         assert first.reservations[0].id == second.reservations[0].id, "重放必须返回原预留"
@@ -306,14 +308,14 @@ def test_lease_references_reservation_without_double_charge(api_db: str) -> None
         await _steps(db, "exec-lease", ["a", "b", "c"])
 
         outcome = await reservation.reserve_stage(
-            db, execution_id="exec-lease", node_ids=["rsv-lease"], stage_id="stage-1", slots=3
+            db, execution_id="exec-lease", node_ids=["rsv-lease"], stage_id="stage-1", slots=3, ports=PORTS
         )
         assert outcome.ok, outcome.reason
         held = outcome.reservations[0]
         assert await _active_slots(db, "rsv-lease") == 3
 
         pointers = await dispatch.lease_pending_steps(
-            db, node_id="rsv-lease", limit=3, reservation_id=held.id
+            db, node_id="rsv-lease", limit=3, reservation_id=held.id, ports=PORTS
         )
         assert len(pointers) == 3
         linked = await db.fetch_all(
@@ -342,7 +344,7 @@ def test_release_only_after_stage_terminal_and_only_once(api_db: str) -> None:
         await _steps(db, "exec-rel", ["a", "b", "c"])
 
         outcome = await reservation.reserve_stage(
-            db, execution_id="exec-rel", node_ids=["rsv-rel"], stage_id="stage-1", slots=3
+            db, execution_id="exec-rel", node_ids=["rsv-rel"], stage_id="stage-1", slots=3, ports=PORTS
         )
         assert outcome.ok, outcome.reason
         held = outcome.reservations[0]
@@ -353,26 +355,26 @@ def test_release_only_after_stage_terminal_and_only_once(api_db: str) -> None:
             " WHERE execution_id = %s AND step_id IN ('a', 'b')",
             ("exec-rel",),
         )
-        assert await reservation.release_finished_reservations(db) == []
+        assert await reservation.release_finished_reservations(db, ports=PORTS) == []
         assert await _active_slots(db, "rsv-rel") == 3
 
         # 三步全终态：释放一次
         await db.execute(
             "UPDATE dfc_exec_step SET status = 'succeeded' WHERE execution_id = %s", ("exec-rel",)
         )
-        released = await reservation.release_finished_reservations(db)
+        released = await reservation.release_finished_reservations(db, ports=PORTS)
         assert released == [held.id]
         assert await _active_slots(db, "rsv-rel") == 0
 
         # 第二次跑：不再改变任何行（比较后更新，只释放一次）
-        assert await reservation.release_finished_reservations(db) == []
+        assert await reservation.release_finished_reservations(db, ports=PORTS) == []
         assert await db.fetch_value(
             "SELECT state FROM dfc_stage_node_reservation WHERE id = %s", (held.id,)
         ) == "released"
 
         # 新一代预留（同 execution/stage/node，但 generation=2）不能被旧代次的调用释放
         fresh = await reservation.reserve_stage(
-            db, execution_id="exec-rel", node_ids=["rsv-rel"], stage_id="stage-1", slots=3
+            db, execution_id="exec-rel", node_ids=["rsv-rel"], stage_id="stage-1", slots=3, ports=PORTS
         )
         assert fresh.ok, fresh.reason
         new = fresh.reservations[0]
@@ -397,13 +399,13 @@ def test_pending_or_uninitialized_node_is_refused(api_db: str) -> None:
         await _node(db, "rsv-zero", quota=8, quota_revision=0)
 
         refused_pending = await reservation.reserve_stage(
-            db, execution_id="exec-gate", node_ids=["rsv-pending"], stage_id="stage-1", slots=1
+            db, execution_id="exec-gate", node_ids=["rsv-pending"], stage_id="stage-1", slots=1, ports=PORTS
         )
         assert not refused_pending.ok
         assert refused_pending.reason.startswith("node-not-online")
 
         refused_zero = await reservation.reserve_stage(
-            db, execution_id="exec-gate", node_ids=["rsv-zero"], stage_id="stage-1", slots=1
+            db, execution_id="exec-gate", node_ids=["rsv-zero"], stage_id="stage-1", slots=1, ports=PORTS
         )
         assert not refused_zero.ok
         assert refused_zero.reason.startswith("node-quota-uninitialized")
@@ -412,7 +414,7 @@ def test_pending_or_uninitialized_node_is_refused(api_db: str) -> None:
         # 跨节点全成或全不成：一个合格 + 一个 pending，整笔拒绝
         await _node(db, "rsv-good", quota=8)
         mixed = await reservation.reserve_stage(
-            db, execution_id="exec-gate", node_ids=["rsv-good", "rsv-pending"], stage_id="stage-1", slots=1
+            db, execution_id="exec-gate", node_ids=["rsv-good", "rsv-pending"], stage_id="stage-1", slots=1, ports=PORTS
         )
         assert not mixed.ok
         assert await _active_rows(db) == []
@@ -433,11 +435,11 @@ def test_reconcile_repairs_running_and_releases_leftovers(api_db: str) -> None:
         await _steps(db, "exec-rec", ["a", "b"])
 
         outcome = await reservation.reserve_stage(
-            db, execution_id="exec-rec", node_ids=["rsv-rec"], stage_id="stage-1", slots=2
+            db, execution_id="exec-rec", node_ids=["rsv-rec"], stage_id="stage-1", slots=2, ports=PORTS
         )
         assert outcome.ok, outcome.reason
         pointers = await dispatch.lease_pending_steps(
-            db, node_id="rsv-rec", limit=2, reservation_id=outcome.reservations[0].id
+            db, node_id="rsv-rec", limit=2, reservation_id=outcome.reservations[0].id, ports=PORTS
         )
         assert len(pointers) == 2
 
@@ -447,7 +449,7 @@ def test_reconcile_repairs_running_and_releases_leftovers(api_db: str) -> None:
             "UPDATE dfc_exec_step SET status = 'succeeded' WHERE execution_id = %s", ("exec-rec",)
         )
 
-        report = await reservation.reconcile_reservations(db)
+        report = await reservation.reconcile_reservations(db, ports=PORTS)
         assert report["nodes"] == ["rsv-rec"]
         assert report["active_steps"].get("rsv-rec", 0) == 0
         assert report["reserved"].get("rsv-rec", 0) == 0, "对账前应先补释放残留 active 预留"
@@ -474,10 +476,10 @@ def test_concurrent_reservations_serialize_on_node_lock(api_db: str) -> None:
         try:
             results = await asyncio.gather(
                 reservation.reserve_stage(
-                    db, execution_id="exec-c1", node_ids=["rsv-lock"], stage_id="stage-1", slots=1
+                    db, execution_id="exec-c1", node_ids=["rsv-lock"], stage_id="stage-1", slots=1, ports=PORTS
                 ),
                 reservation.reserve_stage(
-                    second_db, execution_id="exec-c2", node_ids=["rsv-lock"], stage_id="stage-1", slots=1
+                    second_db, execution_id="exec-c2", node_ids=["rsv-lock"], stage_id="stage-1", slots=1, ports=PORTS
                 ),
                 return_exceptions=True,
             )
@@ -501,14 +503,14 @@ def test_lease_stage_steps_backs_off_without_snapshot(api_db: str) -> None:
         # 没有 dfc_flow_release 行 → 切不出阶段
         await _execution(db, "exec-nosnap", flow_id="flow-missing", release="v1")
         await _steps(db, "exec-nosnap", ["a"])
-        assert await reservation.lease_stage_steps(db, limit=5) is None
+        assert await reservation.lease_stage_steps(db, limit=5, ports=PORTS) is None
 
         # 有快照则走预留路径，并把 step 租约挂到预留上
         await _flow(db, "flow-snap", "v1")
         await _release(db, "flow-snap", "v1", _chain_snapshot(["a"]))
         await _execution(db, "exec-snap", flow_id="flow-snap", release="v1")
         await _steps(db, "exec-snap", ["a"])
-        stage = await reservation.lease_stage_steps(db, limit=5)
+        stage = await reservation.lease_stage_steps(db, limit=5, ports=PORTS)
         assert stage is not None
         assert stage["stage_id"] == "stage-1" and stage["node_id"] == "rsv-nosnap"
         assert stage["slots"] == 1
@@ -539,7 +541,7 @@ def test_plan_failure_is_bounded_and_releases_stage(api_db: str) -> None:
         await _steps(db, "exec-retry", ["a", "b"])
 
         outcome = await reservation.reserve_stage(
-            db, execution_id="exec-retry", node_ids=["rsv-retry"], stage_id="stage-1", slots=2
+            db, execution_id="exec-retry", node_ids=["rsv-retry"], stage_id="stage-1", slots=2, ports=PORTS
         )
         assert outcome.ok, outcome.reason
         reservation_id = outcome.reservations[0].id
@@ -554,7 +556,7 @@ def test_plan_failure_is_bounded_and_releases_stage(api_db: str) -> None:
                 limit=10,
                 execution_id="exec-retry",
                 step_ids=["a"],
-                reservation_id=reservation_id,
+                reservation_id=reservation_id, ports=PORTS,
             )
             assert len(leased) == 1, "每一步都该领到 a"
             pointer = leased[0]
@@ -570,11 +572,11 @@ def test_plan_failure_is_bounded_and_releases_stage(api_db: str) -> None:
             limit=10,
             execution_id="exec-retry",
             step_ids=["a"],
-            reservation_id=reservation_id,
+            reservation_id=reservation_id, ports=PORTS,
         )
         pointer = leased[0]
         assert pointer.attempt > dispatch.MAX_PLAN_ATTEMPTS
-        assert await dispatch.fail_step_plan(db, pointer, reason="no_operators: 血缘断链") is True
+        assert await dispatch.fail_step_plan(db, pointer, reason="no_operators: 血缘断链", ports=PORTS) is True
         row = await db.fetch_one(
             "SELECT status, owner_instance_id, finished_at, fail_reason FROM dfc_exec_step"
             " WHERE execution_id = %s AND step_id = %s",
@@ -585,7 +587,7 @@ def test_plan_failure_is_bounded_and_releases_stage(api_db: str) -> None:
         assert row["finished_at"] is not None
         assert "no_operators" in str(row["fail_reason"])
         # 已经不再 leased，重复判定必须是 no-op（幂等，不会二次改状态）
-        assert await dispatch.fail_step_plan(db, pointer, reason="dup") is False
+        assert await dispatch.fail_step_plan(db, pointer, reason="dup", ports=PORTS) is False
 
         # 此时阶段还没全终态（b 还 leased），预留不许释放
         assert await _active_slots(db, "rsv-retry") == 2
@@ -594,7 +596,7 @@ def test_plan_failure_is_bounded_and_releases_stage(api_db: str) -> None:
             " WHERE execution_id = %s AND step_id = %s",
             ("exec-retry", "b"),
         )
-        report = await reservation.reconcile_reservations(db)
+        report = await reservation.reconcile_reservations(db, ports=PORTS)
         assert report["released"] == [reservation_id]
         assert await _active_rows(db) == []
         assert await _active_slots(db, "rsv-retry") == 0

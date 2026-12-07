@@ -72,7 +72,7 @@ const currentPath = computed(() => current.value?.node?.path || '')
 const currentReadable = computed(() => displayPath(currentPath.value))
 const currentFlat = computed(() => (currentPath.value ? flattenName(currentPath.value) : ''))
 
-const draft = ref({ name: '', business_name: '', type: 'string', nullable: true })
+const draft = ref({ name: '', business_name: '', sample: '', type: 'string', nullable: true })
 
 watch(
   () => current.value?.node?.key,
@@ -81,6 +81,7 @@ watch(
     draft.value = {
       name: node?.name || '',
       business_name: node?.business_name || '',
+      sample: node?.sample || '',
       type: node?.type || 'string',
       nullable: node?.nullable !== false,
     }
@@ -209,6 +210,7 @@ function newFieldNode(name = 'field') {
     key: `ft_local_${Date.now()}_${Math.round(Math.random() * 1000)}`,
     name: uniqueSiblingName(name, used),
     business_name: '',
+    sample: '',
     type: 'string',
     nullable: true,
     path: name,
@@ -254,6 +256,7 @@ function addChild() {
     key: `ft_local_${Date.now()}_${Math.round(Math.random() * 1000)}`,
     name: uniqueSiblingName('field', used),
     business_name: '',
+    sample: '',
     type: 'string',
     nullable: true,
     path: '',
@@ -302,6 +305,7 @@ function commitMeta() {
   const hit = current.value
   if (!hit) return
   hit.node.business_name = draft.value.business_name || ''
+  hit.node.sample = draft.value.sample || ''
   hit.node.nullable = draft.value.nullable !== false
   const type = draft.value.type || 'string'
   hit.node.type = type
@@ -346,7 +350,7 @@ defineExpose({ fit, selectNode })
           <span class="ft-head-sub">{{ total }} 个字段 · 根 {{ rootName }}</span>
         </div>
         <div class="ft-head-actions">
-          <el-button size="small" @click="fit">适应画布</el-button>
+          <el-button size="small" text data-testid="ft-close" @click="requestClose">关闭</el-button>
         </div>
       </header>
       <p v-if="notice" class="ft-notice">{{ notice }}</p>
@@ -375,6 +379,17 @@ defineExpose({ fit, selectNode })
             <label class="ft-field">
               <span class="ft-label">业务含义</span>
               <el-input v-model="draft.business_name" size="small" :disabled="readonly" @change="commitMeta" />
+            </label>
+            <label class="ft-field">
+              <span class="ft-label">字段样例</span>
+              <el-input
+                v-model="draft.sample"
+                size="small"
+                :disabled="readonly"
+                maxlength="200"
+                placeholder="示例值（仅说明，不参与校验）"
+                @change="commitMeta"
+              />
             </label>
             <label class="ft-field">
               <span class="ft-label">类型</span>
@@ -432,7 +447,7 @@ defineExpose({ fit, selectNode })
       <footer class="ft-foot">
         <span class="ft-foot-hint">{{ dirty ? '有未保存的改动' : '已保存到草稿' }}</span>
         <div class="ft-foot-actions">
-          <el-button size="small" text @click="requestClose">关闭</el-button>
+          <el-button size="small" data-testid="ft-fit" @click="fit">适应画布</el-button>
           <el-button size="small" type="primary" :disabled="readonly || !dirty" @click="save">保存</el-button>
         </div>
       </footer>

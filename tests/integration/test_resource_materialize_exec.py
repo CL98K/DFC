@@ -18,6 +18,8 @@
 
 from __future__ import annotations
 
+from rt_ports import PORTS
+
 import hashlib
 import json
 import os
@@ -376,7 +378,7 @@ def test_lease_pending_steps_fails_step_when_inputs_not_ready(api_db, tmp_path) 
             await _seed_lease_node(db, "node-mat-5")
 
             pointers = await dispatch.lease_pending_steps(
-                db, node_id="node-mat-5", limit=5
+                db, node_id="node-mat-5", limit=5, ports=PORTS
             )
             # step-1 被剔除，step-2 照常派发
             assert [(p.execution_id, p.step_id) for p in pointers] == [

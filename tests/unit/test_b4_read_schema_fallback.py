@@ -22,6 +22,8 @@
 
 from __future__ import annotations
 
+from rt_ports import PORTS
+
 from typing import Any
 
 from dfc.common import rowschema
@@ -84,7 +86,7 @@ def test_placement_read_spec_keeps_declared_row_schema() -> None:
             "row_schema": dict(SCHEMA_DOCUMENT),
         }
     }
-    spec = _read_spec(node, LIMITS)
+    spec = _read_spec(node, LIMITS, ports=PORTS)
     assert spec["row_schema"] == SCHEMA_DOCUMENT, (
         "释放快照已经声明的冻结行 schema 被 placement 丢掉了："
         f"read_spec.row_schema={spec['row_schema']!r}"
@@ -99,13 +101,13 @@ def test_placement_read_spec_keeps_declared_row_schema() -> None:
 
 def test_placement_read_spec_without_declaration_stays_none() -> None:
     """快照没声明 schema 时保持 None：绝不按列名/样本猜一个出来。"""
-    spec = _read_spec({"read": {"ds_id": "ds1", "table": "public.t"}}, LIMITS)
+    spec = _read_spec({"read": {"ds_id": "ds1", "table": "public.t"}}, LIMITS, ports=PORTS)
     assert spec["row_schema"] is None
 
 
 def test_placement_read_spec_ignores_malformed_row_schema() -> None:
     """形状不对的声明（非对象）按缺失处理，留给下游明确报错。"""
-    spec = _read_spec({"read": {"ds_id": "ds1", "table": "public.t", "row_schema": []}}, LIMITS)
+    spec = _read_spec({"read": {"ds_id": "ds1", "table": "public.t", "row_schema": []}}, LIMITS, ports=PORTS)
     assert spec["row_schema"] is None
 
 

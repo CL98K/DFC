@@ -23,6 +23,8 @@
 
 from __future__ import annotations
 
+from rt_ports import PORTS
+
 import json
 import os
 import uuid
@@ -449,7 +451,7 @@ async def _scenario_advance_all_the_way(api: support.Api, db: Database) -> None:
     # 执行结束：尚未结束请求收敛 finished；已采用 step 保持 applied、其余 not_applied。
     # 现行语义（A08）：s2 还停在 running，边界内 step 未全部终态 → 停止证据不成立，
     # finalize 不允许报 stopped，按 failed 收尾并留 `blocked_unknown` 待人工处置。
-    final = await finalize_execution(db, execution_id, status="stopped", trace_id="t" * 32)
+    final = await finalize_execution(db, execution_id, status="stopped", trace_id="t" * 32, ports=PORTS)
     assert final["status"] == "failed", final
     assert final["finalized"] is True, final
     evidence = final["stop_evidence"]
@@ -823,7 +825,7 @@ async def _scenario_lease_registers_first_adoption(api: support.Api, db: Databas
     # 更新已 ready，step 这时才领租：派工路径必须完成首采用。
     await _release_step(db, execution_id, "s1")
     await _release_step(db, execution_id, "s2")
-    leased = await dispatch.lease_pending_steps(db, node_id="node-lease", limit=1)
+    leased = await dispatch.lease_pending_steps(db, node_id="node-lease", limit=1, ports=PORTS)
     assert len(leased) == 1 and leased[0].step_id == "s1", leased
 
     steps = {row["step_id"]: row for row in await _step_rows(db, execution_id, update_id)}
@@ -860,7 +862,7 @@ async def _scenario_lease_registers_first_adoption(api: support.Api, db: Databas
     assert steps["s1"]["first_bound_at"] == bound_before, "首采用时间只写一次"
 
     # s2 也领租后，两步都 applied，请求自己的状态跟着到 applied。
-    leased2 = await dispatch.lease_pending_steps(db, node_id="node-lease", limit=5)
+    leased2 = await dispatch.lease_pending_steps(db, node_id="node-lease", limit=5, ports=PORTS)
     assert [pointer.step_id for pointer in leased2] == ["s2"], leased2
     assert len(await _transform_inputs(db, execution_id)) == 2
     assert (await _update_row(db, execution_id, update_id))["state"] == "applied"
@@ -878,7 +880,7 @@ async def _scenario_lease_without_ready_update(api: support.Api, db: Database) -
     )
     assert started.status == 201, started.raw
     execution_id = started.data["id"]
-    leased = await dispatch.lease_pending_steps(db, node_id="node-plain", limit=5)
+    leased = await dispatch.lease_pending_steps(db, node_id="node-plain", limit=5, ports=PORTS)
     assert [pointer.step_id for pointer in leased] == ["s1"], leased
     assert await ru.register_lease_input(
         db, execution_id=execution_id, step_id="s1", node_id="node-plain"

@@ -392,6 +392,15 @@
   height: 100%;
 }
 
+/* 缩略图与抽屉里的结构树同一套布局；面板里只读，交互留给整块点击打开抽屉（用户 15:59） */
+.ft-thumb .ft-canvas.ft-thumb-tree {
+  pointer-events: none;
+}
+
+.ft-thumb .ft-canvas-tip {
+  display: none;
+}
+
 .ft-thumb-tip {
   position: absolute;
   right: 8px;

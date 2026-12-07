@@ -165,36 +165,91 @@ def _readiness(*, isolation: dict[str, Any] | None) -> dict[str, Any]:
     }
 
 
-@pytest.mark.parametrize("state", ["unknown", "missing", "partial", "unavailable"])
-def test_probe_rejects_contract_non_pass_states(probe: Any, state: str) -> None:
-    assessment = probe.assess(_readiness(isolation={"state": state, "detail": "自报证据"}))
+def test_probe_accepts_the_registered_unknown_projection(probe: Any) -> None:
+    """首版合同唯一值 unknown 是「合同符合」，但绝不是隔离成功。"""
+
+    assessment = probe.assess(_readiness(isolation={"state": "unknown"}))
+    assert assessment.ok is True, assessment.message
+    assert assessment.isolation_verified is False
+    assert assessment.admission_checked is False
+    assert "隔离未验证" in assessment.message
+
+
+def test_probe_note_is_never_an_isolation_pass(probe: Any) -> None:
+    """即使合同符合，结论也不得出现「隔离成功/通过」的措辞。"""
+
+    assessment = probe.assess(_readiness(isolation={"state": "unknown"}))
+    assert "不是隔离" in assessment.message
+    for banned in ("隔离成功", "隔离通过", "isolated=true"):
+        assert banned not in assessment.message
+
+
+@pytest.mark.parametrize(
+    "state", ["ok", "isolated", "verified", "missing", "partial", "unavailable", "error"]
+)
+def test_probe_rejects_every_state_outside_the_registered_set(
+    probe: Any, state: str
+) -> None:
+    """改枚举不能规避失败：闭集之外（含肯定式自报）一律合同不符。"""
+
+    assessment = probe.assess(_readiness(isolation={"state": state}))
     assert assessment.ok is False
-    assert [check.name for check in assessment.checks if not check.ok] == [
-        "worker_isolation_known"
-    ]
-    assert "隔离" in assessment.message
+    assert "worker_isolation_registered" in [c.name for c in assessment.checks if not c.ok]
+    assert "不是隔离" not in assessment.message  # 失败文案不承诺隔离
+    assert "字段被改写" in assessment.message
 
 
-def test_probe_still_rejects_states_outside_any_closed_set(probe: Any) -> None:
-    assessment = probe.assess(_readiness(isolation={"state": "weird", "detail": "x"}))
-    assert assessment.ok is False
-    assert "worker_isolation_known" in [c.name for c in assessment.checks if not c.ok]
+def test_probe_rejects_free_detail_in_the_projection(probe: Any) -> None:
+    """契约禁止自由 detail：带 detail 的投影本身就是字段被改写。"""
 
-
-def test_probe_requires_detail_for_affirmative_state(probe: Any) -> None:
-    assessment = probe.assess(_readiness(isolation={"state": "ok", "detail": ""}))
-    assert assessment.ok is False
-    assert [c.name for c in assessment.checks if not c.ok] == ["worker_isolation_detail"]
-
-    passed = probe.assess(
-        _readiness(isolation={"state": "ok", "detail": "worker.service disabled; pid absent"})
+    assessment = probe.assess(
+        _readiness(isolation={"state": "unknown", "detail": "worker.service disabled"})
     )
-    assert passed.ok is True
+    assert assessment.ok is False
+    assert [c.name for c in assessment.checks if not c.ok] == [
+        "worker_isolation_projection_keys"
+    ]
 
 
-def test_probe_criteria_and_non_pass_set_name_the_contract_states(probe: Any) -> None:
-    """判据与代码一致：契约点名的非 PASS 状态要写进闭集与文案。"""
+def test_probe_rejects_missing_projection(probe: Any) -> None:
+    assessment = probe.assess(_readiness(isolation=None))
+    assert assessment.ok is False
+    assert "worker_isolation_present" in [c.name for c in assessment.checks if not c.ok]
 
-    assert {"unknown", "missing", "partial", "unavailable"} <= probe.FAIL_STATES
-    for state in ("unknown", "missing", "partial", "unavailable"):
-        assert state in probe.CRITERIA, state
+
+def test_probe_registered_set_matches_identity_closed_set(probe: Any) -> None:
+    """漂移守卫：独立部署的探针硬编码闭集必须与实现同值。"""
+
+    assert probe.REGISTERED_STATES == identity.WORKER_ISOLATION_STATES == frozenset(
+        {"unknown"}
+    )
+    assert probe.PROJECTION_KEYS == frozenset({"state"})
+
+
+def test_probe_cli_json_states_isolation_unverified(tmp_path: Path, probe: Any) -> None:
+    """`--json` 必须把「合同符合」与「隔离未验证」分成两个字段，调用方不会误读。"""
+
+    import io
+    import json as _json
+
+    path = tmp_path / "readiness.json"
+    path.write_text(
+        _json.dumps(_readiness(isolation={"state": "unknown"}), ensure_ascii=False),
+        encoding="utf-8",
+    )
+    out = io.StringIO()
+    assert probe.main(["--from-file", str(path), "--json"], out=out) == probe.EXIT_OK
+    payload = _json.loads(out.getvalue())
+    assert payload["contract_ok"] is True and payload["ok"] is True
+    assert payload["isolation_verified"] is False
+    assert payload["admission_checked"] is False
+    assert "隔离未验证" in payload["message"]
+
+
+def test_probe_criteria_state_the_registered_set_and_no_proof(probe: Any) -> None:
+    """判据与代码一致：闭集、禁止 detail、退出码 0 不代表隔离成功都要写明。"""
+
+    assert "unknown" in probe.CRITERIA
+    assert "detail" in probe.CRITERIA
+    assert "不是隔离成功" in probe.CRITERIA
+    assert "CONTRACT-PASS" in probe.CRITERIA

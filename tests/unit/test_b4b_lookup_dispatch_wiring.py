@@ -14,6 +14,8 @@ lead m03603：资源层解析器在 `dfc/services/resource/lookup.py`（**单数
 
 from __future__ import annotations
 
+from rt_ports import PORTS
+
 import asyncio
 from functools import partial
 from typing import Any
@@ -94,6 +96,7 @@ def _wire(tmp_path: Any, version: Any, *, pins: dict[str, Any] | None = None) ->
         lookup.open_provider(
             db,
             [{"version_id": "ver-1", "resource_id": "res-1", "base": "dim", "table": "customer"}],
+            ports=PORTS,
             factory=partial(resource_lookup.build_resolver, directory=str(tmp_path)),
         )
     )
@@ -104,7 +107,7 @@ def _wire(tmp_path: Any, version: Any, *, pins: dict[str, Any] | None = None) ->
 
 def test_router_without_pins_fails_unfrozen() -> None:
     with pytest.raises(lookup.LookupUnavailable) as excinfo:
-        asyncio.run(dispatch.open_lookup_router(_FakeDb([]), _Plan()))
+        asyncio.run(dispatch.open_lookup_router(_FakeDb([]), _Plan(), ports=PORTS))
     assert excinfo.value.kind == lookup.KIND_UNFROZEN
     assert "lookup_pins" in excinfo.value.message
 
@@ -117,10 +120,10 @@ def test_open_lookup_router_uses_the_frozen_version(tmp_path: Any, monkeypatch) 
     monkeypatch.setattr(
         lookup,
         "resolver_factory",
-        lambda: partial(resource_lookup.build_resolver, directory=str(tmp_path)),
+        lambda ports: partial(resource_lookup.build_resolver, directory=str(tmp_path)),
     )
     router = asyncio.run(
-        dispatch.open_lookup_router(_FakeDb([row]), _Plan({"dim": {"version_id": "ver-1", "resource_id": "res-1", "base": "dim", "table": "customer"}}))
+        dispatch.open_lookup_router(_FakeDb([row]), _Plan({"dim": {"version_id": "ver-1", "resource_id": "res-1", "base": "dim", "table": "customer"}}), ports=PORTS)
     )
     assert router("dim", "customer", 2) == [{"id": 2, "region": "US"}]
     assert router.calls == 1
@@ -149,6 +152,7 @@ def test_missing_version_row_is_unfrozen_not_empty(tmp_path: Any) -> None:
             lookup.open_provider(
                 _FakeDb([]),
                 [{"version_id": "ver-1", "resource_id": "res-1", "base": "dim", "table": "customer"}],
+                ports=PORTS,
                 factory=partial(resource_lookup.build_resolver, directory=str(tmp_path)),
             )
         )
@@ -159,7 +163,7 @@ def test_missing_version_row_is_unfrozen_not_empty(tmp_path: Any) -> None:
 def test_version_only_pin_is_refused_instead_of_read_as_someone_elses_table() -> None:
     """计划里只钉了版本号、没钉资源号 → 明确 `lookup_unfrozen`，不猜资源、不读活表。"""
     with pytest.raises(lookup.LookupUnavailable) as excinfo:
-        asyncio.run(dispatch.open_lookup_router(_FakeDb([]), _Plan({"dim": "ver-1"})))
+        asyncio.run(dispatch.open_lookup_router(_FakeDb([]), _Plan({"dim": "ver-1"}), ports=PORTS))
     assert excinfo.value.kind == lookup.KIND_UNFROZEN
     assert "resource_id" in excinfo.value.message
 

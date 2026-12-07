@@ -24,6 +24,8 @@
 
 from __future__ import annotations
 
+from rt_ports import PORTS
+
 import shutil
 import uuid
 from datetime import timedelta
@@ -419,7 +421,7 @@ def test_lease_rejects_node_without_snapshot(api_db: str) -> None:
         await _seed_node(db, "hb-lease-none", status="online", policy=None)
         await _execution(db, "exec-lease-none", flow_id="flow-lease-none")
         await _steps(db, "exec-lease-none", ["s1"])
-        pointers = await dispatch.lease_pending_steps(db, node_id="hb-lease-none", limit=1)
+        pointers = await dispatch.lease_pending_steps(db, node_id="hb-lease-none", limit=1, ports=PORTS)
         step = await _step_policy(db, "exec-lease-none", "s1")
         node = await db.fetch_one("SELECT running FROM dfc_node WHERE id = 'hb-lease-none'")
         return pointers, step, node
@@ -439,7 +441,7 @@ def test_lease_freezes_step_snapshot(api_db: str) -> None:
         await _execution(db, "exec-lease-ok", flow_id="flow-lease-ok")
         await _steps(db, "exec-lease-ok", ["s1", "s2"])
 
-        first = await dispatch.lease_pending_steps(db, node_id="hb-lease-ok", limit=1)
+        first = await dispatch.lease_pending_steps(db, node_id="hb-lease-ok", limit=1, ports=PORTS)
         assert len(first) == 1
         first_policy = await _step_policy(db, "exec-lease-ok", "s1")
 
@@ -450,7 +452,7 @@ def test_lease_freezes_step_snapshot(api_db: str) -> None:
             values={"heartbeat_node": 120, "heartbeat_task": 60, "missing_times": 4},
             ip=None,
         )
-        second = await dispatch.lease_pending_steps(db, node_id="hb-lease-ok", limit=1)
+        second = await dispatch.lease_pending_steps(db, node_id="hb-lease-ok", limit=1, ports=PORTS)
         assert len(second) == 1
         second_policy = await _step_policy(db, "exec-lease-ok", "s2")
         frozen = await _step_policy(db, "exec-lease-ok", "s1")

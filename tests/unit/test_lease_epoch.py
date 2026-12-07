@@ -22,6 +22,8 @@ RETURNING t.epoch` 上，假对象测不到「同一 step 的第二代租约拿�
 
 from __future__ import annotations
 
+from rt_ports import PORTS
+
 import zlib
 
 import pytest
@@ -152,7 +154,7 @@ def test_lease_advances_epoch_and_attempt(api_db: str, monkeypatch, tmp_path) ->
         await _seed_step(db, EXECUTION_ID, STEP_ID)
         await _node(db, NODE_ID)
 
-        first = await dispatch.lease_pending_steps(db, node_id=NODE_ID, limit=5)
+        first = await dispatch.lease_pending_steps(db, node_id=NODE_ID, limit=5, ports=PORTS)
         assert len(first) == 1, first
         assert (first[0].epoch, first[0].attempt) == (1, 1), first[0].to_json()
         assert await _running(db, NODE_ID) == 1
@@ -164,7 +166,7 @@ def test_lease_advances_epoch_and_attempt(api_db: str, monkeypatch, tmp_path) ->
         assert row["epoch"] == 1, "退回不该改代次，代次只在授租时推进"
         assert await _running(db, NODE_ID) == 0
 
-        second = await dispatch.lease_pending_steps(db, node_id=NODE_ID, limit=5)
+        second = await dispatch.lease_pending_steps(db, node_id=NODE_ID, limit=5, ports=PORTS)
         assert len(second) == 1, second
         assert (second[0].epoch, second[0].attempt) == (2, 2), second[0].to_json()
         assert _lease_id(NODE_ID, first[0]) != _lease_id(NODE_ID, second[0]), (
@@ -190,19 +192,19 @@ def test_stale_epoch_is_fenced_everywhere(api_db: str, monkeypatch, tmp_path) ->
         await _seed_step(db, EXECUTION_ID, STEP_ID)
         await _node(db, NODE_ID)
 
-        first = (await dispatch.lease_pending_steps(db, node_id=NODE_ID, limit=5))[0]
+        first = (await dispatch.lease_pending_steps(db, node_id=NODE_ID, limit=5, ports=PORTS))[0]
         assert await dispatch.requeue_step(db, first, node_id=NODE_ID) is True
-        second = (await dispatch.lease_pending_steps(db, node_id=NODE_ID, limit=5))[0]
+        second = (await dispatch.lease_pending_steps(db, node_id=NODE_ID, limit=5, ports=PORTS))[0]
         assert (first.epoch, second.epoch) == (1, 2)
 
         before = await _step_row(db, EXECUTION_ID, STEP_ID)
 
         # 库侧：条件 UPDATE 都带 epoch，旧 pointer 一律动不了行
         assert await dispatch.requeue_step(db, first, node_id=NODE_ID) is False
-        assert await dispatch.fail_step_plan(db, first, reason="旧代次不得判死本代") is False
+        assert await dispatch.fail_step_plan(db, first, reason="旧代次不得判死本代", ports=PORTS) is False
 
         # 内存侧：父进程用旧代次的计划开跑会被拒
-        sup = supervisor.WorkerSupervisor(db, dsn, node_id=NODE_ID)
+        sup = supervisor.WorkerSupervisor(db, dsn, node_id=NODE_ID, ports=PORTS)
         stale_plan = StepPlan(
             execution_id=EXECUTION_ID, step_id=STEP_ID, epoch=first.epoch, attempt=first.attempt
         )
@@ -239,14 +241,14 @@ def test_stale_epoch_does_not_release_slots(api_db: str, monkeypatch, tmp_path) 
         await _seed_step(db, EXECUTION_ID, STEP_ID)
         await _node(db, NODE_ID)
 
-        first = (await dispatch.lease_pending_steps(db, node_id=NODE_ID, limit=5))[0]
+        first = (await dispatch.lease_pending_steps(db, node_id=NODE_ID, limit=5, ports=PORTS))[0]
         assert await dispatch.requeue_step(db, first, node_id=NODE_ID) is True
-        second = (await dispatch.lease_pending_steps(db, node_id=NODE_ID, limit=5))[0]
+        second = (await dispatch.lease_pending_steps(db, node_id=NODE_ID, limit=5, ports=PORTS))[0]
         assert first.epoch == 1 and second.epoch == 2
         assert await _running(db, NODE_ID) == 1
 
         # 与 `dispatch.lease_pending_steps` 尾部同一段口径：只在判终态成功时归还
-        terminal = await dispatch.fail_step_plan(db, first, reason="旧代次")
+        terminal = await dispatch.fail_step_plan(db, first, reason="旧代次", ports=PORTS)
         if terminal:
             await dispatch.release_node_slots(db, NODE_ID, count=1)
         assert terminal is False
@@ -255,7 +257,7 @@ def test_stale_epoch_does_not_release_slots(api_db: str, monkeypatch, tmp_path) 
         assert row["status"] == "leased" and row["epoch"] == 2
 
         # 反向支路：本代判终态确实归还（否则上一条对任何实现都成立）
-        terminal = await dispatch.fail_step_plan(db, second, reason="本代失败")
+        terminal = await dispatch.fail_step_plan(db, second, reason="本代失败", ports=PORTS)
         if terminal:
             await dispatch.release_node_slots(db, NODE_ID, count=1)
         assert terminal is True

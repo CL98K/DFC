@@ -194,7 +194,8 @@ def _readiness(roles: Any, *, ready: bool = True, isolation: dict[str, Any] | No
     return {"ready": ready, "roles": roles, "dependencies": dependencies}
 
 
-PASS_ISOLATION = {"state": "ok", "detail": "worker.service disabled; pid absent"}
+# 首版合同唯一合法投影：只有 state=unknown，不带自由 detail。
+ISOLATION_UNKNOWN = {"state": "unknown"}
 
 
 def _check(assessment: Any, name: str):
@@ -222,7 +223,7 @@ def _check(assessment: Any, name: str):
 )
 def test_probe_reads_node_role_from_both_shapes(roles: Any) -> None:
     """数组/字典两种 `roles` 都能判出 `node_role_active`（缺陷 1 的回归）。"""
-    assessment = probe.assess(_readiness(roles, isolation=PASS_ISOLATION))
+    assessment = probe.assess(_readiness(roles, isolation=ISOLATION_UNKNOWN))
 
     assert _check(assessment, "node_role_active").ok, _check(assessment, "node_role_active").detail
     assert assessment.ok, assessment.message
@@ -244,7 +245,7 @@ def test_probe_reads_node_role_from_both_shapes(roles: Any) -> None:
 )
 def test_probe_rejects_missing_or_inactive_node_role(roles: Any) -> None:
     """找不到 active 的 node 条目时仍判 FAIL（不放宽判据）。"""
-    assessment = probe.assess(_readiness(roles, isolation=PASS_ISOLATION))
+    assessment = probe.assess(_readiness(roles, isolation=ISOLATION_UNKNOWN))
 
     assert not assessment.ok
     assert not _check(assessment, "node_role_active").ok
@@ -253,13 +254,13 @@ def test_probe_rejects_missing_or_inactive_node_role(roles: Any) -> None:
 def test_probe_from_file_accepts_both_shapes(tmp_path: Path) -> None:
     """`--from-file` 直接吃两种形状的 readiness JSON：都判 PASS、退出码 0。"""
     payloads = {
-        "dict.json": _readiness({"node": {"status": "active"}}, isolation=PASS_ISOLATION),
+        "dict.json": _readiness({"node": {"status": "active"}}, isolation=ISOLATION_UNKNOWN),
         "list.json": _readiness(
             [
                 {"role": "api", "state": "active"},
                 {"role": "node", "state": "active", "instance_id": "node_1"},
             ],
-            isolation=PASS_ISOLATION,
+            isolation=ISOLATION_UNKNOWN,
         ),
     }
     for filename, payload in payloads.items():
@@ -278,7 +279,7 @@ def test_probe_from_file_list_shape_without_node_fails(tmp_path: Path) -> None:
     """数组形状缺 node 条目 → 退出码 1（与真机 38 复跑同形）。"""
     path = tmp_path / "list-no-node.json"
     path.write_text(
-        json.dumps(_readiness([{"role": "api", "state": "active"}], isolation=PASS_ISOLATION)),
+        json.dumps(_readiness([{"role": "api", "state": "active"}], isolation=ISOLATION_UNKNOWN)),
         encoding="utf-8",
     )
 

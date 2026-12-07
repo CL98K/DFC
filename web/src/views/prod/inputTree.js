@@ -19,6 +19,14 @@ export function resetNodeKeys() {
   keySeq = 0
 }
 
+/** 标量 → 字段样例文本：字符串直取，数字/布尔转文本，容器没有「单个样例值」。 */
+export function sampleText(value) {
+  if (value === null || value === undefined) return ''
+  if (typeof value === 'string') return value.length > 200 ? `${value.slice(0, 199)}…` : value
+  if (typeof value === 'object') return ''
+  return String(value)
+}
+
 /** 七类标量推断（int/float/decimal/string/bool/date/datetime），容器另判。 */
 export function scalarType(value) {
   if (value === null || value === undefined) return 'string'
@@ -33,7 +41,7 @@ export function scalarType(value) {
 }
 
 function makeNode(name, type, kind) {
-  return { key: nextNodeKey(), name, business_name: '', type, nullable: true, path: '', kind, children: [] }
+  return { key: nextNodeKey(), name, business_name: '', sample: '', type, nullable: true, path: '', kind, children: [] }
 }
 
 function isPlainObject(v) {
@@ -48,6 +56,7 @@ export function inferElements(arr, parentPath) {
     const elType = Array.isArray(el) ? 'list' : isPlainObject(el) ? 'object' : scalarType(el)
     const node = makeNode(`col${i + 1}`, elType, 'elem')
     node.path = path
+    if (elType !== 'list' && elType !== 'object') node.sample = sampleText(el)
     if (Array.isArray(el)) node.children = inferElements(el, path)
     else if (isPlainObject(el)) node.children = inferObjectFields(el, path)
     return node
@@ -77,6 +86,8 @@ export function inferNode(name, value, parentPath) {
   }
   const node = makeNode(name, scalarType(value), 'field')
   node.path = path
+  // 从数据推断结构时，值本身就是该字段的样例（用户 11:25）
+  node.sample = sampleText(value)
   return node
 }
 
@@ -151,6 +162,8 @@ export function serializeNode(node) {
     path: String(node.path || ''),
   }
   if (node.business_name) out.business_name = String(node.business_name)
+  // 字段样例：纯说明属性，空值不落键（与 business_name 同口径）
+  if (node.sample) out.sample = String(node.sample)
   if (node.kind && node.kind !== 'field') out.kind = node.kind
   const kids = serializeTree(node.children)
   if (kids.length) out.children = kids
@@ -174,6 +187,7 @@ export function fromSpecNodes(list) {
         key: nextNodeKey(),
         name: String(raw.name || ''),
         business_name: String(raw.business_name || ''),
+        sample: raw.sample == null ? '' : String(raw.sample),
         type: rawType || 'string',
         nullable: raw.nullable !== false,
         path: String(raw.path || ''),

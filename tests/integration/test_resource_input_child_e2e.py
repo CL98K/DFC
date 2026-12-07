@@ -23,6 +23,8 @@
 
 from __future__ import annotations
 
+from rt_ports import PORTS
+
 import hashlib
 import json
 import os
@@ -446,7 +448,7 @@ def test_full_execution_with_frozen_inputs_succeeds(api_db, tmp_path) -> None:
             ], lines
 
             # 真子进程跑完整一步（`WorkerSupervisor._spawn` 起 spawn 上下文子进程）
-            supervisor = WorkerSupervisor(db, api_db, node_id="rt-child-e2e")
+            supervisor = WorkerSupervisor(db, api_db, node_id="rt-child-e2e", ports=PORTS)
             outcome = await supervisor.run_step(plan, finalize=True)
             await supervisor.release_lease()
             evidence["outcome"] = (outcome.status, outcome.fail_kind, outcome.fail_reason)
@@ -499,7 +501,7 @@ def test_missing_manifest_fails_the_step(api_db, tmp_path) -> None:
             os.remove(path)
             assert not os.path.exists(path)
 
-            supervisor = WorkerSupervisor(db, api_db, node_id="rt-child-e2e")
+            supervisor = WorkerSupervisor(db, api_db, node_id="rt-child-e2e", ports=PORTS)
             outcome = await supervisor.run_step(plan, finalize=True)
             await supervisor.release_lease()
             assert outcome.status != STEP_SUCCEEDED, "清单缺失绝不允许判成功"
@@ -555,7 +557,7 @@ def test_tampered_artifact_fails_the_step(api_db, tmp_path) -> None:
             offset, before, after = _flip_byte(artifact)
             assert before != after, "必须真的改了一个字节"
 
-            supervisor = WorkerSupervisor(db, api_db, node_id="rt-child-e2e")
+            supervisor = WorkerSupervisor(db, api_db, node_id="rt-child-e2e", ports=PORTS)
             outcome = await supervisor.run_step(plan, finalize=True)
             await supervisor.release_lease()
             assert outcome.status != STEP_SUCCEEDED, "产物被改过绝不允许判成功"

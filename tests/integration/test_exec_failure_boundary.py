@@ -33,6 +33,8 @@
 
 from __future__ import annotations
 
+from rt_ports import PORTS
+
 import asyncio
 import json
 import uuid
@@ -168,7 +170,7 @@ def test_dispatch_input_failure_finalizes_step_slot_and_execution(api_db, monkey
         await _seed_step(db, EXECUTION_ID, STEP_ID)
         await _seed_lease_node(db, NODE_ID)
 
-        pointers = await dispatch.lease_pending_steps(db, node_id=NODE_ID, limit=5)
+        pointers = await dispatch.lease_pending_steps(db, node_id=NODE_ID, limit=5, ports=PORTS)
 
         # ① 失败来自注入的这一层：内部调用确实被调过一次，且没有再试第二次（不无限重试）
         assert attempted == [(EXECUTION_ID, STEP_ID)]
@@ -193,7 +195,7 @@ def test_dispatch_input_failure_finalizes_step_slot_and_execution(api_db, monkey
         assert node["running"] == 0
 
         # ⑤ 执行账收平：收尾把执行打成终态，且不留任何在途步骤
-        await dispatch.finalize_ready_executions(db)
+        await dispatch.finalize_ready_executions(db, ports=PORTS)
         execution = await db.fetch_one(
             "SELECT status, finalized_at FROM dfc_execution WHERE id = %s", (EXECUTION_ID,)
         )
@@ -466,7 +468,7 @@ async def _commit_failed_terminal(db: Database, *, reason: str):
     await _seed_lease_node(db, NODE_ID)
     await db.execute("UPDATE dfc_node SET running = 1 WHERE id = %s", (NODE_ID,))
 
-    sup = supervisor.WorkerSupervisor(db, "postgresql://unused/dfc", node_id=NODE_ID)
+    sup = supervisor.WorkerSupervisor(db, "postgresql://unused/dfc", node_id=NODE_ID, ports=PORTS)
     plan = StepPlan(
         execution_id=EXECUTION_ID,
         step_id=STEP_ID,
@@ -532,7 +534,9 @@ def test_failed_step_survives_audit_failure(api_db, monkeypatch, caplog) -> None
     async def _boom(*_args, **_kwargs):
         raise RuntimeError("注入的审计故障")
 
-    monkeypatch.setattr(supervisor.audit_service, "record", _boom)
+    # 端口化后审计已从 `supervisor.audit_service`（服务直连）搬到 `ports.audit`，
+    # 构造 supervisor 时传的就是同一个 PORTS 实例，故在 PORTS.audit 上注入故障。
+    monkeypatch.setattr(PORTS.audit, "record", _boom)
 
     async def body(db: Database) -> None:
         outcome = await _commit_failed_terminal(db, reason="写目标超时（60 秒），本步判失败")

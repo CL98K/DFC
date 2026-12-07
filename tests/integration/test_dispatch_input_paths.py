@@ -20,6 +20,8 @@ C. 阶段预留释放（D-229 证据项，代码已一致，不改实现）：
 
 from __future__ import annotations
 
+from rt_ports import PORTS
+
 import json
 import uuid
 import zlib
@@ -163,7 +165,7 @@ async def _first_lease(db: Database, *, node_id: str = NODE_ID, limit: int = 5):
     返回 ``(pointers, attempt, epoch)``。断言恰好一条——本文件每个用例只需一步，
     「拿到的是别人那一代」这类错误必须当场炸出来，而不是靠后面的路径断言偶然发现。
     """
-    pointers = await dispatch.lease_pending_steps(db, node_id=node_id, limit=limit)
+    pointers = await dispatch.lease_pending_steps(db, node_id=node_id, limit=limit, ports=PORTS)
     assert len(pointers) == 1, f"期望恰好授租一条，实际 {len(pointers)} 条"
     pointer = pointers[0]
     return pointers, pointer.attempt, pointer.epoch
@@ -217,7 +219,7 @@ def test_poisoned_manifest_fails_closed(api_db: str, monkeypatch, tmp_path) -> N
             reason="上次准备输入失败",
         ).write(path)
 
-        pointers = await dispatch.lease_pending_steps(db, node_id=NODE_ID, limit=5)
+        pointers = await dispatch.lease_pending_steps(db, node_id=NODE_ID, limit=5, ports=PORTS)
         assert pointers == [], "毒清单在盘上时不许再把这一步派出去"
         row = await _step_row(db, EXECUTION_ID, STEP_ID)
         assert (row["epoch"], row["attempt"]) == FIRST_LEASE, (
@@ -246,7 +248,7 @@ def test_missing_scope_with_resource_set_fails_closed(api_db: str, monkeypatch, 
         await _node(db, NODE_ID)
         await _set_without_scope(db, EXECUTION_ID, STEP_ID)
 
-        pointers = await dispatch.lease_pending_steps(db, node_id=NODE_ID, limit=5)
+        pointers = await dispatch.lease_pending_steps(db, node_id=NODE_ID, limit=5, ports=PORTS)
         assert pointers == [], "scope 丢了却把这一步按空输入派出去"
         row = await _step_row(db, EXECUTION_ID, STEP_ID)
         assert (row["epoch"], row["attempt"]) == FIRST_LEASE, (
@@ -277,7 +279,7 @@ def test_open_update_without_scope_fails_closed(api_db: str, monkeypatch, tmp_pa
         await _node(db, NODE_ID)
         update_id = await _open_update(db, EXECUTION_ID)
 
-        pointers = await dispatch.lease_pending_steps(db, node_id=NODE_ID, limit=5)
+        pointers = await dispatch.lease_pending_steps(db, node_id=NODE_ID, limit=5, ports=PORTS)
         assert pointers == []
         row = await _step_row(db, EXECUTION_ID, STEP_ID)
         assert row["status"] == "failed"
@@ -424,7 +426,7 @@ def test_place_step_prepares_inputs_before_plan_write(api_db: str, monkeypatch, 
             execution_id=EXECUTION_ID,
             step_id=STEP_ID,
             node_id=NODE_ID,
-            plan_root=plan_root,
+            plan_root=plan_root, ports=PORTS,
         )
         assert seen.get("manifest") is True, "落计划文件时资源输入清单必须已经写好"
         assert plan.expect_inputs is True
@@ -468,7 +470,7 @@ def test_place_step_propagates_input_failure(api_db: str, monkeypatch, tmp_path)
                 execution_id=EXECUTION_ID,
                 step_id=STEP_ID,
                 node_id=NODE_ID,
-                plan_root=plan_root,
+                plan_root=plan_root, ports=PORTS,
             )
         assert excinfo.value.err == "resource.refresh_failed"
         plans = list(Path(plan_root, NODE_ID).glob("*.json")) if Path(plan_root, NODE_ID).exists() else []
@@ -531,7 +533,7 @@ def test_stage_not_released_while_steps_running(api_db: str) -> None:
         await _stage_execution(db, execution_id, flow_id=flow_id)
 
         outcome = await reservation.reserve_stage(
-            db, execution_id=execution_id, node_ids=[node_id], stage_id="stage-1", slots=2
+            db, execution_id=execution_id, node_ids=[node_id], stage_id="stage-1", slots=2, ports=PORTS
         )
         assert outcome.ok, outcome.reason
         held = outcome.reservations[0]
@@ -541,7 +543,7 @@ def test_stage_not_released_while_steps_running(api_db: str) -> None:
             "UPDATE dfc_exec_step SET status = 'succeeded' WHERE execution_id = %s AND step_id = 'a'",
             (execution_id,),
         )
-        released = await reservation.release_finished_reservations(db)
+        released = await reservation.release_finished_reservations(db, ports=PORTS)
         assert released == [], "阶段里还有 b 没终态，预留必须继续扣着"
         assert await _active_slots(db, node_id) == 2
         row = await db.fetch_one(
@@ -564,7 +566,7 @@ def test_stage_released_only_after_all_steps_terminal(api_db: str) -> None:
         await _stage_execution(db, execution_id, flow_id=flow_id)
 
         outcome = await reservation.reserve_stage(
-            db, execution_id=execution_id, node_ids=[node_id], stage_id="stage-1", slots=2
+            db, execution_id=execution_id, node_ids=[node_id], stage_id="stage-1", slots=2, ports=PORTS
         )
         assert outcome.ok, outcome.reason
         held = outcome.reservations[0]
@@ -573,10 +575,10 @@ def test_stage_released_only_after_all_steps_terminal(api_db: str) -> None:
             "UPDATE dfc_exec_step SET status = 'succeeded' WHERE execution_id = %s",
             (execution_id,),
         )
-        released = await reservation.release_finished_reservations(db)
+        released = await reservation.release_finished_reservations(db, ports=PORTS)
         assert released == [held.id], "全部步骤终态后必须释放"
         assert await _active_slots(db, node_id) == 0
-        assert await reservation.release_finished_reservations(db) == [], "同一次预留只释放一次"
+        assert await reservation.release_finished_reservations(db, ports=PORTS) == [], "同一次预留只释放一次"
         row = await db.fetch_one(
             "SELECT state FROM dfc_stage_node_reservation WHERE id = %s", (held.id,)
         )

@@ -16,6 +16,8 @@
 
 from __future__ import annotations
 
+from rt_ports import PORTS
+
 import asyncio
 import json
 from datetime import datetime, timezone

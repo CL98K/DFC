@@ -20,6 +20,8 @@ CSR、证链上传、rotate 或 pending activate 流程**（D-036/D-037 已删�
 
 from __future__ import annotations
 
+from rt_ports import PORTS
+
 import hashlib
 import re
 import uuid
@@ -1428,15 +1430,15 @@ def test_isolation_pending_blocks_dispatch_until_confirmed(api_db, monkeypatch) 
         #    与生产同写法（`dfc/cli/scheduler.py::_tick` :258-259）：`pick_node` /
         #    `pick_node_for_stage` 收的是 psycopg 连接，不是 `Database`。
         async with db.transaction() as conn:
-            assert await dispatch.pick_node(db, conn) is None, "回退派工路径必须先过隔离门禁"
+            assert await dispatch.pick_node(db, conn, ports=PORTS) is None, "回退派工路径必须先过隔离门禁"
         async with db.transaction() as conn:
-            assert await reservation.pick_node_for_stage(db, conn, slots=1) is None
+            assert await reservation.pick_node_for_stage(db, conn, slots=1, ports=PORTS) is None
         refused = await reservation.reserve_stage(
-            db, execution_id="exec-iso", node_ids=["n-iso"], stage_id="stage-1", slots=1
+            db, execution_id="exec-iso", node_ids=["n-iso"], stage_id="stage-1", slots=1, ports=PORTS
         )
         assert not refused.ok
         assert refused.reason == "node-isolation-unconfirmed:n-iso"
-        assert await dispatch.lease_pending_steps(db, node_id="n-iso", execution_id="exec-iso") == []
+        assert await dispatch.lease_pending_steps(db, node_id="n-iso", execution_id="exec-iso", ports=PORTS) == []
         # 拒因带「谁、卡在哪个状态」，运维据此登记确认后重试。
         assert await identity_service.isolation_block_reason(db, "n-iso") == (
             f"isolation-unconfirmed:{principal}:pending"
@@ -1465,20 +1467,20 @@ def test_isolation_pending_blocks_dispatch_until_confirmed(api_db, monkeypatch) 
 
         # 3) 确认之后：四条路径恢复。
         async with db.transaction() as conn:
-            picked = await dispatch.pick_node(db, conn)
+            picked = await dispatch.pick_node(db, conn, ports=PORTS)
         assert picked is not None and picked["id"] == "n-iso"
         async with db.transaction() as conn:
-            staged = await reservation.pick_node_for_stage(db, conn, slots=1)
+            staged = await reservation.pick_node_for_stage(db, conn, slots=1, ports=PORTS)
         assert staged is not None and staged["id"] == "n-iso"
         reserved = await reservation.reserve_stage(
-            db, execution_id="exec-iso", node_ids=["n-iso"], stage_id="stage-1", slots=1
+            db, execution_id="exec-iso", node_ids=["n-iso"], stage_id="stage-1", slots=1, ports=PORTS
         )
         assert reserved.ok, reserved.reason
         leased = await dispatch.lease_pending_steps(
             db,
             node_id="n-iso",
             execution_id="exec-iso",
-            reservation_id=reserved.reservations[0].id,
+            reservation_id=reserved.reservations[0].id, ports=PORTS,
         )
         assert [pointer.step_id for pointer in leased] == ["step-iso"]
 
@@ -1528,14 +1530,14 @@ def test_isolation_unknown_state_also_blocks_dispatch(api_db, monkeypatch) -> No
         assert rows[0]["isolation_state"] == "unknown"
 
         async with db.transaction() as conn:
-            assert await dispatch.pick_node(db, conn) is None
+            assert await dispatch.pick_node(db, conn, ports=PORTS) is None
         async with db.transaction() as conn:
-            assert await reservation.pick_node_for_stage(db, conn, slots=1) is None
+            assert await reservation.pick_node_for_stage(db, conn, slots=1, ports=PORTS) is None
         refused = await reservation.reserve_stage(
-            db, execution_id="exec-unknown", node_ids=["n-unknown"], stage_id="stage-1", slots=1
+            db, execution_id="exec-unknown", node_ids=["n-unknown"], stage_id="stage-1", slots=1, ports=PORTS
         )
         assert not refused.ok and refused.reason == "node-isolation-unconfirmed:n-unknown"
-        assert await dispatch.lease_pending_steps(db, node_id="n-unknown", execution_id="exec-unknown") == []
+        assert await dispatch.lease_pending_steps(db, node_id="n-unknown", execution_id="exec-unknown", ports=PORTS) == []
         assert await identity_service.isolation_block_reason(db, "n-unknown") == (
             f"isolation-unconfirmed:{principal}:unknown"
         )
@@ -1547,7 +1549,7 @@ def test_isolation_unknown_state_also_blocks_dispatch(api_db, monkeypatch) -> No
             )
         assert status == 200 and receipt["isolation_state"] == "confirmed"
         async with db.transaction() as conn:
-            assert await dispatch.pick_node(db, conn) is not None
+            assert await dispatch.pick_node(db, conn, ports=PORTS) is not None
 
     _db_scenario(api_db, body)
 

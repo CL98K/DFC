@@ -38,9 +38,8 @@ DEPRECATED_HANDLER_CELLS = ("历史兼容入口", "已废弃", "兼容入口", "
 #: 2026-11-23：用户要求删除全局搜索，前后端实现与用例已整体移除。
 USER_REMOVED_ROUTES = {
     ("GET", "/search"),
-    # 2026-12-01：取消全局固定算子分类，改由资产业务分类（`category_id`）表达归属，
-    # `PUT /operators/{op}/category` 与 `GET /operators/categories` 一并删除。
-    ("PUT", "/operators/{op}/category"),
+    # 2026-12-07：`PUT /operators/{op}/category` 仍由契约 §8/§9.3.1 要求并由
+    # `dfc/web/handlers/operator.py:241` 注册，此前误登记为「已删路由」，已移除。
 }
 
 
