@@ -26,6 +26,7 @@ from dfc.runtime.worker.supervisor import (
     NodeNotAdmitted,
     WorkerSupervisor,
 )
+from rt_ports import PORTS
 
 ROOT = Path(__file__).resolve().parents[2]
 
@@ -92,7 +93,7 @@ class FakeDb:
 
 
 def _supervisor(db: FakeDb, *, node_id: str = "node_admission_1") -> WorkerSupervisor:
-    return WorkerSupervisor(db, "postgresql://unused/dfc", node_id=node_id)
+    return WorkerSupervisor(db, "postgresql://unused/dfc", node_id=node_id, ports=PORTS)
 
 
 # ----------------------------------------------------------------------
