@@ -1,14 +1,14 @@
 # -*- coding: utf-8 -*-
 """发布→物化→`build_resolver`→`lookup` 端到端（裁决 7 第一部分，真库 + 真文件）。
 
-链路：`dfc_resource_version` 里登记的真实 payload → `publish._materialize_lookup_indexes()`
-（发布期自动为 lookup 需求物化唯一索引）→ `dfc_resource_store.materialize_version()`
-→ `lookup.build_resolver()` 打开同一份冻结产物 → `resolver.lookup()` 命中。
+链路：`dfc_resource_version` 里登记的真实 payload → `publish.collect_lookup_bindings()`
+（D2 发布期唯一入口：推导八键绑定并自动为 lookup 需求物化唯一索引）→
+`dfc_resource_store.materialize_version()` → `lookup.build_resolver()` 打开同一份冻结产物
+→ `resolver.lookup()` 命中。
 
-为什么不从 HTTP `request_publish` 起：`dfc/services/model/model.py` 的
-`LOOKUP_RESOLVER_WIRED` 仍是 `False`（本批按 lead 要求没有翻），含 lookup 节点的模型在
-发布门禁处就会被拒。这里直接调用发布期的那一段物化代码，覆盖它与解析器之间的真实对接：
-产物在磁盘上、索引在 manifest 里冻结、解析器只读冻结版本、不回落活表。
+为什么不从 HTTP `request_publish` 起：本用例要覆盖的是「发布期推导/物化」与「运行期解析器」
+之间的真实对接（产物在磁盘上、索引在 manifest 里冻结、解析器只读冻结版本、不回落活表），
+HTTP 层还需要流程编排与包冻结，超出 D2 的接线面。
 
 需要 `DFC_PGPW`（缺省由 `tests/conftest.py` 的 `api_db` fixture 整文件跳过）。
 """
@@ -38,7 +38,7 @@ ROWS = [
     {"id": 3, "region": "EU"},
 ]
 
-BINDING_ID = "dim.customer.customer_id"
+BINDING_ID = "dim.customer.id"
 
 
 # --------------------------------------------------------------------------- #
@@ -98,13 +98,37 @@ async def _seed_version(db: Database, resource_id: str, version_id: str) -> None
     )
 
 
-def _demand(resource_id: str, version_id: str, *, columns: tuple[str, ...] = ("id",)) -> dict[str, Any]:
-    return {
-        "resource_id": resource_id,
-        "resource_version_id": version_id,
-        "binding_id": BINDING_ID,
-        "columns": list(columns),
+def _nodes(
+    resource_id: str,
+    version_id: str,
+    *,
+    node_id: str = "res_dim",
+    alias: str = "dim",
+    table: str = "customer",
+    key: str = "id",
+    sha256: str | None = None,
+) -> list[dict[str, Any]]:
+    """一个已冻结资源节点 + 一个引用它的 lookup 算子节点（发布画布形态）。"""
+    resource = {
+        "id": node_id,
+        "type": "resource",
+        "spec": {
+            "resource_id": resource_id,
+            "resource_version_id": version_id,
+            "alias": alias,
+            "sha256": sha256 or codec.pack(ROWS).sha256,
+        },
     }
+    lookup = {
+        "id": "lk_dim",
+        "type": "workflow",
+        "spec": {
+            "_operator_ref": {"op": "lookup"},
+            "operator_ref": {"op": "lookup"},
+            "param_values": {"base": alias, "table": table, "key": key},
+        },
+    }
+    return [resource, lookup]
 
 
 # --------------------------------------------------------------------------- #
@@ -118,8 +142,22 @@ def test_publish_materialises_the_frozen_index_and_the_resolver_hits(api_db, tmp
     async def scenario(db: Database) -> None:
         await _seed_version(db, resource_id, version_id)
 
-        # 发布期那一段：按 lookup 需求物化唯一索引（真实落盘到 DFC_RESOURCE_MMAP_DIR）
-        await publish_service._materialize_lookup_indexes(db, [_demand(resource_id, version_id)])
+        # 发布期那一段：推导八键绑定并按 lookup 需求物化唯一索引（真实落盘）
+        bindings = await publish_service.collect_lookup_bindings(db, _nodes(resource_id, version_id))
+        assert bindings == [
+            {
+                "node_id": "res_dim",
+                "resource_id": resource_id,
+                "resource_version_id": version_id,
+                "base": "res_dim",
+                "table": "customer",
+                "sha256": codec.pack(ROWS).sha256,
+                "schema_sha256": bindings[0]["schema_sha256"],
+                "index_spec_sha256": bindings[0]["index_spec_sha256"],
+            }
+        ]
+        assert len(bindings[0]["schema_sha256"]) == 64
+        assert len(bindings[0]["index_spec_sha256"]) == 64
 
         resolver = await lookup_module.build_resolver(
             db,
@@ -215,7 +253,9 @@ def test_materialisation_failure_becomes_not_publishable(api_db, tmp_path, monke
     async def scenario(db: Database) -> None:
         await _seed_version(db, resource_id, "r-lookup-3-v1")
         with pytest.raises(ApiError) as caught:
-            await publish_service._materialize_lookup_indexes(db, [_demand(resource_id, "不存在")])
+            await publish_service.collect_lookup_bindings(
+                db, _nodes(resource_id, "不存在", sha256="0" * 64)
+            )
         assert caught.value.err == "model.not_publishable"
         assert "索引" in caught.value.message
 

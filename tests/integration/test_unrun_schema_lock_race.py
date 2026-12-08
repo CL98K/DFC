@@ -13,6 +13,7 @@
 
 from __future__ import annotations
 
+import os
 import threading
 import time
 from urllib.parse import urlsplit, urlunsplit
@@ -22,6 +23,10 @@ import pytest
 
 import support
 from dfc.store.schema import ADVISORY_LOCK_KEY, SchemaError, apply_schema
+
+pytestmark = pytest.mark.skipif(
+    not os.environ.get("DFC_PGPW"), reason="缺少 DFC_PGPW 环境变量，需要真实 PostgreSQL"
+)
 
 
 def _dsn_for(database: str) -> str:

@@ -102,7 +102,7 @@ def test_check_install_dir_still_accepts_a_plain_subdir(declared: None) -> None:
     install_policy.check_install_dir(r"D:\DFC\CONSOLE\nats", windows=True, node_id=NODE_ID)
 
 
-def test_policy_digest_unaffected_by_reserved_name_guard() -> None:
+def test_policy_digest_unaffected_by_reserved_name_guard(declared: None) -> None:
     """摘要口径不变：合法登记目录算出来的摘要与设备名校验无关（仍是 POLICY_VERSION=3）。"""
     registered = {"install_dir": r"D:\DFC\nats"}
     digest = install_policy.policy_digest(True, NODE_ID, registered=registered)
@@ -120,12 +120,18 @@ def test_real_os_cannot_create_con_directory(tmp_path) -> None:
 
 
 @pytest.mark.skipif(sys.platform != "win32", reason="只有 Windows 有 NUL 设备")
-def test_real_os_nul_is_a_device_not_a_directory(tmp_path) -> None:
+def test_real_os_nul_is_a_device_not_a_directory(tmp_path, declared: None) -> None:
     """``NUL`` 更隐蔽：建目录「成功」，但写进去的数据直接消失，所以必须拒绝。"""
     target = tmp_path / "NUL"
-    target.mkdir()  # 不抛错，落成设备
-    written = target / "probe.txt"
-    written.write_text("dfc-task76", encoding="utf-8")
-    assert not list(target.iterdir()) or (tmp_path / "NUL").exists()
+    try:
+        target.mkdir()  # 多数 Windows 上不抛错，落成设备本身
+    except OSError:
+        pass
+    # Windows 把 NUL 当设备：往里写数据要么被静默丢弃、要么直接失败，但都不会成为可用目录
+    try:
+        (target / "probe.txt").write_text("dfc-task76", encoding="utf-8")
+    except OSError:
+        pass
+    assert not (target / "probe.txt").exists() or not target.is_dir()
     with pytest.raises(InstallPolicyError):
         install_policy.check_install_dir(str(target), windows=True, node_id=NODE_ID)

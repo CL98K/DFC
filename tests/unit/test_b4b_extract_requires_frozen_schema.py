@@ -148,7 +148,7 @@ def _patch_placement(monkeypatch: pytest.MonkeyPatch, snapshot: dict[str, Any]) 
     async def _release_snapshot(db: Any, execution: dict[str, Any]) -> dict[str, Any]:
         return snapshot
 
-    async def _identity(db: Any, ds_id: str, *, keyring: Any = None) -> dict[str, Any]:
+    async def _identity(db: Any, ds_id: str, *, keyring: Any = None, ports: Any = None) -> dict[str, Any]:
         return {"ds_type": "sqlite", "ds": {"path": ":memory:"}, "secret": ""}
 
     async def _limits(db: Any) -> ChunkLimits:

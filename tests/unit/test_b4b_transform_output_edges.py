@@ -14,6 +14,12 @@
 from __future__ import annotations
 
 from rt_ports import PORTS
+import functools
+
+def _WS(*args, **kwargs):
+    from dfc.runtime.worker.supervisor import WorkerSupervisor
+
+    return WorkerSupervisor(*args, ports=PORTS, **kwargs)
 
 import asyncio
 from types import SimpleNamespace
@@ -230,7 +236,7 @@ def test_prepare_bus_provisions_declared_output_edges() -> None:
     from dfc.runtime.worker.supervisor import WorkerSupervisor
 
     bus = _FakeProvisionBus()
-    supervisor = WorkerSupervisor(
+    supervisor = _WS(
         _FakeDB(), "postgresql://127.0.0.1:1/none", node_id="n1", bus=bus, require_bus=True
     )
 
@@ -253,7 +259,7 @@ def test_prepare_bus_skips_when_nothing_declared() -> None:
     from dfc.runtime.worker.supervisor import WorkerSupervisor
 
     bus = _FakeProvisionBus()
-    supervisor = WorkerSupervisor(
+    supervisor = _WS(
         _FakeDB(), "postgresql://127.0.0.1:1/none", node_id="n1", bus=bus, require_bus=True
     )
 

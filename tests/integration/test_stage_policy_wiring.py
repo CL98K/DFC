@@ -29,6 +29,11 @@ from psycopg.types.json import Jsonb
 
 from dfc.cli import scheduler as scheduler_cli
 from dfc.runtime.worker import reservation, stage_admission, stage_policy
+import functools
+from rt_ports import PORTS
+
+_dispatch_stage_steps = functools.partial(reservation.dispatch_stage_steps, ports=PORTS)
+_scheduler_tick = functools.partial(scheduler_cli._tick, ports=PORTS)
 from dfc.services.node import node as node_service
 from dfc.services.release import release as release_service
 from dfc.store.pg import Database
@@ -180,7 +185,7 @@ def test_dispatch_admits_stage_and_records_decision(api_db: str) -> None:
         await _node(db, "sw-1", quota=4)
         await _flow_with_stage(db, flow_id="sw-f1", execution_id="sw-e1", step_ids=["a", "b"])
 
-        result = await reservation.dispatch_stage_steps(db, limit=10)
+        result = await _dispatch_stage_steps(db, limit=10)
         assert result is not None, "有就绪 stage 时必须走策略路径"
         assert result["policy"] == "stage_fifo_fit_v1"
         assert result["node_id"] == "sw-1", result
@@ -212,7 +217,7 @@ def test_dispatch_defers_structurally_infeasible_stage(api_db: str) -> None:
         await _node(db, "sw-small", quota=1)
         await _flow_with_stage(db, flow_id="sw-f2", execution_id="sw-e2", step_ids=["a", "b"])
 
-        result = await reservation.dispatch_stage_steps(db, limit=10)
+        result = await _dispatch_stage_steps(db, limit=10)
         assert result is not None, "有 stage 但不足以承载时也要返回空布局，不能返回 None"
         assert result["node_id"] is None, result
         assert result["slots"] == 0
@@ -240,7 +245,7 @@ def test_dispatch_splits_stage_across_nodes(api_db: str) -> None:
         await _node(db, "sw-sb", quota=1)
         await _flow_with_stage(db, flow_id="sw-f3", execution_id="sw-e3", step_ids=["a", "b"])
 
-        result = await reservation.dispatch_stage_steps(db, limit=10)
+        result = await _dispatch_stage_steps(db, limit=10)
         assert result is not None
         assert result["slots"] == 2, result
         assert sorted(result["step_nodes"].values()) == ["sw-sa", "sw-sb"], result["step_nodes"]
@@ -277,7 +282,7 @@ def test_admission_cursor_advances_then_wraps(api_db: str) -> None:
         seen: list[str] = []
         cursor = reservation.CURSOR_START
         for _ in range(3):
-            result = await reservation.dispatch_stage_steps(db, limit=1, cursor=cursor)
+            result = await _dispatch_stage_steps(db, limit=1, cursor=cursor)
             assert result is not None
             (entry,) = result["admissions"]
             seen.append(entry["execution_id"])
@@ -286,7 +291,7 @@ def test_admission_cursor_advances_then_wraps(api_db: str) -> None:
         assert seen == expected, f"按 (admission_seq, execution_id, stage_id) 顺序扫描：{seen}"
 
         # 已到队尾：本轮从队头重开（设计 :1198「到尾重开」）。
-        wrapped = await reservation.dispatch_stage_steps(db, limit=1, cursor=cursor)
+        wrapped = await _dispatch_stage_steps(db, limit=1, cursor=cursor)
         assert wrapped is not None
         (first,) = wrapped["admissions"]
         assert first["execution_id"] == expected[0], "扫到尾后必须回到队头重新开始"
@@ -304,7 +309,7 @@ def test_first_fit_policy_keeps_legacy_path(api_db: str) -> None:
         await _node(db, "sw-ff", quota=4)
         await _flow_with_stage(db, flow_id="sw-f5", execution_id="sw-e5", step_ids=["a", "b"])
 
-        result = await reservation.dispatch_stage_steps(db, limit=10, policy="first_fit")
+        result = await _dispatch_stage_steps(db, limit=10, policy="first_fit")
         assert result is not None
         assert result["policy"] == "first_fit"
         assert result["admissions"] == (), "旧路径不写准入决议"
@@ -340,7 +345,7 @@ def test_protection_owner_blocks_newer_execution(api_db: str) -> None:
             " WHERE execution_id = 'sw-old'"
         )
 
-        result = await reservation.dispatch_stage_steps(db, limit=10)
+        result = await _dispatch_stage_steps(db, limit=10)
         assert result is not None
         control = await _control(db)
         assert control["protection_owner_execution_id"] == "sw-old", control
@@ -373,7 +378,7 @@ def test_scheduler_tick_wires_policy(api_db: str) -> None:
         await _flow_with_stage(db, flow_id="sw-f7", execution_id="sw-e7", step_ids=["a", "b"])
         scheduler_cli._admission_cursor = reservation.CURSOR_START
 
-        summary = await scheduler_cli._tick(
+        summary = await _scheduler_tick(
             db,
             owner="test-scheduler",
             batch=4,

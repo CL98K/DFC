@@ -28,6 +28,11 @@ import support
 from dfc.cli import scheduler as scheduler_mod
 from dfc.common import timeutil
 from dfc.runtime.resources import refresh as refresh_mod
+import functools
+from rt_ports import PORTS
+
+_refresh_due = functools.partial(refresh_mod.refresh_due, ports=PORTS)
+_scheduler_tick = functools.partial(scheduler_mod._tick, ports=PORTS)
 from dfc.runtime.resources import store as store_mod
 from dfc.services.resource import receipts as receipts_service
 from dfc.store.pg import Database
@@ -248,11 +253,11 @@ async def _scenario_run_all_catches_up(api: Any, api_db: str) -> None:
 
     async with _Db(api_db) as db:
         now = timeutil.now()
-        outcomes = await refresh_mod.refresh_due(db.raw, limit=10, now=now)
+        outcomes = await _refresh_due(db.raw, limit=10, now=now)
 
     mine = [outcome for outcome in outcomes if outcome.resource_id == rid]
     assert [outcome.status for outcome in mine] == ["refreshed", "unchanged"], [
-        outcome.status for outcome in mine
+        (outcome.status, outcome.detail) for outcome in mine
     ]
 
     scheduled = await _receipts(api_db, rid, trigger="scheduled")
@@ -272,7 +277,7 @@ async def _scenario_coalesce_latest_only_latest(api: Any, api_db: str) -> None:
 
     async with _Db(api_db) as db:
         now = timeutil.now()
-        outcomes = await refresh_mod.refresh_due(db.raw, limit=10, now=now)
+        outcomes = await _refresh_due(db.raw, limit=10, now=now)
 
     mine = [outcome for outcome in outcomes if outcome.resource_id == rid]
     assert [outcome.status for outcome in mine] == ["refreshed"], [o.status for o in mine]
@@ -282,7 +287,7 @@ async def _scenario_coalesce_latest_only_latest(api: Any, api_db: str) -> None:
     only = scheduled[0]
     row = {"refresh_schedule": _schedule(), "refresh_cron": "0 3 * * *"}
     slots, _dropped, _clamped = refresh_mod.due_slots(
-        row, cursor=now - dt.timedelta(days=2), now=now
+        row, ports=PORTS, cursor=now - dt.timedelta(days=2), now=now
     )
     assert len(slots) >= 2, slots
     assert only["scheduled_at_utc"] == slots[-1]
@@ -311,7 +316,7 @@ async def _scenario_queue_waits_for_active(api: Any, api_db: str) -> None:
                 permission_revision=None,
             )
         now = timeutil.now()
-        outcomes = await refresh_mod.refresh_due(db.raw, limit=10, now=now)
+        outcomes = await _refresh_due(db.raw, limit=10, now=now)
 
     mine = [outcome for outcome in outcomes if outcome.resource_id == rid]
     assert len(mine) == 1, [o.status for o in mine]
@@ -326,7 +331,7 @@ async def _scenario_queue_waits_for_active(api: Any, api_db: str) -> None:
             " WHERE id = 'rf_queue_manual'"
         )
         now = timeutil.now()
-        again = await refresh_mod.refresh_due(db.raw, limit=10, now=now)
+        again = await _refresh_due(db.raw, limit=10, now=now)
 
     mine = [outcome for outcome in again if outcome.resource_id == rid]
     assert [outcome.status for outcome in mine] == ["refreshed"], [o.status for o in mine]
@@ -345,7 +350,7 @@ async def _scenario_scheduler_tick(api: Any, api_db: str) -> None:
 
     async with _Db(api_db) as db:
         scheduler_mod._next_resource_refresh_at = 0.0
-        summary = await scheduler_mod._tick(
+        summary = await _scheduler_tick(
             db.raw,
             owner="test-scheduler",
             batch=10,
@@ -370,7 +375,7 @@ async def _scenario_scheduler_tick(api: Any, api_db: str) -> None:
         await _make_due(api_db, rid2)
 
         scheduler_mod._next_resource_refresh_at = 0.0
-        held = await scheduler_mod._tick(
+        held = await _scheduler_tick(
             db.raw,
             owner="test-scheduler",
             batch=10,
@@ -389,7 +394,7 @@ async def _scenario_scheduler_tick(api: Any, api_db: str) -> None:
         )
         await _make_due(api_db, rid2)
         scheduler_mod._next_resource_refresh_at = 0.0
-        off = await scheduler_mod._tick(
+        off = await _scheduler_tick(
             db.raw,
             owner="test-scheduler",
             batch=10,
@@ -414,7 +419,7 @@ async def _scenario_columns_and_processed_through(api: Any, api_db: str) -> None
 
     before = timeutil.now()
     async with _Db(api_db) as db:
-        outcomes = await refresh_mod.refresh_due(db.raw, limit=10, now=before)
+        outcomes = await _refresh_due(db.raw, limit=10, now=before)
     mine = [outcome for outcome in outcomes if outcome.resource_id == rid]
     assert [outcome.status for outcome in mine] == ["refreshed"], [o.status for o in mine]
 
@@ -459,7 +464,9 @@ async def _scenario_columns_and_processed_through(api: Any, api_db: str) -> None
 
     # 内容没变：仍算一次「处理到了」，但时刻绝不能回退。
     async with _Db(api_db) as db:
-        again = await refresh_mod.refresh_resource(db.raw, rid, when=timeutil.now())
+        again = await refresh_mod.refresh_resource(
+            db.raw, rid, ports=PORTS, when=timeutil.now()
+        )
         unchanged_through = await db.value(
             "SELECT refresh_processed_through FROM dfc_resource WHERE id = %s", (rid,)
         )
@@ -478,7 +485,7 @@ async def _scenario_columns_and_processed_through(api: Any, api_db: str) -> None
         async with _Db(api_db) as db:
             try:
                 broken = await refresh_mod.refresh_resource(
-                    db.raw, rid, when=timeutil.now()
+                    db.raw, rid, ports=PORTS, when=timeutil.now()
                 )
             except store_mod.ResourceError:
                 # 读不到来源文件时这条链路是直接抛错；抛错同样不能算「处理到了」。

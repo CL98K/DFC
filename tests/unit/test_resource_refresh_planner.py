@@ -18,10 +18,15 @@ import pytest
 from dfc.runtime.resources import refresh as refresh_mod
 from dfc.services.resource import sources as sources_service
 from dfc.services.schedule import schedule as schedule_mod
+from rt_ports import PORTS
 
 SHANGHAI = ZoneInfo("Asia/Shanghai")
 UTC = ZoneInfo("UTC")
 
+
+
+def due_slots(*args, **kwargs):
+    return refresh_mod.due_slots(*args, ports=PORTS, **kwargs)
 
 def _plan(**overrides: object) -> dict[str, object]:
     plan: dict[str, object] = {
@@ -87,7 +92,7 @@ def test_next_run_honours_explicit_timezone() -> None:
 # --------------------------------------------------------------------------- #
 def test_due_slots_returns_every_slot_after_cursor() -> None:
     row = {"id": "res_1", "refresh_schedule": _plan()}
-    slots, dropped, clamped = refresh_mod.due_slots(
+    slots, dropped, clamped = due_slots(
         row, cursor=_at("2026-03-01 02:00:00"), now=_at("2026-03-03 04:00:00")
     )
     assert [slot.astimezone(SHANGHAI).strftime("%m-%d %H:%M") for slot in slots] == [
@@ -100,14 +105,14 @@ def test_due_slots_returns_every_slot_after_cursor() -> None:
 
 def test_due_slots_without_cursor_starts_after_now() -> None:
     row = {"id": "res_1", "refresh_schedule": _plan()}
-    slots, dropped, clamped = refresh_mod.due_slots(row, now=_at("2026-03-03 02:59:00"))
+    slots, dropped, clamped = due_slots(row, now=_at("2026-03-03 02:59:00"))
     assert slots == []
     assert (dropped, clamped) == (0, False)
 
 
 def test_due_slots_ignores_disabled_plan() -> None:
     row = {"id": "res_1", "refresh_schedule": _plan(enabled=False)}
-    assert refresh_mod.due_slots(row, cursor=_at("2026-02-01 00:00:00"), now=_at("2026-03-01 00:00:00")) == (
+    assert due_slots(row, cursor=_at("2026-02-01 00:00:00"), now=_at("2026-03-01 00:00:00")) == (
         [],
         0,
         False,
@@ -117,7 +122,7 @@ def test_due_slots_ignores_disabled_plan() -> None:
 def test_due_slots_clamps_lookback_window() -> None:
     now = _at("2026-03-03 04:00:00")
     row = {"id": "res_1", "refresh_schedule": _plan()}
-    slots, dropped, clamped = refresh_mod.due_slots(
+    slots, dropped, clamped = due_slots(
         row, cursor=now - timedelta(days=40), now=now
     )
     assert clamped is True
@@ -131,7 +136,7 @@ def test_due_slots_clamps_lookback_window() -> None:
 def test_due_slots_truncates_catchup_keeping_latest() -> None:
     now = _at("2026-03-03 04:00:00")
     row = {"id": "res_1", "refresh_schedule": _plan(cron="*/5 * * * *")}
-    slots, dropped, clamped = refresh_mod.due_slots(
+    slots, dropped, clamped = due_slots(
         row, cursor=now - timedelta(hours=12), now=now
     )
     assert clamped is False
@@ -144,7 +149,7 @@ def test_due_slots_truncates_catchup_keeping_latest() -> None:
 
 def test_due_slots_uses_plan_timezone() -> None:
     row = {"id": "res_1", "refresh_schedule": _plan(timezone="UTC")}
-    slots, _dropped, _clamped = refresh_mod.due_slots(
+    slots, _dropped, _clamped = due_slots(
         row, cursor=_at("2026-03-01 02:00:00"), now=_at("2026-03-02 12:00:00")
     )
     # UTC 03:00 == 上海 11:00
@@ -154,4 +159,4 @@ def test_due_slots_uses_plan_timezone() -> None:
 def test_due_slots_rejects_broken_cron() -> None:
     row = {"id": "res_1", "refresh_schedule": _plan(cron="not a cron")}
     with pytest.raises(Exception):
-        refresh_mod.due_slots(row, cursor=_at("2026-03-01 00:00:00"), now=_at("2026-03-02 00:00:00"))
+        due_slots(row, cursor=_at("2026-03-01 00:00:00"), now=_at("2026-03-02 00:00:00"))

@@ -35,6 +35,10 @@ from dfc.runtime.resources import execution_inputs
 from dfc.runtime.resources import materialize as materialize_module
 from dfc.runtime.step.plan import StepPlan
 from dfc.runtime.worker import prepared_report, supervisor
+import functools
+from rt_ports import PORTS
+
+_WorkerSupervisor = functools.partial(supervisor.WorkerSupervisor, ports=PORTS)
 from dfc.services.exec import resource_update as ru
 from dfc.store.pg import Database
 from dfc.web.handlers import flow as flow_handlers
@@ -505,7 +509,7 @@ def test_material_mismatch_fails_closed_on_receipt_only(
         assert await _event_count(db) == 0
 
         # supervisor 那一层只 warning：目标集准备失败不能把步骤挡在起跑线之前。
-        sup = supervisor.WorkerSupervisor(db, "postgresql://unused/dfc", node_id=NODE_ID)
+        sup = _WorkerSupervisor(db, "postgresql://unused/dfc", node_id=NODE_ID)
         plan = StepPlan(
             execution_id=execution_id,
             step_id=STEP_ID,

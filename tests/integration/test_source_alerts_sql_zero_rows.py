@@ -57,6 +57,10 @@ from dfc.runtime.connectors.base import ConnError, ReadSpec
 from dfc.runtime.connectors.sql import PostgresConnector
 from dfc.runtime.step.plan import StepPlan
 from dfc.runtime.worker.supervisor import StaleEpoch, WorkerSupervisor
+import functools
+from rt_ports import PORTS
+
+_WorkerSupervisor = functools.partial(WorkerSupervisor, ports=PORTS)
 from dfc.services.exec import no_data as no_data_adapter
 from dfc.services.exec.source_alerts import SourceNoDataMonitor
 from dfc.services.flow import nodata as nodata_service
@@ -295,7 +299,7 @@ def test_frozen_sql_source_is_refused_and_never_monitored(api_db: str, caplog) -
             assert ready.json["dependencies"]["database"]["state"] == "ok"
 
             async with Database(api_db) as db:
-                supervisor = WorkerSupervisor(db, api_db, backend_seconds=5.0)
+                supervisor = _WorkerSupervisor(db, api_db, backend_seconds=5.0)
 
                 # 1) 运行期走真实发布快照：拒绝原因必须可读，不能静默变成永久 unknown。
                 plan_set = await no_data_adapter.load_plan_set(db, EXECUTION_ID)

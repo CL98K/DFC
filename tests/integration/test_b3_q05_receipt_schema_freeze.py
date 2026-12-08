@@ -27,6 +27,10 @@ import support
 
 from dfc.common import jsonx
 from dfc.runtime.resources import refresh as refresh_mod
+import functools
+from rt_ports import PORTS
+
+_refresh_resource = functools.partial(refresh_mod.refresh_resource, ports=PORTS)
 from dfc.runtime.resources import store as store_mod
 from dfc.services.auth import perm
 from dfc.services.crypto import pack_credentials
@@ -262,7 +266,7 @@ async def _run(api_db: str, *, drift: bool, ds_bump: bool = False) -> dict[str, 
     if ds_bump:
         await _bump_datasource(api_db, ds_id)
     async with _database(api_db) as database:
-        outcome = await refresh_mod.refresh_resource(
+        outcome = await _refresh_resource(
             database, rid, refresh_id=refresh_id, keyring=support.KEYRING
         )
     return {

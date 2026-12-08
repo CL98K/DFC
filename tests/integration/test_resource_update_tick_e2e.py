@@ -21,6 +21,7 @@ from typing import Any
 import support
 import test_l4_prepared_pipeline as l4
 from dfc.cli import scheduler as scheduler_cli
+from rt_ports import PORTS
 from dfc.common import jsonx
 from dfc.runtime.resources import codec
 from dfc.services.exec import resource_update as ru
@@ -39,7 +40,7 @@ def _tick_args(db: Database) -> dict[str, Any]:
     在测试里没有那个租约，纯粹是干扰项。
     """
 
-    return {"owner": "tick-e2e", "batch": 10, "do_build": False, "seen_due": set(), "do_refresh": False}
+    return {"ports": PORTS, "owner": "tick-e2e", "batch": 10, "do_build": False, "seen_due": set(), "do_refresh": False}
 
 
 async def _tick(db: Database) -> dict[str, int]:

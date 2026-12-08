@@ -31,6 +31,10 @@ from psycopg.types.json import Jsonb
 import support
 
 from dfc.runtime.worker import reservation, stage_admission, stage_policy
+import functools
+from rt_ports import PORTS
+
+_reserve_stage = functools.partial(reservation.reserve_stage, ports=PORTS)
 from dfc.services.exec import execution as exec_service
 from dfc.store.pg import Database
 
@@ -450,7 +454,7 @@ def test_load_node_facts_reads_quota_and_active_reservations(api_db: str) -> Non
     async def body(db: Database):
         await _node(db, "facts-n1", quota=6)
         await _execution_row(db, "exec-f", flow_id="flow-f")
-        ok = await reservation.reserve_stage(
+        ok = await _reserve_stage(
             db, execution_id="exec-f", node_ids=["facts-n1"], stage_id="stage-1", slots=2
         )
         assert ok.ok, ok.reason
@@ -481,7 +485,7 @@ def test_layout_projection_is_read_only(api_db: str) -> None:
         await _steps(db, "exec-p", ["s1", "s2"])
 
         # (a) 只有真实预留、没有准入行 → phase=inactive，时间字段 null。
-        ok = await reservation.reserve_stage(
+        ok = await _reserve_stage(
             db, execution_id="exec-p", node_ids=["proj-n1"], stage_id="stage-1", slots=2
         )
         assert ok.ok, ok.reason
@@ -596,7 +600,7 @@ def test_reserve_stage_takes_policy_control_before_node_locks(api_db: str) -> No
                 await stage_admission.lock_policy_control(conn)
                 # 持有 policy_control 行时，授租必须阻塞在这行上（而不是已经拿到 node 锁）。
                 with pytest.raises(Exception) as excinfo:
-                    await reservation.reserve_stage(
+                    await _reserve_stage(
                         blocked,
                         execution_id="exec-lock",
                         node_ids=["lock-n1"],
@@ -609,7 +613,7 @@ def test_reserve_stage_takes_policy_control_before_node_locks(api_db: str) -> No
                 )
                 assert leaked == [], "阻塞失败的授租不能留下预留行"
             # 锁释放后同一请求成功：证明它此前只是被单例串行点挡住。
-            ok = await reservation.reserve_stage(
+            ok = await _reserve_stage(
                 db, execution_id="exec-lock", node_ids=["lock-n1"], stage_id="stage-1", slots=2
             )
             assert ok.ok, ok.reason

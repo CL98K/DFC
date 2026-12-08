@@ -169,7 +169,12 @@ class ReceiptPort(Protocol):
     ) -> Any: ...
 
     async def mark_running(
-        self, conn: Any, refresh_id: str, *, owner_instance: str | None, when: datetime | None
+        self,
+        conn: Any,
+        refresh_id: str,
+        *,
+        owner_instance: str | None = None,
+        when: datetime | None = None,
     ) -> Any: ...
 
     async def finish_receipt(
@@ -178,10 +183,10 @@ class ReceiptPort(Protocol):
         refresh_id: str,
         *,
         state: str,
-        version_id: str | None,
-        error_code: str | None,
-        error_message: str | None,
-        when: datetime | None,
+        version_id: str | None = None,
+        error_code: str | None = None,
+        error_message: str | None = None,
+        when: datetime | None = None,
     ) -> Any: ...
 
     async def mark_failed(

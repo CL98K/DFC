@@ -17,6 +17,10 @@ import pytest
 from dfc.runtime.step import store as step_store
 from dfc.runtime.step.plan import StepPlan
 from dfc.runtime.worker import supervisor as supervisor_mod
+from rt_ports import PORTS
+import functools
+
+_WS = functools.partial(supervisor_mod.WorkerSupervisor, ports=PORTS)
 from dfc.services.exec import source_alerts
 from dfc.services.flow import nodata
 from dfc.services.system import alerts as alerts_service
@@ -99,7 +103,7 @@ class ReceiptDb:
 
 def _persist(data: dict, *, execution_id: str = "exe_1", step_id: str = "s1", epoch: int = 4):
     db = ReceiptDb()
-    supervisor = supervisor_mod.WorkerSupervisor(db, "postgresql://unused")
+    supervisor = _WS(db, "postgresql://unused")
     plan = StepPlan(execution_id=execution_id, step_id=step_id, epoch=epoch)
     support.run(lambda: supervisor._persist_event(plan, data))
     assert db.statements, "应当写了一条 IPC 收据"
@@ -128,7 +132,7 @@ def test_receipt_keeps_legacy_shape_when_no_read_facts() -> None:
 
 def test_receipt_rejects_event_without_seq() -> None:
     db = ReceiptDb()
-    supervisor = supervisor_mod.WorkerSupervisor(db, "postgresql://unused")
+    supervisor = _WS(db, "postgresql://unused")
     plan = StepPlan(execution_id="exe_1", step_id="s1", epoch=4)
     with pytest.raises(supervisor_mod.IpcDivergence):
         support.run(lambda: supervisor._persist_event(plan, {"status": "running"}))

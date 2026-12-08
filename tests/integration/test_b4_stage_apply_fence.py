@@ -25,6 +25,10 @@ from psycopg.types.json import Jsonb
 import support
 
 from dfc.runtime.worker import dispatch, reservation
+import functools
+from rt_ports import PORTS
+
+_dispatch_stage_steps = functools.partial(reservation.dispatch_stage_steps, ports=PORTS)
 from dfc.store.pg import Database
 
 _POLICY: dict[str, int] = {
@@ -159,7 +163,7 @@ def test_lost_decision_cas_must_not_lease_anything(api_db: str, monkeypatch: pyt
 
         monkeypatch.setattr(reservation.stage_admission, "record_decision", losing)
 
-        layout = await reservation.dispatch_stage_steps(db, limit=5)
+        layout = await _dispatch_stage_steps(db, limit=5)
         rows = await _step_rows(db, "exec-b4-cas")
         reservations = await _active_reservations(db)
         return calls, layout, rows, reservations
@@ -199,7 +203,7 @@ def test_failed_node_must_roll_back_pointers_of_earlier_nodes(
 
         monkeypatch.setattr(dispatch, "lease_pending_steps", flaky)
 
-        layout = await reservation.dispatch_stage_steps(db, limit=5)
+        layout = await _dispatch_stage_steps(db, limit=5)
         rows = await _step_rows(db, "exec-b4-rb")
         reservations = await _active_reservations(db)
         return seen, layout, rows, reservations

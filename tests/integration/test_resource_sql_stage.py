@@ -35,6 +35,10 @@ from psycopg.types.json import Jsonb
 from dfc.common.errors import ApiError
 from dfc.runtime.resources import codec
 from dfc.runtime.resources import refresh as refresh_mod
+import functools
+from rt_ports import PORTS
+
+_refresh_resource = functools.partial(refresh_mod.refresh_resource, ports=PORTS)
 from dfc.services.crypto import pack_credentials
 from dfc.services.resource import sources as sources_service
 from dfc.store.pg import Database
@@ -276,7 +280,7 @@ def test_query_refresh_publishes_snapshot_matching_codec_pack(api_db: str) -> No
 
         database = await _db(api_db)
         try:
-            outcome = await refresh_mod.refresh_resource(database, "r_sql_a", keyring=support.KEYRING)
+            outcome = await _refresh_resource(database, "r_sql_a", keyring=support.KEYRING)
         finally:
             await database.close()
 
@@ -315,8 +319,8 @@ def test_two_datasources_keep_their_own_snapshots(api_db: str) -> None:
 
         database = await _db(api_db)
         try:
-            first = await refresh_mod.refresh_resource(database, "r_sql_a", keyring=support.KEYRING)
-            second = await refresh_mod.refresh_resource(database, "r_sql_b", keyring=support.KEYRING)
+            first = await _refresh_resource(database, "r_sql_a", keyring=support.KEYRING)
+            second = await _refresh_resource(database, "r_sql_b", keyring=support.KEYRING)
         finally:
             await database.close()
 
@@ -348,8 +352,8 @@ def test_unchanged_source_does_not_create_a_second_version(api_db: str) -> None:
 
         database = await _db(api_db)
         try:
-            first = await refresh_mod.refresh_resource(database, "r_sql_a", keyring=support.KEYRING)
-            again = await refresh_mod.refresh_resource(database, "r_sql_a", keyring=support.KEYRING)
+            first = await _refresh_resource(database, "r_sql_a", keyring=support.KEYRING)
+            again = await _refresh_resource(database, "r_sql_a", keyring=support.KEYRING)
         finally:
             await database.close()
 

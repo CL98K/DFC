@@ -23,6 +23,7 @@ from __future__ import annotations
 import support
 
 from dfc.runtime.step.plan import StepPlan
+from rt_ports import PORTS
 from dfc.runtime.worker import supervisor
 from dfc.runtime.worker.ipc import FRAME_DONE, FRAME_PROGRESS
 
@@ -118,7 +119,7 @@ def _patch_loop(monkeypatch, *, ticks: dict[str, int], terminal: list[dict], exi
 
 def _supervisor() -> supervisor.WorkerSupervisor:
     # heartbeat_seconds=0 ⇒ 每一拍都到点，用来观察「哪些迭代点会做心跳」
-    return supervisor.WorkerSupervisor(None, "dbname=unused", node_id="n1", heartbeat_seconds=0.0)
+    return supervisor.WorkerSupervisor(None, "dbname=unused", node_id="n1", heartbeat_seconds=0.0, ports=PORTS)
 
 
 def test_every_ipc_frame_services_heartbeat_and_control(monkeypatch) -> None:

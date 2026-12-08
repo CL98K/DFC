@@ -28,6 +28,17 @@ from dfc.services.monitor import write as platform_write
 from dfc.services.system import alerts as alert_service
 
 NOW = datetime.now(timezone.utc).replace(microsecond=0)
+
+@pytest.fixture(autouse=True)
+def _freeze_component_clock(monkeypatch: pytest.MonkeyPatch) -> None:
+    """把“现在”钉在 NOW。
+
+    夹具行的 ``observed_at`` 是导入时刻的快照；全量长跑（>180s 失鲜门限）时，
+    真实时钟前进会把本应“确定非预期失败”的行裁决成 ``observation_unknown``，
+    让本文件的结果取决于跑多久。这里只冻结时钟，不放宽任何断言。
+    """
+
+    monkeypatch.setattr(monitor.timeutil, "utcnow", lambda: NOW)
 UNAVAILABLE = "node_component_unavailable"
 UNOBSERVED = "node_component_unobserved"
 NODE_ID = "node-abc"

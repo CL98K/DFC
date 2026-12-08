@@ -30,6 +30,10 @@ from dfc.runtime.worker.stop_evidence import (
     stop_offset_of,
 )
 from dfc.runtime.worker.supervisor import WorkerSupervisor
+from rt_ports import PORTS
+import functools
+
+_WS = functools.partial(WorkerSupervisor, ports=PORTS)
 
 
 # ---- 冻结边界（design :2025「冻结各分区的右开停止边界」） -------------------- #
@@ -249,7 +253,7 @@ def _plan() -> SimpleNamespace:
 
 
 def test_supervisor_accepts_bounded_drain_window():
-    sup = WorkerSupervisor(_FakeDb({}), "dsn=unused", stop_drain_seconds=5)
+    sup = _WS(_FakeDb({}), "dsn=unused", stop_drain_seconds=5)
     assert sup.stop_drain_seconds == 5.0
     assert sup._stop_drain is None
 
@@ -262,7 +266,7 @@ def test_open_stop_drain_snapshots_boundary_facts():
         "prepared": 4,
         "active": 2,
     }
-    sup = WorkerSupervisor(_FakeDb(row), "dsn=unused", stop_drain_seconds=5)
+    sup = _WS(_FakeDb(row), "dsn=unused", stop_drain_seconds=5)
     drain = asyncio.run(sup._open_stop_drain(_plan()))
     assert (drain.partitions, drain.frozen, drain.at_revision, drain.prepared) == (3, 2, 1, 4)
     assert drain.active_steps == 2
@@ -273,13 +277,13 @@ def test_open_stop_drain_without_db_facts_yields_no_evidence():
         async def fetch_one(self, sql: str, params: tuple) -> dict:
             raise RuntimeError("db down")
 
-    sup = WorkerSupervisor(_BrokenDb(), "dsn=unused")
+    sup = _WS(_BrokenDb(), "dsn=unused")
     assert asyncio.run(sup._open_stop_drain(_plan())) is None
 
 
 def test_observe_drain_fences_old_writer_on_timeout():
     db = _FakeDb({"partitions": 1, "frozen": 1, "at_revision": 1, "prepared": 1, "active": 1})
-    sup = WorkerSupervisor(db, "dsn=unused", stop_drain_seconds=0.0)
+    sup = _WS(db, "dsn=unused", stop_drain_seconds=0.0)
     sup._stop_drain = StopDrain(deadline_seconds=0.0)
     proc = _FakeProc()
     outcome = StepOutcome(execution_id="exec-1", step_id="extract", epoch=1, status="running")

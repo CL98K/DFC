@@ -31,6 +31,10 @@ import support
 
 from dfc.common import timeutil
 from dfc.runtime.worker import reservation as reservation_service
+import functools
+from rt_ports import PORTS
+
+_reserve_stage = functools.partial(reservation_service.reserve_stage, ports=PORTS)
 from dfc.services.node import bootstrap, coordinator, heartbeat
 from dfc.store.pg import Database
 from dfc.web.handlers import node as node_handlers
@@ -1622,7 +1626,7 @@ def test_drain_blocks_new_reservation(api_db, monkeypatch):
         db = Database(dsn, name="dfc-test-op-reserve", min_size=1, max_size=2)
         await db.open()
         try:
-            before = await reservation_service.reserve_stage(
+            before = await _reserve_stage(
                 db,
                 execution_id=execution_id,
                 node_ids=["node-drain-3"],
@@ -1634,7 +1638,7 @@ def test_drain_blocks_new_reservation(api_db, monkeypatch):
             drained = await _drain(api, token, "node-drain-3", expected=1)
             assert drained.status == 202, drained.raw
 
-            after = await reservation_service.reserve_stage(
+            after = await _reserve_stage(
                 db,
                 execution_id=execution_id,
                 node_ids=["node-drain-3"],
@@ -1713,7 +1717,7 @@ def test_resume_operation_clears_gate(api_db, monkeypatch):
         db = Database(dsn, name="dfc-test-op-resume", min_size=1, max_size=2)
         await db.open()
         try:
-            after = await reservation_service.reserve_stage(
+            after = await _reserve_stage(
                 db,
                 execution_id=execution_id,
                 node_ids=["node-resume-1"],
@@ -1892,7 +1896,7 @@ def test_resume_without_heartbeat_parks_node_pending(api_db, monkeypatch):
         db = Database(dsn, name="dfc-test-op-resume-pending", min_size=1, max_size=2)
         await db.open()
         try:
-            denied = await reservation_service.reserve_stage(
+            denied = await _reserve_stage(
                 db,
                 execution_id=execution_id,
                 node_ids=["node-resume-3"],

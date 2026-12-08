@@ -26,6 +26,12 @@ from urllib.parse import quote
 import support
 
 from dfc.store.pg import Database
+import functools
+from rt_ports import PORTS
+from dfc.runtime.resources import refresh as _refresh_mod
+
+_refresh_resource = functools.partial(_refresh_mod.refresh_resource, ports=PORTS)
+_refresh_due = functools.partial(_refresh_mod.refresh_due, ports=PORTS)
 from dfc.web.handlers.ext import resources as resource_handlers
 
 DOMAIN_ROUTES = list(resource_handlers.ROUTES)
@@ -530,7 +536,7 @@ async def _scenario_refresh_executes_upload(api: Any, api_db: str) -> None:
     refresh_id = accepted.data["refresh_id"]
 
     async with _Db(api_db) as db:
-        outcome = await refresh_mod.refresh_resource(db._db, rid, refresh_id=refresh_id)
+        outcome = await _refresh_resource(db._db, rid, refresh_id=refresh_id)
         assert outcome.status == "refreshed", outcome
         assert outcome.row_count == 2
         receipt = await db.one(
@@ -903,7 +909,7 @@ async def _scenario_scheduled_refresh_receipts(api: Any, api_db: str) -> None:
             # 会被会话时区 UTC 解释成偏早 8 小时，虽然这里只关心「两天前」也会失真。
             (timeutil.now() - timedelta(days=2), rid),
         )
-        outcomes = await refresh_mod.refresh_due(db._db, limit=10)
+        outcomes = await _refresh_due(db._db, limit=10)
         assert [outcome.status for outcome in outcomes] == ["refreshed"], outcomes
         receipt = await db.one(
             "SELECT id, trigger, state, scheduled_at_utc, permission_revision, attempt"
@@ -936,7 +942,7 @@ async def _scenario_scheduled_refresh_receipts(api: Any, api_db: str) -> None:
             "UPDATE dfc_resource SET last_checked_at = %s WHERE id = %s",
             (timeutil.now() - timedelta(days=2), merged_rid),
         )
-        outcomes = await refresh_mod.refresh_due(db._db, limit=10)
+        outcomes = await _refresh_due(db._db, limit=10)
         skipped = [item for item in outcomes if item.resource_id == merged_rid]
         assert [item.status for item in skipped] == ["skipped"], outcomes
         assert "下一次" in (skipped[0].detail or "") or "跳过" in (skipped[0].detail or ""), skipped
@@ -988,7 +994,7 @@ async def _scenario_scheduled_refresh_receipts(api: Any, api_db: str) -> None:
                 # 0048 之前的历史回执没有冻结权限修订 ⇒ 必须按当前权限复核
                 permission_revision=None,
             )
-        outcome = await refresh_mod.refresh_resource(db._db, revoked_rid, refresh_id=refresh_id)
+        outcome = await _refresh_resource(db._db, revoked_rid, refresh_id=refresh_id)
         assert outcome.status == "skipped", outcome
         receipt = await db.one(
             "SELECT state, trigger, safe_error_code, safe_error_message, attempt"

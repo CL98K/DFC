@@ -663,6 +663,7 @@ async def refresh_resource(
     limits: ChunkLimits | None = None,
     max_rows: int | None = DEFAULT_MAX_ROWS,
     when: datetime | None = None,
+    owner_instance: str | None = None,
 ) -> RefreshOutcome:
     """刷新一个资源：读 → 定版 / 无变化只记时间。
 
@@ -727,7 +728,10 @@ async def refresh_resource(
         if str(receipt.get("state")) == "pending":
             async with db.transaction() as conn:
                 claimed = await ports.receipts.mark_running(
-                    conn, str(receipt["id"]), when=when
+                    conn,
+                    str(receipt["id"]),
+                    owner_instance=owner_instance,
+                    when=when,
                 )
             if claimed is None:
                 receipt = await ports.receipts.get_receipt(
@@ -1077,6 +1081,7 @@ async def _scheduled_refresh(
     when: datetime | None,
     ports: runtime_ports.RuntimePorts,
     concurrency: str = "skip",
+    owner_instance: str | None = None,
 ) -> RefreshOutcome:
     """定时刷新：先写意图回执，再走和手动刷新完全同一条执行路径。
 
@@ -1145,6 +1150,7 @@ async def _scheduled_refresh(
         limits=limits,
         max_rows=max_rows,
         when=when,
+        owner_instance=owner_instance,
     )
 
 
@@ -1194,6 +1200,7 @@ async def refresh_due(
     limit: int = 10,
     now: datetime | None = None,
     when: datetime | None = None,
+    owner_instance: str | None = None,
     emit_event: Callable[..., Any] | None = None,
 ) -> list[RefreshOutcome]:
     """刷新所有到期资源；单个失败不影响其它（同步面按资源逐条处理）。
@@ -1243,6 +1250,7 @@ async def refresh_due(
                     when=when,
                     ports=ports,
                     concurrency=concurrency,
+                    owner_instance=owner_instance,
                 )
                 outcomes.append(outcome)
                 if concurrency == "queue" and outcome.status == "skipped":

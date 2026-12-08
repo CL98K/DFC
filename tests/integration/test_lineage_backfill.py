@@ -25,6 +25,10 @@ import dfc.web.routes as web_routes
 from dfc.common import timeutil
 import support
 from dfc.runtime.worker import build_consumer, finalize
+import functools
+from rt_ports import PORTS
+
+_finalize_execution = functools.partial(finalize.finalize_execution, ports=PORTS)
 from dfc.services.lineage import writer
 from dfc.services.publication import gate
 from dfc.store.pg import Database
@@ -647,7 +651,7 @@ def _finalize(dsn: str, *, step_status: str, snapshot: str | None = None) -> dic
                 " VALUES (%s, %s, %s, %s, 0, 1)",
                 (EXEC_ID, "s1", "抽取-订单", step_status),
             )
-            return await finalize.finalize_execution(db, EXEC_ID)
+            return await _finalize_execution(db, EXEC_ID)
         finally:
             await db.close()
 

@@ -33,6 +33,11 @@ import support
 import test_flow_api as flow_api
 
 from dfc.common import timeutil
+import functools
+from rt_ports import PORTS
+from dfc.cli import scheduler as _scheduler_mod
+
+_scheduler_tick = functools.partial(_scheduler_mod._tick, ports=PORTS)
 from dfc.services.schedule import trigger as trigger_mod
 from dfc.store.pg import Database
 
@@ -336,7 +341,7 @@ async def _scenario_scheduler_wiring(api: support.Api, api_db: str) -> None:
     db = Database(api_db, name=_DB_NAME + "-tick", min_size=1, max_size=2)
     await db.open()
     try:
-        summary = await scheduler_mod._tick(
+        summary = await _scheduler_tick(
             db,
             owner="test-scheduler",
             batch=10,

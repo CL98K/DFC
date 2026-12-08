@@ -377,12 +377,16 @@ def test_tampered_artifact_is_rejected(api_db, tmp_path) -> None:
         )
         artifact = execution_inputs.StepInputManifest.load(result["path"]).entries[0].path
 
-        # 行区在文件末尾（rows_offset + rows_len == artifact_bytes），改最后一个字节即改数据
-        os.chmod(artifact, 0o666)
-        with open(artifact, "r+b") as handle:
+        # 产物目录合同（DFCMATL2）：`rows/offsets/meta/manifest` 分文件、目录只读。
+        # 翻转行区最后一个字节（直接写 0 可能恰好与原字节相同，验不出篡改）。
+        rows_path = os.path.join(artifact, "rows.bin")
+        os.chmod(rows_path, 0o666)
+        with open(rows_path, "r+b") as handle:
             handle.seek(-1, os.SEEK_END)
-            handle.write(b"\x00")
-        os.chmod(artifact, 0o444)
+            original = handle.read(1)
+            handle.seek(-1, os.SEEK_END)
+            handle.write(bytes([original[0] ^ 0xFF]))
+        os.chmod(rows_path, 0o444)
 
         with pytest.raises(ApiError) as excinfo:
             open_step_inputs(_plan("exec-mat-4", "step-a"), directory=directory)

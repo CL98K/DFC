@@ -23,6 +23,10 @@ from dfc.services.resource import dictionary
 from dfc.runtime.resources import codec
 from dfc.runtime.resources import store as resource_store
 from dfc.runtime.worker.finalize import finalize_execution
+import functools
+from rt_ports import PORTS
+
+_finalize_execution = functools.partial(finalize_execution, ports=PORTS)
 from dfc.store.pg import Database
 from dfc.web.handlers import exec as exec_handlers
 from dfc.web.handlers.ext import exec_ops as exec_ops_handlers
@@ -608,7 +612,7 @@ async def _scenario_finish_on_end(api: support.Api, db: Database) -> None:
 
     # 执行被停止：终态写入点必须同事务收敛未结束的请求。s1 还停在 running，
     # 现行语义（A08）判定停止证据不足 → 不报 stopped，按 failed 收尾并留 blocked_unknown。
-    final = await finalize_execution(db, execution_id, status="stopped", trace_id="t" * 32)
+    final = await _finalize_execution(db, execution_id, status="stopped", trace_id="t" * 32)
     assert final["status"] == "failed", final
     assert final["finalized"] is True, final
     evidence = final["stop_evidence"]

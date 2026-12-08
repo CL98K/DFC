@@ -14,11 +14,16 @@
 from __future__ import annotations
 
 import asyncio
+import functools
 import json
 from typing import Any
 
+from rt_ports import PORTS
+
 from dfc.runtime.step.plan import SinkPlan, SourcePlan, StepPlan
 from dfc.runtime.worker import dispatch, placement
+
+attach_credentials = functools.partial(placement.attach_credentials, ports=PORTS)
 
 SECRET = "111111"
 
@@ -109,7 +114,7 @@ def test_plan_ds_id_falls_back_to_ds_document() -> None:
 def test_attach_credentials_injects_both_sides(monkeypatch: Any) -> None:
     seen: list[str] = []
 
-    async def fake_identity(db: Any, ds_id: str, *, keyring: Any) -> dict[str, Any]:
+    async def fake_identity(db: Any, ds_id: str, *, keyring: Any, ports: Any = None) -> dict[str, Any]:
         seen.append(ds_id)
         return {
             "ds_type": "mysql" if ds_id == "ds_aaa" else "postgresql",
@@ -120,7 +125,7 @@ def test_attach_credentials_injects_both_sides(monkeypatch: Any) -> None:
     monkeypatch.setattr(placement, "_identity", fake_identity)
     plan = dispatch.plan_from_dict(dispatch.plan_to_json(_plan()))
 
-    out = asyncio.run(placement.attach_credentials(object(), plan, keyring=None))
+    out = asyncio.run(attach_credentials(object(), plan, keyring=None))
 
     assert out is plan
     assert seen == ["ds_aaa", "ds_bbb"]
@@ -133,7 +138,7 @@ def test_attach_credentials_injects_both_sides(monkeypatch: Any) -> None:
 def test_attach_credentials_skips_identity_without_ds_id(monkeypatch: Any) -> None:
     called: list[str] = []
 
-    async def fake_identity(db: Any, ds_id: str, *, keyring: Any) -> dict[str, Any]:
+    async def fake_identity(db: Any, ds_id: str, *, keyring: Any, ports: Any = None) -> dict[str, Any]:
         called.append(ds_id)
         return {"ds_type": "", "ds": {}, "secret": "x"}
 
@@ -146,7 +151,7 @@ def test_attach_credentials_skips_identity_without_ds_id(monkeypatch: Any) -> No
         ),
     )
 
-    asyncio.run(placement.attach_credentials(object(), plan, keyring=None))
+    asyncio.run(attach_credentials(object(), plan, keyring=None))
 
     assert called == []
     assert plan.source is not None and plan.source.secret == ""

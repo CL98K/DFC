@@ -2,7 +2,7 @@
 
 覆盖契约 §8.3.1 路由表、§9.3.1 逐接口：
 
-- `GET /operators` 内置 73 个（9 个引擎原语 + 64 个 DCG 函数）与用户算子同列表（`kind=builtin`、`owner=null`、`status=published`）；
+- `GET /operators` 内置 74 个（9 个引擎原语 + 65 个 DCG 函数）与用户算子同列表（`kind=builtin`、`owner=null`、`status=published`）；
 - 维护类接口（上传/改/试算/发布/下线/删除）**仅 super**，其他角色 403 `operator.forbidden`
   （不是权限门的 `auth.forbidden`），内置算子不可改；
 - 每次 PUT 产生**新版本行**（旧行不动），`base_version` 不是最新 → 409 `operator.version_conflict`；
@@ -97,7 +97,7 @@ OP_INPUT_SCHEMA = {"fields": [{"name": "amount", "type": "float"}]}
 OP_OUTPUT_SCHEMA = {"fields": [{"name": "amount_yuan", "type": "float"}]}
 
 #: 架构 C.1：9 个引擎原语是画布建模/执行能力，不是可调用函数，不进算子资产表。
-#: 内置空间只有 64 个 DCG 函数身份（55 A + 6 B + 4 C，`$sort` 重叠一次）。
+#: 内置空间只有 65 个 DCG 函数身份（55 A + 7 B + 4 C，`$sort` 重叠一次）。
 ENGINE_PRIMITIVES = {
     "direct",
     "const",
@@ -346,12 +346,12 @@ async def _scenario_list(api: support.Api, dsn: str) -> None:
     assert resp.status == 200, resp.raw
     assert set(resp.data) == {"items", "total", "page", "size"}, sorted(resp.data)
     items = resp.data["items"]
-    assert resp.data["total"] == 64 and resp.data["page"] == 1 and resp.data["size"] == 200
+    assert resp.data["total"] == 65 and resp.data["page"] == 1 and resp.data["size"] == 200
     ops = {item["op"] for item in items}
-    assert isinstance(items, list) and len(items) == 64, f"内置 64 个 DCG 函数：{len(items)}"
+    assert isinstance(items, list) and len(items) == 65, f"内置 65 个 DCG 函数：{len(items)}"
     # 架构 C.1：9 个引擎原语是画布能力，不是可调用函数，不进算子资产表/计数。
     assert ENGINE_PRIMITIVES.isdisjoint(ops), f"引擎原语不应登记为算子：{sorted(ENGINE_PRIMITIVES & ops)}"
-    assert sum(1 for op in ops if op.startswith("$")) == 64, "64 个 DCG 函数按 $name 身份登记"
+    assert sum(1 for op in ops if op.startswith("$")) == 65, "65 个 DCG 函数按 $name 身份登记"
     for item in items:
         assert set(item) == ITEM_KEYS, f"列表项字段：{sorted(item)}"
         assert item["kind"] == "builtin"
@@ -359,7 +359,7 @@ async def _scenario_list(api: support.Api, dsn: str) -> None:
         assert item["owner"] is None, "内置算子没有 owner"
         assert item["status"] == "published"
         assert item["version"] == "v1"
-        # 64 个 DCG 函数按设计落在 8 个 dcg 业务分类
+        # 65 个 DCG 函数按设计落在 9 个 dcg 业务分类
         assert item["category_id"].startswith("cls_dcg_"), item["op"]
         assert item["contract_summary"]["engine"] == "dcg", item["op"]
         assert "code" not in item, "列表不得带源码"
@@ -370,12 +370,12 @@ async def _scenario_list(api: support.Api, dsn: str) -> None:
     assert default_paged.status == 200, default_paged.raw
     assert default_paged.data["page"] == 1 and default_paged.data["size"] == 20, default_paged.data
     assert len(default_paged.data["items"]) == 20, default_paged.raw
-    assert default_paged.data["total"] == 64, default_paged.raw
+    assert default_paged.data["total"] == 65, default_paged.raw
 
     paged = await api.get("/operators?page=2&size=2", token=admin)
     assert paged.status == 200, paged.raw
     assert [i["op"] for i in paged.data["items"]] == [i["op"] for i in items[2:4]], paged.raw
-    assert paged.data["total"] == 64 and paged.data["page"] == 2 and paged.data["size"] == 2
+    assert paged.data["total"] == 65 and paged.data["page"] == 2 and paged.data["size"] == 2
     clamped = await api.get("/operators?size=999", token=admin)
     assert clamped.status == 200 and clamped.data["size"] == 200, clamped.raw
     bad_page = await api.get("/operators?page=0", token=admin)
@@ -429,8 +429,8 @@ async def _scenario_list(api: support.Api, dsn: str) -> None:
     normal = await _normal(api, admin, dsn)
     normal_list = await api.get("/operators?size=200", token=normal)
     assert normal_list.status == 200, normal_list.raw
-    assert len(normal_list.data["items"]) == 64, (
-        f"普通账号能看到 64 个内置算子：{len(normal_list.data['items'])}")
+    assert len(normal_list.data["items"]) == 65, (
+        f"普通账号能看到 65 个内置算子：{len(normal_list.data['items'])}")
 
     # 两条拒绝路径要分开看（`dfc_role_module` 的种子矩阵不同）：
     #   normal  有 operator 模块布尔 ⇒ 过得了模块门禁，卡在服务层 `require_super` → `operator.forbidden`；

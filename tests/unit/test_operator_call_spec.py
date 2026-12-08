@@ -120,15 +120,15 @@ async def test_seed_writes_new_source_only_and_is_idempotent(monkeypatch):
         return len(conn.versions)
 
     monkeypatch.setattr(svc.workspace_scope, "value", count)
-    assert await svc.ensure_builtin_operators(conn) == 64
-    assert len(conn.dcg_versions) == 64
-    assert set(conn.versions) == set(dcg_catalog.CATALOG_BY_OP), "只登记 64 个函数资产"
+    assert await svc.ensure_builtin_operators(conn) == 65
+    assert len(conn.dcg_versions) == 65
+    assert set(conn.versions) == set(dcg_catalog.CATALOG_BY_OP), "只登记 65 个函数资产"
     assert conn.retired, "9 个旧原语行走软删语句，不物理删、不重建"
     inserts = [args[0] for sql, args in conn.statements
                if sql.startswith("INSERT INTO dfc_operator_version")]
-    assert len(inserts) == 64 and set(inserts) == set(dcg_catalog.CATALOG_BY_OP)
+    assert len(inserts) == 65 and set(inserts) == set(dcg_catalog.CATALOG_BY_OP)
     before = deepcopy((conn.versions, conn.dcg_versions))
-    assert await svc.ensure_builtin_operators(conn) == 64
+    assert await svc.ensure_builtin_operators(conn) == 65
     assert (conn.versions, conn.dcg_versions) == before
     for op, row in conn.versions.items():
         spec = json.loads(row["code"])

@@ -443,6 +443,7 @@ async def _tick(
                         ports=ports,
                         keyring=keyring,
                         limit=batch,
+                        owner_instance=owner,
                         emit_event=common.emit,
                     )
                 finally:

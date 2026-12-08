@@ -22,6 +22,7 @@ from dfc.common.rowschema import RowSchema
 from dfc.runtime.connectors.base import CHUNK_KIND_DATA, Chunk, eof_chunk
 from dfc.runtime.resources import codec
 from dfc.runtime.resources import refresh as refresh_mod
+from rt_ports import PORTS
 from dfc.runtime.resources import store as store_mod
 from dfc.runtime.resources.store import ResourceError
 
@@ -34,6 +35,10 @@ SCHEMA = RowSchema.from_fields(
     ]
 )
 
+
+
+def read_snapshot(*args, **kwargs):
+    return refresh_mod.read_snapshot(*args, ports=PORTS, **kwargs)
 
 def _data_chunk(rows: list[dict[str, Any]]) -> Chunk:
     return Chunk(
@@ -217,7 +222,7 @@ async def test_read_snapshot_streams_batches_to_disk(monkeypatch: Any) -> None:
 
     monkeypatch.setattr(refresh_mod, "_stream_rows", fake_stream)
 
-    snapshot = await refresh_mod.read_snapshot(
+    snapshot = await read_snapshot(
         object(), {"id": 1}, keyring=None, limits=None, max_rows=0
     )
 
@@ -241,7 +246,7 @@ async def test_read_snapshot_bytes_match_encode_across_batches(monkeypatch: Any)
 
     monkeypatch.setattr(refresh_mod, "_stream_rows", fake_stream)
 
-    snapshot = await refresh_mod.read_snapshot(
+    snapshot = await read_snapshot(
         object(), {"id": 1}, keyring=None, limits=None, max_rows=0
     )
 
@@ -266,7 +271,7 @@ async def test_read_snapshot_abort_on_stream_failure(monkeypatch: Any) -> None:
     monkeypatch.setattr(refresh_mod, "_stream_rows", broken_stream)
 
     with pytest.raises(RuntimeError):
-        await refresh_mod.read_snapshot(
+        await read_snapshot(
             object(), {"id": 1}, keyring=None, limits=None, max_rows=0
         )
 

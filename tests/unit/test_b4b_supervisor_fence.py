@@ -131,7 +131,13 @@ async def _lease(db: Database) -> dispatch.StepPointer:
 
 def _supervisor(db: Database, dsn: str, **kwargs) -> supervisor.WorkerSupervisor:
     return supervisor.WorkerSupervisor(
-        db, dsn, node_id=NODE_ID, owner_instance_id=NODE_ID, heartbeat_seconds=1.0, **kwargs
+        db,
+        dsn,
+        node_id=NODE_ID,
+        owner_instance_id=NODE_ID,
+        heartbeat_seconds=1.0,
+        ports=PORTS,
+        **kwargs,
     )
 
 

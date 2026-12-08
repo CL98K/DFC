@@ -72,11 +72,22 @@ def build_parser() -> argparse.ArgumentParser:
 
 
 async def _refresh_one(
-    db, resource_id: str, *, ports: runtime_ports.RuntimePorts, keyring, max_rows: int
+    db,
+    resource_id: str,
+    *,
+    ports: runtime_ports.RuntimePorts,
+    keyring,
+    max_rows: int,
+    owner_instance: str | None = None,
 ) -> None:
     try:
         outcome = await refresh_mod.refresh_resource(
-            db, resource_id, ports=ports, keyring=keyring, max_rows=max_rows
+            db,
+            resource_id,
+            ports=ports,
+            keyring=keyring,
+            max_rows=max_rows,
+            owner_instance=owner_instance,
         )
     except ResourceError as exc:
         common.emit("resource_failed", resource_id=resource_id, kind=exc.kind, detail=str(exc))
@@ -144,6 +155,7 @@ async def _serve(
                         ports=ports,
                         keyring=keyring,
                         max_rows=int(args.max_rows),
+                        owner_instance=owner,
                     )
             else:
                 outcomes = await refresh_mod.refresh_due(
@@ -152,6 +164,7 @@ async def _serve(
                     keyring=keyring,
                     max_rows=int(args.max_rows),
                     limit=max(1, int(args.limit)),
+                    owner_instance=owner,
                 )
                 for outcome in outcomes:
                     common.emit("resource_refreshed", **outcome.__dict__)

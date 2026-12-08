@@ -41,6 +41,10 @@ from psycopg.types.json import Jsonb
 import support
 from dfc.runtime.step.plan import StepPlan
 from dfc.runtime.worker.supervisor import WorkerSupervisor
+import functools
+from rt_ports import PORTS
+
+_WorkerSupervisor = functools.partial(WorkerSupervisor, ports=PORTS)
 from dfc.services.exec import no_data as no_data_adapter
 from dfc.services.exec import source_alerts as source_alerts_service
 from dfc.services.exec.source_alerts import SourceNoDataMonitor
@@ -336,7 +340,7 @@ def test_current_sql_frozen_kafka_still_monitored(api_db: str) -> None:
 
     async def _main() -> None:
         async with Database(api_db) as db:
-            supervisor = WorkerSupervisor(db, api_db, backend_seconds=5.0)
+            supervisor = _WorkerSupervisor(db, api_db, backend_seconds=5.0)
             monitor = await SourceNoDataMonitor.load(
                 db, EXECUTION_ID, workspace_id=WORKSPACE_ID, trace_id=f"trace-{EXECUTION_ID}"
             )
