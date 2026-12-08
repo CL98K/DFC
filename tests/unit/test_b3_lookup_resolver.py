@@ -326,6 +326,8 @@ def test_lookup_index_demands_derive_unique_single_column_indexes():
         {
             "resource_id": "res-1",
             "resource_version_id": "ver-1",
+            "node_id": "res",
+            "table": "customer",
             "binding_id": "dim.customer.customer_id",
             "columns": ["customer_id"],
         }

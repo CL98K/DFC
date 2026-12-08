@@ -2020,12 +2020,16 @@ def operator_pin(spec: dict[str, Any]) -> tuple[str, int | None] | None:
 
 #: 运行期是否已经有 lookup 的维表解析器与真实索引接线（`C.2.4.3` / 架构 :318）。
 #:
-#: 现状（2026-12）：`dfc/runtime/resources/materialize.py:21` 明确「本模块还不构建 lookup
-#: 索引」，生产 dispatch 也没有给 `dfc/runtime/step/runner.py` 的 `lookup_resolver` 传值，
-#: 所以带 lookup 的发布物今天只会在运行期以 `rejected` 失败。按设计「lookup 支持范围不降级」
-#: （`docs/design/数织云DFC架构设计.md:318`），这种状态必须在**发布/受理前**明确拒绝，
-#: 既不能放行到任务中途才暴露，也不能把缺解析器当空表/无匹配。
-#: 接线（真实索引 + resolver 注入）完成后把这里改成 True，门禁逻辑不用改。
+#: 现状（2026-12-08）：D2 的**代码链路**已落地——发布受理走
+#: `dfc/build/lookup_bindings.py:collect` 物化唯一索引并写八键 `lookup_bindings`，
+#: `dfc/build/compiler.py` 把它纳入 manifest/`package_id`，`dfc/services/release/release.py`
+#: 派生九键 `resources`，`dfc/services/publication/gate.py` 投影进发布快照，
+#: `dfc/runtime/worker/placement.py:build_plan` 填四键 `lookup_pins`，
+#: `dfc/runtime/worker/child.py:107` 注入 `worker_lookup.BlockingLookupBridge`。
+#: 但差异文档 §8 D2 明确要求「全链证据完整前保持 False」：build→manifest→
+#: release.resources→execution→placement→StepPlan→runner/resolver 的生产写入、同版本多
+#: 绑定、跨 step 隔离、缺绑定/摘要不符拒绝与重启恢复尚未整体取证。故仍置 False，
+#: 由设计在证据齐备后裁定翻转；缺 pin 时放置期按 `lookup_unfrozen` 拒绝，不降级空表。
 LOOKUP_RESOLVER_WIRED = False
 
 _LOOKUP_KEYS = ("base", "table", "key")

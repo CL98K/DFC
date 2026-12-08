@@ -53,6 +53,7 @@ from dataclasses import dataclass, field as dc_field
 from pathlib import Path
 from typing import Any, Iterable, Sequence
 
+from dfc.build.lookup_bindings import binding_problem as _binding_problem
 from dfc.common import jsonx
 from dfc.runtime.connectors.base import MAX_CHUNK_BYTES, MAX_CHUNK_ROWS
 from dfc.runtime.io_adapter import (
@@ -991,6 +992,7 @@ def package_id(
     fingerprints: dict[str, str],
     io_contract: dict[str, Any],
     chunk_contract: dict[str, Any],
+    lookup_bindings: Sequence[dict[str, str]] | None = None,
 ) -> str:
     """`package_id`：内容标识。**不含 `fp_env`、不含时间戳/坐标**（§4.13 三条决定）。"""
     payload = {
@@ -1004,6 +1006,8 @@ def package_id(
         "model_semantics": jsonx.canonical_digest([step.to_json() for step in steps]),
         "io_contract": io_contract,
         "chunk_contract": chunk_contract,
+        # D2：lookup 绑定是包内容的一部分，换绑必须换 package_id（否则血缘与回滚会错）。
+        "lookup_bindings": [dict(binding) for binding in (lookup_bindings or ())],
         "fp_source": fingerprints["fp_source"],
         "fp_package": fingerprints["fp_package"],
     }
@@ -1074,9 +1078,24 @@ def compile_snapshot(
     target_version: str | None = None,
     env_extra: dict[str, Any] | None = None,
     compiled_at: str | None = None,
+    lookup_bindings: Sequence[dict[str, str]] | None = None,
 ) -> Compiled:
     """把快照编译成冻结包。任何建模/算子错误都在这里抛 `CompileError`。"""
     _topological_order(snapshot)  # 先查环，环下后面所有推断都没意义
+    # D2：lookup 八键绑定随包冻结。这里再校验一遍形状/唯一性——发布受理与运行时都要靠它，
+    # 编译期不拦的话坏绑定会随包流到子进程。按 (node_id, table) 排序保证 package_id 稳定。
+    bindings: list[dict[str, str]] = []
+    if lookup_bindings:
+        try:
+            bindings = sorted(
+                (dict(item) for item in lookup_bindings),
+                key=lambda item: (str(item.get("node_id") or ""), str(item.get("table") or "")),
+            )
+        except (TypeError, ValueError):
+            raise CompileError("bad_lookup_binding", "lookup 绑定的每一项都必须是对象") from None
+        problem = _binding_problem(bindings)
+        if problem is not None:
+            raise CompileError("bad_lookup_binding", f"lookup 绑定不合（D2）：{problem}")
     vtables = snapshot.of_type(VTABLE_NODE)
     if not vtables:
         raise CompileError("no_structure", "模型里没有虚拟表节点；结构只能由虚拟表定义（§4.2）")
@@ -1159,6 +1178,7 @@ def compile_snapshot(
         ],
         env=default_env(),
         compiled_at=compiled_at,
+        lookup_bindings=bindings,
     )
     built = Compiled(
         model_id=snapshot.model_id,
@@ -1175,6 +1195,7 @@ def compile_snapshot(
             fingerprints=fingerprints,
             io_contract=io_contract,
             chunk_contract=dict(CHUNK_CONTRACT),
+            lookup_bindings=bindings,
         ),
         steps=steps,
     )

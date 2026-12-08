@@ -20,6 +20,7 @@ import json
 import re
 from typing import Any
 
+from dfc.build.lookup_bindings import resource_problem
 from dfc.common import ids, timeutil
 from dfc.common.errors import ApiError, bad_param
 from dfc.services.auth import audit as audit_service
@@ -114,6 +115,35 @@ async def _package_row(conn: Any, model_ref: str | None) -> dict[str, Any] | Non
     )
 
 
+def _lookup_resources(step_id: str, package: dict[str, Any] | None) -> list[dict[str, Any]]:
+    """把 step 冻结包 manifest 的八键 lookup 绑定投影成 flow 快照 `resources` 的九键。
+
+    九键 = `step_id` + 八键；同一 step 的重复/歧义/缺项由 `resource_problem` 在汇总处拒。
+    包 manifest 读不出来就拒绝（不能当成「没有 lookup」——那等于静默取消维表）。
+    """
+    if not package or not package.get("manifest_json"):
+        return []
+    try:
+        manifest = json.loads(package["manifest_json"])
+    except (TypeError, ValueError):
+        raise ApiError("flow.invalid_release", f"step {step_id} 的冻结包 manifest 不是合法 JSON")
+    raw = (manifest or {}).get("lookup_bindings") or []
+    if not isinstance(raw, list):
+        raise ApiError(
+            "flow.invalid_release", f"step {step_id} 的冻结包 lookup_bindings 不是数组"
+        )
+    out: list[dict[str, Any]] = []
+    for item in raw:
+        if not isinstance(item, dict):
+            raise ApiError(
+                "flow.invalid_release", f"step {step_id} 的冻结包 lookup_bindings 项不是对象"
+            )
+        row = dict(item)
+        row["step_id"] = step_id
+        out.append(row)
+    return out
+
+
 async def _frozen_source_material(conn: Any, read: Any) -> dict[str, Any]:
     """冻结源资格材料（架构 §5.3.1）：类型 + 读取模式 + 可信空轮询能力。
 
@@ -142,6 +172,9 @@ async def _build_snapshot(
     """按架构 §5.6/§5.7 冻结当前草稿：拓扑 + 每个 step 的 package 身份与指纹。"""
     run_id = ids.new_id("run_")
     nodes: list[dict[str, Any]] = []
+    # D2：flow 快照根的 `resources` 只从「本 step 冻结包 manifest 的 lookup_bindings」来，
+    # 构建期不回查模型草稿或资源 current（契约 §5.7.1）。这里先收集，最后统一校验/排序。
+    resources: list[dict[str, Any]] = []
     for step in draft["steps"]:
         kind = step["kind"]
         node: dict[str, Any] = {
@@ -175,12 +208,28 @@ async def _build_snapshot(
         node["fp_package"] = (package or {}).get("fp_package")
         node["fp_env"] = (package or {}).get("fp_env")
         nodes.append(node)
+        if kind == flow_service.KIND_TRANSFORM:
+            resources.extend(_lookup_resources(step["id"], package))
 
     edges: list[dict[str, Any]] = [
         {"from": edge["from"], "to": edge["to"], "role": edge["role"]}
         for edge in draft["edges"]
     ]
     pairs = [[edge["from"], edge["to"]] for edge in edges]
+
+    # §5.7.1：根 resources 按 (step_id, base, table) 的 UTF-8 字节序排序并纳入 content_hash；
+    # 缺键/重复/同 base 多 table 一律拒绝，不做去重或取第一条。
+    resources.sort(
+        key=lambda item: (
+            str(item.get("step_id") or ""),
+            str(item.get("base") or ""),
+            str(item.get("table") or ""),
+        )
+    )
+    if resources:
+        problem = resource_problem(resources)
+        if problem is not None:
+            raise ApiError("flow.invalid_release", f"lookup 绑定不合（D2）：{problem}")
 
     return {
         "release_id": release,
@@ -195,6 +244,7 @@ async def _build_snapshot(
         "nodes": nodes,
         "edges": edges,
         "pairs": pairs,
+        "resources": resources,
     }
 
 

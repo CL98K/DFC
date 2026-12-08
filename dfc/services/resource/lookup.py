@@ -427,9 +427,11 @@ def _choose_index(
 _LOOKUP_PARAMS = ("base", "table", "key")
 
 
-def _frozen_resources(nodes: Sequence[Mapping[str, Any]]) -> dict[str, tuple[str, str]]:
-    """资源节点里「已冻结」的那些：名字（节点 id 与别名）→（资源 id, 版本 id）。"""
-    found: dict[str, tuple[str, str]] = {}
+def _frozen_resources(
+    nodes: Sequence[Mapping[str, Any]],
+) -> dict[str, tuple[str, str, str]]:
+    """资源节点里「已冻结」的那些：名字（节点 id 与别名）→（资源 id, 版本 id, 节点 id）。"""
+    found: dict[str, tuple[str, str, str]] = {}
     for node in nodes:
         spec = node.get("spec_json") or node.get("spec") or {}
         if not isinstance(spec, Mapping):
@@ -438,10 +440,11 @@ def _frozen_resources(nodes: Sequence[Mapping[str, Any]]) -> dict[str, tuple[str
         version_id = str(spec.get("resource_version_id") or "").strip()
         if not resource_id or not version_id:
             continue
-        names = [str(node.get("id") or "").strip(), str(spec.get("alias") or "").strip()]
+        node_id = str(node.get("id") or "").strip()
+        names = [node_id, str(spec.get("alias") or "").strip()]
         for name in names:
             if name:
-                found[name] = (resource_id, version_id)
+                found[name] = (resource_id, version_id, node_id)
     return found
 
 
@@ -480,13 +483,15 @@ def lookup_index_demands(nodes: Sequence[Mapping[str, Any]]) -> list[dict[str, A
         resource = frozen.get(base)
         if resource is None:
             continue
-        resource_id, version_id = resource
+        resource_id, version_id, node_id = resource
         binding_id = _slug(f"{base}.{table}.{key}")
         demands.setdefault(
             binding_id,
             {
                 "resource_id": resource_id,
                 "resource_version_id": version_id,
+                "node_id": node_id,
+                "table": table,
                 "binding_id": binding_id,
                 "columns": [key],
             },

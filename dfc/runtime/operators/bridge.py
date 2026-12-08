@@ -72,6 +72,9 @@ class FrozenPackage:
     steps: dict[str, FrozenStep]
     edges: list[dict[str, Any]] = dc_field(default_factory=list)
     env: dict[str, Any] = dc_field(default_factory=dict)
+    # D2（契约 `:1266`）：发布期冻结的 lookup 八键绑定。运行期只认这份清单，
+    # 不按资源名回查 current/latest；无 lookup 需求时为空列表（不是缺字段）。
+    lookup_bindings: list[dict[str, str]] = dc_field(default_factory=list)
     format: str = FROZEN_FORMAT
     compiled_at: str | None = None
 
@@ -92,6 +95,8 @@ class FrozenPackage:
             "compiled_at": self.compiled_at,
             "fingerprints": dict(self.fingerprints),
             "env": dict(self.env),
+            # D2：发布期冻结的八键绑定。空列表也要写出来，读的一侧才不用猜「字段缺失=旧包」。
+            "lookup_bindings": [dict(binding) for binding in self.lookup_bindings],
             "edges": [dict(edge) for edge in self.edges],
             "steps": {step_id: step.to_json() for step_id, step in self.steps.items()},
         }
@@ -157,6 +162,20 @@ def package_from_json(data: dict[str, Any]) -> FrozenPackage:
             "artifact_broken",
             f"冻结产物缺少指纹或指纹不是 64 位十六进制摘要：{missing}",
         )
+    raw_bindings = data.get("lookup_bindings")
+    if raw_bindings is None:
+        raw_bindings = []
+    if not isinstance(raw_bindings, list):
+        raise FrozenError("artifact_broken", "lookup_bindings 必须是数组")
+    bindings = [dict(item) for item in raw_bindings if isinstance(item, dict)]
+    if len(bindings) != len(raw_bindings):
+        raise FrozenError("artifact_broken", "lookup_bindings 的每一项都必须是对象")
+    if bindings:
+        from dfc.build.lookup_bindings import binding_problem
+
+        problem = binding_problem(bindings)
+        if problem is not None:
+            raise FrozenError("artifact_broken", f"lookup_bindings 不合法：{problem}")
     raw_steps = data.get("steps")
     if not isinstance(raw_steps, dict) or not raw_steps:
         raise FrozenError("artifact_broken", "冻结产物没有 steps")
@@ -170,6 +189,7 @@ def package_from_json(data: dict[str, Any]) -> FrozenPackage:
         steps=steps,
         edges=list(data.get("edges") or []),
         env=dict(data.get("env") or {}),
+        lookup_bindings=bindings,
         format=fmt,
         compiled_at=data.get("compiled_at"),
     )

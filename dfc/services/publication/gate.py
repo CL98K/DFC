@@ -29,6 +29,7 @@ import json
 import logging
 from typing import Any, Iterable, Sequence
 
+from dfc.build.lookup_bindings import resource_problem
 from dfc.common import ids, jsonx, timeutil
 from dfc.common.errors import ApiError, bad_param
 from dfc.runtime.transport.protocol import (
@@ -868,6 +869,9 @@ def _flow_snapshot_from_release(head: dict, frozen: dict, *, workspace_id: str, 
                     "version": str(item.get("credential_version") or ""),
                     "sha256": jsonx.canonical_digest(item.get("read_json") or {}),
                 }
+    # D2 §5.7.1：flow 根 resources 是九键（step_id + 八键）冻结账，只从 release 快照投影，
+    # 不允许发布期回查资源 current。缺项/重复/歧义在这里拒绝，不能静默丢给运行期。
+    resources = _snapshot_resources(frozen)
     snapshot = {
         "schema_version": SNAPSHOT_SCHEMA_VERSION,
         "workspace_id": workspace_id,
@@ -881,12 +885,43 @@ def _flow_snapshot_from_release(head: dict, frozen: dict, *, workspace_id: str, 
         "nodes": nodes,
         "edges": edges,
         "dependencies": [dependencies[key] for key in sorted(dependencies)],
+        "resources": resources,
         "fingerprints": _fingerprints(_flow_fp_entries(nodes), [dependencies[key] for key in sorted(dependencies)], settings, {}),
     }
     candidates = [
         {"step_id": node["step_id"], "model": node["model"]} for node in nodes if isinstance(node.get("model"), dict)
     ]
     return snapshot, candidates
+
+
+_RESOURCE_SNAPSHOT_KEYS = (
+    "step_id",
+    "node_id",
+    "base",
+    "table",
+    "resource_id",
+    "resource_version_id",
+    "sha256",
+    "schema_sha256",
+    "index_spec_sha256",
+)
+
+
+def _snapshot_resources(frozen: dict[str, Any]) -> list[dict[str, str]]:
+    """把 release 快照的 `resources` 收敛成九键投影（顺序/唯一性由 D2 校验器判定）。"""
+    raw = frozen.get("resources") or []
+    if not isinstance(raw, list):
+        raise ApiError("flow.restore_unavailable", "发布快照的 resources 必须是数组")
+    resources: list[dict[str, str]] = []
+    for item in raw:
+        if not isinstance(item, dict):
+            raise ApiError("flow.restore_unavailable", "发布快照的 resources 项必须是对象")
+        resources.append({key: str(item.get(key) or "") for key in _RESOURCE_SNAPSHOT_KEYS})
+    if resources:
+        problem = resource_problem(resources)
+        if problem is not None:
+            raise ApiError("flow.restore_unavailable", f"发布快照的 resources 不合法：{problem}")
+    return resources
 
 
 # --- 冻结 wire 静态预算（D-071） ------------------------------------------

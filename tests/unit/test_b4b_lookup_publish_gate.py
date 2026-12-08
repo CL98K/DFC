@@ -136,9 +136,16 @@ def test_models_without_lookup_are_untouched() -> None:
 
 
 def test_save_gate_mentions_lookup_when_resolver_missing() -> None:
-    """画布语义门禁必须把这条并进去（保存 400 / 发布预检共用同一处）。"""
+    """门禁按常量放行；显式传 resolver_wired=False 时仍必须拒绝（保存 400 / 发布预检共用）。"""
 
     assert model_service.LOOKUP_RESOLVER_WIRED is False, (
-        "生产 dispatch 仍未构造 lookup 解析器、资源也没建真实索引；"
-        "接线后把这个常量改 True 并接 resolver，本条门禁自动放行"
+        "差异文档 §8 D2 要求「全链证据完整前保持 False」：接线代码已在位"
+        "（collect/package/manifest/resources/pins），但生产写入与故障恢复证据未齐；"
+        "取证完成后由设计裁定翻转，届时本断言与常量一起改"
     )
+    nodes = [
+        _resource("r1", alias="dim"),
+        _op_node("t1", "lookup", {"base": "dim", "table": "customer", "key": "id"}),
+    ]
+    problems = model_service.lookup_gate_problems(nodes, resolver_wired=False)
+    assert problems and "解析器" in problems[0]

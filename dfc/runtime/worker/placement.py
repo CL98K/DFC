@@ -33,6 +33,7 @@ from typing import Any
 
 from dfc import config
 from dfc.common import jsonx, timeutil
+from dfc.common.errors import ApiError
 from dfc.runtime.connectors.base import (
     DEFAULT_BLOCK_LATENCY_MS,
     MAX_CHUNK_BYTES,
@@ -567,6 +568,15 @@ async def build_plan(
     epoch = int(step.get("epoch") or 0)
     attempt = int(step.get("attempt") or 0) or 1
     trace_id = str(execution.get("trace_id") or "")
+    # D2（设计裁决 `数织云DFC架构设计.md:320`、契约 `接口契约.md:1266`）：lookup 的
+    # base→资源版本必须来自**发布期冻结**的 `resources`，编排期只做投影、不按资源名
+    # 现查最新版本。快照里没有本 step 的绑定 → 明确失败（不空跑、不降级）。
+    try:
+        from dfc.build.lookup_bindings import resources_for_step as _resources_for_step
+
+        lookup_pins = _resources_for_step(list(snapshot.get("resources") or []), step_id)
+    except ApiError as exc:
+        raise PlacementError("lookup_unfrozen", exc.message) from exc
     # O09：上面闸门已把上下文收窄到本 step（身份第 1 段 = step_id）。这里只做
     # **原样搬运**：不生成 seed、不读墙钟；`None` 只会出现在运维显式放行历史执行时，
     # 运行期据此如实在执行日志里标「不可重放」。
@@ -584,6 +594,9 @@ async def build_plan(
         # `declared_output_edges`）。运行期只往这些边发块，不按下游需要推断补边；
         # 装载步骤恒为空，保持「写目标库、不上总线」的既有形态。
         output_edges=declared_output_edges(snapshot, step_id, execution_id, ports=ports),
+        # 本 step 冻结的维表四键（`{base: {version_id, resource_id, base, table}}`）：
+        # 无 lookup 需求时为 `{}`，旧计划文件同样落在空值上，行为不变。
+        lookup_pins=lookup_pins,
     )
 
     if source_node is not None:
@@ -666,6 +679,20 @@ async def build_plan(
         if not operators:
             raise PlacementError(
                 "no_operators", f"step {step_id}（{kind}）的血缘上没有可用的 transform 算子"
+            )
+        # D2：lookup 算子必须有冻结绑定。放置期不查库、不按名字找「最新版本」；
+        # 缺绑定就在派工前拒绝（`dispatch` 侧对空 pins 也是 `lookup_unfrozen`）。
+        missing = sorted(
+            {
+                str(op.get("base") or "")
+                for op in operators
+                if op.get("op") == "lookup" and str(op.get("base") or "") not in plan.lookup_pins
+            }
+        )
+        if missing:
+            raise PlacementError(
+                "lookup_unfrozen",
+                f"step {step_id} 的 lookup 在发布快照里没有冻结绑定：{missing}",
             )
         plan.transform = TransformPlan(
             execution_id=execution_id,

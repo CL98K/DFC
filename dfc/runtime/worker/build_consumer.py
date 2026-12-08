@@ -355,7 +355,16 @@ async def consume_once(
             # 建包前核对算子 IO 声明摘要（差异 D-263）：冻结值、版本行现值、由行内声明复算值
             # 三者必须一致，否则 fail closed。只读算子版本表，不读草稿（契约 §6.1）。
             await compiler_mod._assert_operator_io_digest(db, intent.frozen_candidates)
-            compiled = compiler_mod.compile_snapshot(snapshot_obj, target_version=version)
+            bindings = frozen.get("lookup_bindings")
+            if bindings is not None and not isinstance(bindings, list):
+                raise compiler_mod.CompileError(
+                    "bad_lookup_binding", "冻结快照的 lookup_bindings 必须是数组"
+                )
+            compiled = compiler_mod.compile_snapshot(
+                snapshot_obj,
+                target_version=version,
+                lookup_bindings=bindings or None,
+            )
             if lost.is_set():
                 raise IntentError("intent_lost", "构建期间已被接管，结果作废（§6.3）")
             result = await _build_and_publish(
