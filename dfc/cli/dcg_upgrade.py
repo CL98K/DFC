@@ -61,10 +61,15 @@ async def _serve(args: argparse.Namespace, dsn: str, shutdown: common.Shutdown) 
         )
     finally:
         await db.close()
-    common.emit(
-        "dcg_upgrade_applied" if report["applied"] else "dcg_upgrade_dry_run",
-        **report,
-    )
+    # 三个事件名各自对应一种真实结局，不能混用：`--apply` 而且没有新版本要推时
+    # 发 `dry_run` 会让「幂等复跑」在日志里看起来像「没有加 --apply」。
+    if not args.apply:
+        event = "dcg_upgrade_dry_run"
+    elif report["applied"]:
+        event = "dcg_upgrade_applied"
+    else:
+        event = "dcg_upgrade_noop"
+    common.emit(event, **report)
     if not args.apply:
         log.info(
             "干跑完成：%s → 目标 v%s，将写入 %s 个算子（%s 个已就绪）。加 --apply 提交。",

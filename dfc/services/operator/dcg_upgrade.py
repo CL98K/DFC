@@ -327,8 +327,10 @@ async def upgrade_dcg_version(
 
     返回（同时也是 CLI 的 JSON 事件字段）：
 
-    - `applied`：是否真的提交；
-    - `from_version` / `target_version`：资产头基线版本与新版本；
+    - `applied`：是否真的提交（幂等复跑时为 `False`，因为本来就没有可写的新版本）；
+    - `dry_run`：是否只是干跑（写入已回滚）；
+    - `from_versions` / `head_version` / `target_version`：资产头现在停在哪一版、
+      本次要推到哪一版（没有可推的版本时为 `None`）；
     - `ops` / `written` / `already_current`：65 个算子分别怎么处理；
     - `registry_version` / `registry_sha256` / `dcg_version` / `catalog_digest` /
       `environment_sha256`：本次写入的目录事实。
@@ -487,6 +489,7 @@ async def upgrade_dcg_version(
                     },
                 )
             report["applied"] = bool(apply and targets)
+            report["dry_run"] = not apply
             if not apply:
                 raise _RollbackPlan
             return report
